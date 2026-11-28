@@ -1,3 +1,5 @@
+[Android 3.0.2.70 旧库启动增加有界异常摘要预检](android/release_notes_v3.0.2.70.md)。
+
 [Android 3.0.2.69 减少知识目录条目重复渲染容器](android/release_notes_v3.0.2.69.md)。
 
 [Android 3.0.2.68 新建标题逐段输入及焦点完整性验收](android/release_notes_v3.0.2.68.md)。

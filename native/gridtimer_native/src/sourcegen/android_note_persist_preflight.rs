@@ -1,3 +1,4 @@
+// v3.0.2.70 - Bounded recent-history rejection probe without optional header index.
 // v3.0.2.67 - Avoid a doomed complete native prepass when an indexed missing digest is already known.
 // v3.0.2.44 - Split mandatory local schema protection from optional historical header acceleration.
 // v3.0.2.43 - Device-bounded SQLite migration hints; retain mandatory index and integrity gates.
@@ -12,6 +13,8 @@
 // v2.23.2.35 - Reuse verified history within the current local-save transaction.
 const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
 const DATABASE: &str = "com/ofairyo/gridtimer/data/AppStateDatabase.kt";
+// A positive match rejects native prepass only; a miss never grants a receipt.
+const RECENT_MISSING_DIGEST_QUERY: &str = "SELECT 1 FROM (SELECT sha256 FROM snapshot_history INDEXED BY snapshot_history_workspace_time WHERE workspace_key = ? ORDER BY created_at_epoch_millis DESC, id DESC LIMIT 64) WHERE sha256 IS NULL OR sha256 = '' LIMIT 1";
 
 fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
     if source.matches(old).count() != 1 {
@@ -117,14 +120,14 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             // This branch NEVER records a native or current-only receipt.
             replace(&mut source,
                 "verifiedRows = runCatching { verifyNativeSnapshotRows(workspaceKey) }\n                        .onFailure { android.util.Log.w(\"StartupLatency\", \"snapshotStream fallback: ${it.javaClass.simpleName}\", it) }\n                        .getOrDefault(-1L)",
-                r####"verifiedRows = if (runCatching { database.inTransaction() && historyHasKnownMissingDigest(workspaceKey) }.getOrDefault(false)) {
+                r####"verifiedRows = if (runCatching { database.inTransaction() && startupHasKnownMissingDigest(workspaceKey) }.getOrDefault(false)) {
                         android.util.Log.i("StartupLatency", "snapshotStream native_prepass_skipped reason=missing_history_digest; full_recovery_required")
                         -1L
                     } else runCatching { verifyNativeSnapshotRows(workspaceKey) }
                         .onFailure { android.util.Log.w("StartupLatency", "snapshotStream fallback: ${it.javaClass.simpleName}", it) }
                         .getOrDefault(-1L)"####)?;
             replace(&mut source, "    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()",
-                &format!("{DATABASE_PREFLIGHT}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()"))?;
+                &format!("{}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()", DATABASE_PREFLIGHT.replace("__RECENT_MISSING_DIGEST_QUERY__", RECENT_MISSING_DIGEST_QUERY)))?;
             source.push_str(POLICY);
         }
         _ => {}
@@ -245,6 +248,17 @@ const DATABASE_PREFLIGHT: &str = r####"    // The flag domain is exactly 0..3. I
                 "WHERE workspace_key = ? AND $historyGuardFlags IN (1,3) LIMIT 1",
             arrayOf(workspaceKey)
         ).use { it.moveToFirst() }
+    }
+
+    // Legacy upgrades deliberately omit the expensive optional digest index.
+    // Inspect at most 64 newest rows via the existing workspace/time index.
+    // The bounded probe can only establish failure, never history safety.
+    private fun startupHasKnownMissingDigest(workspaceKey: String): Boolean {
+        val database = writableDatabase
+        check(database.inTransaction())
+        if (historyHasKnownMissingDigest(workspaceKey)) return true
+        return database.rawQuery("__RECENT_MISSING_DIGEST_QUERY__",
+            arrayOf(workspaceKey)).use { it.moveToFirst() }
     }
 
     // Never overwrite a future or unknown schema even if its digest is unusable.
@@ -722,6 +736,26 @@ mod generated_preflight_diagnostics_tests {
         assert_eq!(guarded_version, 17);
     }
 
+
+    #[test]
+    fn legacy_startup_detects_recent_missing_digest_without_optional_index() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY, workspace_key TEXT NOT NULL, created_at_epoch_millis INTEGER NOT NULL, sha256 TEXT); CREATE INDEX snapshot_history_workspace_time ON snapshot_history(workspace_key, created_at_epoch_millis DESC, id DESC);").unwrap();
+        for i in 1..=100 {
+            db.execute("INSERT INTO snapshot_history VALUES (?1, 'guest', ?1, 'digest')", [i]).unwrap();
+        }
+        let probe = || db.prepare(RECENT_MISSING_DIGEST_QUERY).unwrap().exists(["guest"]).unwrap();
+        assert!(!probe());
+        db.execute_batch("INSERT INTO snapshot_history VALUES (101,'other',101,''); UPDATE snapshot_history SET sha256='' WHERE id=1;").unwrap();
+        assert!(!probe(), "other workspace and rows outside the bounded window must not affect the result");
+        db.execute_batch("INSERT INTO snapshot_history VALUES (102,'guest',102,'');").unwrap();
+        assert!(probe(), "historical late missing-digest fixture must be found without a header index");
+        let plan = db.prepare(&format!("EXPLAIN QUERY PLAN {RECENT_MISSING_DIGEST_QUERY}")).unwrap()
+            .query_map(["guest"], |row| row.get::<_, String>(3)).unwrap()
+            .collect::<Result<Vec<_>, _>>().unwrap().join(" | ");
+        assert!(plan.contains("INDEX snapshot_history_workspace_time"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    }
 
     #[test]
     fn legacy_schema_guard_blocks_unknown_and_future_rows_without_digest_index() {

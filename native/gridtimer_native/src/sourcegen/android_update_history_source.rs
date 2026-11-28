@@ -1,3 +1,4 @@
+// v3.0.2.70 - Bound startup rejection evidence on legacy databases.
 // v3.0.2.69 - Simplify archive row rendering.
 // v3.0.2.68 - Exact focused title input acceptance.
 // v3.0.2.67 - Skip impossible native prepass without accepting unverified history.
@@ -180,6 +181,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.70",
+        updatedAt = "",
+        summary = "旧库启动增加有界异常摘要预检",
+        sections = listOf(AndroidUpdateSection("存储恢复", listOf(
+            "旧库没有可选摘要索引时，通过既有工作区时间索引检查最多64条近期历史；发现缺失摘要则直接进入完整恢复，不重复执行已知必败的原生预扫描。",
+            "未命中或查询失败不授予任何校验回执，保留原有完整校验、隔离和600秒恢复门槛，实际改善仍需双模拟器验证。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.69",
         updatedAt = "",
