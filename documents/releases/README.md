@@ -1,3 +1,5 @@
+[Android 3.0.2.68 新建标题逐段输入及焦点完整性验收](android/release_notes_v3.0.2.68.md)。
+
 [Android 3.0.2.67 历史恢复预检避开必然失败的重复全量扫描](android/release_notes_v3.0.2.67.md)。
 
 [Android 3.0.2.66 历史分块原生恢复与账户隔离校验](android/release_notes_v3.0.2.66.md)。

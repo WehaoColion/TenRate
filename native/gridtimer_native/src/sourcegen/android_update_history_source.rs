@@ -1,3 +1,4 @@
+// v3.0.2.68 - Exact focused title input acceptance.
 // v3.0.2.67 - Skip impossible native prepass without accepting unverified history.
 // v3.0.2.66 - Native authenticated history recovery endpoint and shared SQLite verification.
 // v3.0.2.65 - Bind document save receipt to live captured content.
@@ -178,6 +179,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.68",
+        updatedAt = "",
+        summary = "新建标题逐段输入及焦点完整性验收",
+        sections = listOf(AndroidUpdateSection("知识验收", listOf(
+            "模拟器创建页面和文件夹时逐段核对聚焦输入框的完整标题，不以回车代替显式确认。",
+            "输入异常立即保留证据，不补写或放宽保存、持久化、压力测试门槛；仍需双模拟器复验。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.67",
         updatedAt = "",

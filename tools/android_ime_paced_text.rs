@@ -18,6 +18,12 @@ impl<'a> ImeStableText<'a> {
         }
     }
 
+    /// Require an exact authored prefix in the uniquely focused field.
+    /// Missing focus, dropped digits and duplicated digits all fail closed.
+    pub fn exact_prefix(&self, expected: &str, observed: Option<&str>) -> bool {
+        !expected.is_empty() && self.0.starts_with(expected) && observed == Some(expected)
+    }
+
     pub fn chunks(&self, chunk_size: usize) -> Result<impl Iterator<Item = &'a str>, &'static str> {
         if chunk_size == 0 {
             return Err("IME text chunk size must be greater than zero");
@@ -37,6 +43,16 @@ mod tests {
         let chunks = ImeStableText::new("01234567890123456789").unwrap()
             .chunks(10).unwrap().collect::<Vec<_>>();
         assert_eq!(chunks, ["0123456789", "0123456789"]);
+    }
+
+    #[test]
+    fn title_prefix_rejects_dropped_duplicated_or_unfocused_input() {
+        let title = ImeStableText::new("7391804025006006").unwrap();
+        assert!(title.exact_prefix("73918040", Some("73918040")));
+        assert!(!title.exact_prefix("73918040", Some("7391804")));
+        assert!(!title.exact_prefix("73918040", Some("739180400")));
+        assert!(!title.exact_prefix("73918040", None));
+        assert!(!title.exact_prefix("73918041", Some("73918041")));
     }
 
     #[test]

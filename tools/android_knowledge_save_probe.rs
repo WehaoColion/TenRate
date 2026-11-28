@@ -1,3 +1,4 @@
+// v3.0.2.68 - Verify each title chunk in the focused field before confirmation.
 // v3.0.2.65 - Exact body equality and explicit exit observation timing; preserve original deadline.
 // v3.0.2.59 - Measure actual storage growth with a fixed-length body and durable receipts.
 // v3.0.2.46 - Disambiguate toolbar exit, app receipt and rendered directory in million-row probe.
@@ -254,13 +255,39 @@ fn create_node(
             && node.bounds[2] - node.bounds[0] > 60)
         .ok_or("New-page title field not accessible")?;
     tap(&edit)?;
-    cmd(&["shell", "input", "text", page_name])?;
-    let title_in_field = |view: &str| elements(view).iter()
-        .any(|node| node.class_name.ends_with("EditText") && node.label == page_name);
-    if !title_in_field(&dump()?) {
-        cmd(&["shell", "input", "keyevent", "KEYCODE_ENTER"])?;
+    // Creation is not timed until confirmation. Observe the focused field after
+    // each bounded digit chunk, never use Enter to implicitly submit a dialog.
+    let focused_title = |view: &str| -> Option<String> {
+        let mut fields = view.split("<node ").skip(1)
+            .filter_map(|entry| entry.split('>').next())
+            .filter(|node| attr(node, "class").ends_with("EditText")
+                && attr(node, "focused") == "true");
+        let value = attr(fields.next()?, "text");
+        if fields.next().is_some() { None } else { Some(value) }
+    };
+    if focused_title(&dump()?).is_none() {
+        capture(root, "04_title_focus_failure");
+        return Err("New-page title field did not acquire unique input focus".into());
+    }
+    let stable = ImeStableText::new(page_name).map_err(str::to_owned)?;
+    let mut expected = String::new();
+    for (index, chunk) in stable.chunks(4).map_err(str::to_owned)?.enumerate() {
+        cmd(&["shell", "input", "text", chunk])?;
+        expected.push_str(chunk);
+        sleep(Duration::from_millis(120));
+        let view = dump()?;
+        let observed = focused_title(&view);
+        if !stable.exact_prefix(&expected, observed.as_deref()) {
+            fs::write(root.join("04_title_input_failure.xml"), &view)
+                .map_err(|error| error.to_string())?;
+            capture(root, "04_title_input_failure");
+            return Err(format!("Page title input integrity failed after chunk {}: expected {:?}, observed {:?}; no retry or confirmation attempted",
+                index + 1, expected, observed));
+        }
     }
     capture(root, "04_title_entered");
+    let title_in_field = |view: &str| elements(view).iter()
+        .any(|node| node.class_name.ends_with("EditText") && node.label == page_name);
     if !title_in_field(&dump()?) {
         return Err("The IME did not commit the complete page name in the editable field".into());
     }
