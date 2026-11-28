@@ -169,6 +169,17 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn require_single_archive_row_surface(source: &str) -> Result<(), String> {
+    let row = source.split_once("private fun KnowledgeHierarchyRow(")
+        .and_then(|(_, tail)| tail.split_once("private fun KnowledgeHierarchyInlineRow("))
+        .map(|(body, _)| body)
+        .ok_or("Missing ordinary archive row; preserve the single-surface row architecture")?;
+    if row.contains("ListItem(") || row.matches("Surface(").count() != 1 {
+        return Err("Ordinary knowledge rows must use one Surface and a direct Row; remove the nested ListItem or Surface".into());
+    }
+    Ok(())
+}
+
 fn require_knowledge_render_profile(source: &str) -> Result<(), String> {
     for required in [
         "shadowElevation = if (selectedDestination == HomeNavigationDestination.NOTEBOOK) 0.dp else 20.dp",
@@ -208,6 +219,7 @@ fn check_repository() -> Result<(), String> {
     require_core_job(WORKFLOW, "localization-emulator", true)?;
     require_stress_profiles(WORKFLOW)?;
     require_knowledge_motion_architecture(HIERARCHY_UI_SOURCE)?;
+    require_single_archive_row_surface(HIERARCHY_UI_SOURCE)?;
     require_knowledge_render_profile(PERFORMANCE_OVERRIDE_SOURCE)?;
     let _ = job_lines(WORKFLOW, "publish-signed-test-candidate")?;
     for old in ["publish-build37-download", "publish-signed-motion-test-candidate", "publish-knowledge-save-candidate", "publish-candidate"] {
@@ -390,6 +402,17 @@ mod tests {
             "compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen");
         let error = require_knowledge_motion_architecture(&mutated).unwrap_err();
         assert!(error.contains("CompositingStrategy.Auto"));
+    }
+
+    #[test]
+    fn nested_archive_list_surface_regression_is_rejected() {
+        assert!(require_single_archive_row_surface(HIERARCHY_UI_SOURCE).is_ok());
+        let historical = HIERARCHY_UI_SOURCE.replace(
+            "Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(",
+            "ListItem(Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(");
+        assert!(require_single_archive_row_surface(&historical).unwrap_err().contains("nested ListItem"));
+        let styled = HIERARCHY_UI_SOURCE.replace("min = 72.dp", "min = 76.dp");
+        assert!(require_single_archive_row_surface(&styled).is_ok());
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// v3.0.2.69 - Eliminate nested material surfaces from ordinary archive rows.
 // v3.0.2.64 - Avoid forced offscreen target for translation-only archive card.
 // v3.0.2.57 - Cache directory motion in one bounded offscreen archive-card layer.
 // v3.0.2.47 - Bound directory navigation motion to the archive card, retain stationary list geometry.
@@ -818,19 +819,32 @@ private fun KnowledgeHierarchyRow(node: KnowledgeHierarchyNode, index: Knowledge
         color = if (node.isFolder) archive.folder else archive.paper,
         border = BorderStroke(1.dp, archive.edge),
         tonalElevation = 0.dp, shadowElevation = 0.dp) {
-    ListItem(modifier = Modifier.fillMaxWidth().clickable(
-            enabled = enabled && index.issues[node.id] != KnowledgeHierarchyIssue.IDENTITY_CONFLICT,
-            onClick = onOpen),
-        headlineContent = { Text(node.title.ifBlank { "无标题" }, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-        leadingContent = { KnowledgeObjectGlyph(node.isFolder) },
-        supportingContent = { Text(when {
-            index.issues[node.id] == KnowledgeHierarchyIssue.IDENTITY_CONFLICT -> "记录编号冲突，已保护原页面和旧文件夹，暂停修改"
-            node.note?.encryption != null -> "加密页面"
-            index.issues.containsKey(node.id) -> "上级不可用，已放在目录中"
-            !node.writable -> "只读 · ${index.children(node.id).size} 个子项"
-            else -> "${if (node.isFolder) "文件夹" else "页面"} · ${index.children(node.id).size} 个子项"
-        }) }, trailingContent = trailing ?: { Text("›") },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent))
+        // One material surface per ordinary archive row. ListItem would add
+        // another Surface with transparent paint, clipping and layout work.
+        // Keep the original two-line minimum height and independent actions.
+        Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(
+                enabled = enabled && index.issues[node.id] != KnowledgeHierarchyIssue.IDENTITY_CONFLICT,
+                onClick = onOpen).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            KnowledgeObjectGlyph(node.isFolder)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(node.title.ifBlank { "无标题" }, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                Text(when {
+                    index.issues[node.id] == KnowledgeHierarchyIssue.IDENTITY_CONFLICT -> "记录编号冲突，已保护原页面和旧文件夹，暂停修改"
+                    node.note?.encryption != null -> "加密页面"
+                    index.issues.containsKey(node.id) -> "上级不可用，已放在目录中"
+                    !node.writable -> "只读 · ${index.children(node.id).size} 个子项"
+                    else -> "${if (node.isFolder) "文件夹" else "页面"} · ${index.children(node.id).size} 个子项"
+                }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(16.dp))
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                if (trailing != null) trailing() else Text("›")
+            }
+        }
     }
 }
 

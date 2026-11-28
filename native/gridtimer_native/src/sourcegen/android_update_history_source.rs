@@ -1,3 +1,4 @@
+// v3.0.2.69 - Simplify archive row rendering.
 // v3.0.2.68 - Exact focused title input acceptance.
 // v3.0.2.67 - Skip impossible native prepass without accepting unverified history.
 // v3.0.2.66 - Native authenticated history recovery endpoint and shared SQLite verification.
@@ -179,6 +180,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.69",
+        updatedAt = "",
+        summary = "减少知识目录条目重复渲染容器",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "普通目录条目保留单层圆角纸质卡片，直接排布图标、标题、说明和操作区，不再嵌套透明列表容器。",
+            "保留点击限制、拖拽、法律设置与原有帧耗时验收门槛，实际帧率仍需模拟器复测。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.68",
         updatedAt = "",
