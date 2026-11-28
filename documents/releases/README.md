@@ -1,3 +1,5 @@
+[Android 3.0.2.67 历史恢复预检避开必然失败的重复全量扫描](android/release_notes_v3.0.2.67.md)。
+
 [Android 3.0.2.66 历史分块原生恢复与账户隔离校验](android/release_notes_v3.0.2.66.md)。
 
 [Android 3.0.2.65 防止旧保存回执覆盖新输入并加强正文验收](android/release_notes_v3.0.2.65.md)。

@@ -1,3 +1,4 @@
+// v3.0.2.67 - Skip impossible native prepass without accepting unverified history.
 // v3.0.2.66 - Native authenticated history recovery endpoint and shared SQLite verification.
 // v3.0.2.65 - Bind document save receipt to live captured content.
 // v3.0.2.64 - Android native chunk plan and translation-only render layer.
@@ -177,6 +178,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.67",
+        updatedAt = "",
+        summary = "历史恢复预检避开必然失败的重复全量扫描",
+        sections = listOf(AndroidUpdateSection("存储维护", listOf(
+            "索引证实历史行缺少正文摘要时，启动直接进入既有完整恢复流程，不再先重复扫描百万条数据后才失败；不生成原生校验回执。",
+            "Rust 验证器在哈希前拒绝无效摘要格式，原正文校验、账户隔离和旧历史恢复规则不变。仍需双模拟器复验。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.66",
         updatedAt = "",

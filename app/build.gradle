@@ -1,3 +1,4 @@
+// v3.0.2.67 - Avoid redundant native history prepass candidate.
 // v3.0.2.66 - Native authenticated history recovery candidate.
 // v3.0.2.65 - Invalidate stale document receipts and enforce exact stress body verification.
 // v3.0.2.64 - Authenticate Android chunk plans and avoid forced archive-card offscreen rendering.
@@ -259,8 +260,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 34
-        versionCode 30068
-        versionName '3.0.2.66'
+        versionCode 30069
+        versionName '3.0.2.67'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'

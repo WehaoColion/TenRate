@@ -1,3 +1,4 @@
+// v3.0.2.67 - Reject impossible payload digest metadata before hashing any snapshot bytes.
 // v3.0.2.15 - Reuse validated JSON schema headers by independently computed payload digest.
 // v3.0.2.10 - Parse plain and packed snapshot row metadata with the same rules.
 use jni::objects::{JByteArray, JClass, JString, ReleaseMode};
@@ -55,6 +56,11 @@ pub fn verify_snapshot(
     let Some(table) = snapshot_table(prefix, supported) else {
         return false;
     };
+    // The SQL guard treats a missing digest as a known failed proof, not
+    // permission to accept a row. Reject malformed metadata before scanning raw.
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
     let payload_digest = ring::digest::digest(&SHA256, raw);
     if !hex_matches(payload_digest.as_ref(), expected) {
         return false;
@@ -236,7 +242,9 @@ mod tests {
             assert_ne!(prefix, changed);
             assert!(!verify_snapshot(raw, &changed, &digest, &envelope, 15));
         }
-        assert!(!verify_snapshot(raw, &prefix, "bad", &envelope, 15));
+        for invalid in ["", "bad", &"z".repeat(64)] {
+            assert!(!verify_snapshot(raw, &prefix, invalid, &envelope, 15));
+        }
         assert!(!verify_snapshot(raw, &prefix, &digest, "bad", 15));
     }
 

@@ -1,3 +1,4 @@
+// v3.0.2.67 - Avoid a doomed complete native prepass when an indexed missing digest is already known.
 // v3.0.2.44 - Split mandatory local schema protection from optional historical header acceleration.
 // v3.0.2.43 - Device-bounded SQLite migration hints; retain mandatory index and integrity gates.
 // v3.0.2.36 - Bounded index migration cache and forward history verification.
@@ -110,6 +111,18 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 .ok_or("missing startup history guard end")?;
             source.replace_range(startup..startup_end,
                 "    private fun historyRequiresFullStartupScan(workspaceKey: String): Boolean =\n        historyRequiresFullSaveVerification(workspaceKey) || historyHasUncheckedLegacyRows(workspaceKey)");
+            // A missing payload digest cannot satisfy the native verifier.
+            // Do not stream an entire workspace just to discover a row that
+            // must fall back to the original recovery/repair transaction.
+            // This branch NEVER records a native or current-only receipt.
+            replace(&mut source,
+                "verifiedRows = runCatching { verifyNativeSnapshotRows(workspaceKey) }\n                        .onFailure { android.util.Log.w(\"StartupLatency\", \"snapshotStream fallback: ${it.javaClass.simpleName}\", it) }\n                        .getOrDefault(-1L)",
+                r####"verifiedRows = if (runCatching { database.inTransaction() && historyHasKnownMissingDigest(workspaceKey) }.getOrDefault(false)) {
+                        android.util.Log.i("StartupLatency", "snapshotStream native_prepass_skipped reason=missing_history_digest; full_recovery_required")
+                        -1L
+                    } else runCatching { verifyNativeSnapshotRows(workspaceKey) }
+                        .onFailure { android.util.Log.w("StartupLatency", "snapshotStream fallback: ${it.javaClass.simpleName}", it) }
+                        .getOrDefault(-1L)"####)?;
             replace(&mut source, "    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()",
                 &format!("{DATABASE_PREFLIGHT}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()"))?;
             source.push_str(POLICY);
@@ -218,7 +231,16 @@ const DATABASE_PREFLIGHT: &str = r####"    // The flag domain is exactly 0..3. I
             arrayOf(workspaceKey, APP_DATA_SCHEMA_VERSION.toString())
         ).use { it.moveToFirst() }
         if (futureSchema) return true
-        return writableDatabase.rawQuery(
+        return historyHasKnownMissingDigest(workspaceKey)
+    }
+
+    // Positive proof only: no index or query failure must not suppress the
+    // native pass. The caller uses this only to choose the same full fallback
+    // that a rejected native scan would take, never to authorize a read.
+    private fun historyHasKnownMissingDigest(workspaceKey: String): Boolean {
+        val database = writableDatabase
+        if (!hasHistoryHeaderGuard(database)) return false
+        return database.rawQuery(
             "SELECT 1 FROM $HISTORY_TABLE INDEXED BY snapshot_history_header_guard " +
                 "WHERE workspace_key = ? AND $historyGuardFlags IN (1,3) LIMIT 1",
             arrayOf(workspaceKey)
