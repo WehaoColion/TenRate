@@ -1,3 +1,4 @@
+// v3.0.2.66 - Native authenticated history recovery endpoint and shared SQLite verification.
 // v3.0.2.65 - Bind document save receipt to live captured content.
 // v3.0.2.64 - Android native chunk plan and translation-only render layer.
 // v3.0.2.63 - Require 100000-row exact history recovery.
@@ -176,6 +177,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.66",
+        updatedAt = "",
+        summary = "历史分块原生恢复与账户隔离校验",
+        sections = listOf(AndroidUpdateSection("存储维护", listOf(
+            "新增 Rust 原生分块恢复接口，按原历史行工作区读取分块，校验清单长度、每块摘要、完整正文及原封签；SQLite 历史迁移验收共用该恢复逻辑。",
+            "生产数据库适配器尚未接通，不替换真实用户旧历史；仍需 Android 双模拟器迁移及极限验收。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.65",
         updatedAt = "",

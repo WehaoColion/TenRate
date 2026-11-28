@@ -1,3 +1,4 @@
+// v3.0.2.66 - Share bounded, workspace-scoped authenticated chunk recovery between Android JNI and SQLite tests.
 // v3.0.2.64 - Bound and authenticate the Android native history chunk write plan.
 //! Lossless, bounded content-addressed building blocks for Android recovery history.
 //!
@@ -125,6 +126,107 @@ pub fn decode(
         return Err(ChunkError::Digest);
     }
     Ok(out)
+}
+
+/// Parse a database manifest without trusting its stored lengths or digest.
+/// The caller must supply an independently read history-row envelope.
+pub fn manifest_from_storage(raw_bytes: usize, raw_digest: &[u8], ordered_ids: &[u8]) -> Result<Manifest, ChunkError> {
+    if raw_bytes == 0 || raw_bytes > MAX_RAW_BYTES || ordered_ids.is_empty()
+        || ordered_ids.len() % 32 != 0
+        || ordered_ids.len() / 32 > MAX_CHUNKS
+        || ordered_ids.len() / 32 > raw_bytes.div_ceil(MIN_CHUNK)
+    {
+        return Err(ChunkError::Length);
+    }
+    let raw_digest = raw_digest.try_into().map_err(|_| ChunkError::Digest)?;
+    let mut chunks = Vec::new();
+    chunks.try_reserve_exact(ordered_ids.len() / 32).map_err(|_| ChunkError::Storage)?;
+    for id in ordered_ids.chunks_exact(32) {
+        chunks.push(id.try_into().map_err(|_| ChunkError::Digest)?);
+    }
+    Ok(Manifest { raw_bytes, raw_digest, chunks })
+}
+
+/// Common recovery gate for Android and the host SQLite contract. The lookup
+/// receives the authenticated row's workspace, never an owner from a manifest.
+/// No partial result can escape on a missing, corrupt, or reordered chunk.
+pub fn restore_authenticated_history(
+    manifest: &Manifest,
+    prefix: &str,
+    expected: &str,
+    envelope: &str,
+    supported: i32,
+    mut get: impl FnMut(&str, &ChunkId) -> Result<Option<Vec<u8>>, ChunkError>,
+) -> Result<Vec<u8>, ChunkError> {
+    if crate::android_snapshot_verifier::snapshot_table(prefix, supported) != Some("snapshot_history")
+        || envelope.len() != 64 || !envelope.bytes().all(|b| b.is_ascii_hexdigit())
+        || expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(ChunkError::Digest);
+    }
+    let owner = prefix.split('\0').nth(3).filter(|owner| !owner.is_empty()).ok_or(ChunkError::Digest)?;
+    let mut digest = [0u8; 32];
+    for (i, pair) in expected.as_bytes().chunks_exact(2).enumerate() {
+        let pair = std::str::from_utf8(pair).map_err(|_| ChunkError::Digest)?;
+        digest[i] = u8::from_str_radix(pair, 16).map_err(|_| ChunkError::Digest)?;
+    }
+    let raw = decode(manifest, digest, |id| get(owner, id))?;
+    if !crate::android_snapshot_verifier::verify_snapshot(&raw, prefix, expected, envelope, supported) {
+        return Err(ChunkError::Digest);
+    }
+    Ok(raw)
+}
+
+/// The production adapter must provide a readChunk(String, byte[]) callback
+/// on its pinned SQLite transaction, scoped by workspace and SHA-256. This
+/// native endpoint is not itself a schema migration or a publication receipt.
+#[no_mangle]
+pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_nativeRestoreHistoryChunks(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    reader: jni::objects::JObject,
+    raw_bytes: i32,
+    manifest_digest: jni::objects::JByteArray,
+    ordered_ids: jni::objects::JByteArray,
+    prefix: jni::objects::JString,
+    expected: jni::objects::JString,
+    envelope: jni::objects::JString,
+    supported: i32,
+) -> jni::sys::jbyteArray {
+    use jni::objects::{JByteArray, JValue};
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let raw_bytes = usize::try_from(raw_bytes).ok()?;
+        let ids_len = usize::try_from(env.get_array_length(&ordered_ids).ok()?).ok()?;
+        if raw_bytes == 0 || raw_bytes > MAX_RAW_BYTES || ids_len == 0 || ids_len % 32 != 0
+            || ids_len / 32 > raw_bytes.div_ceil(MIN_CHUNK) || ids_len / 32 > MAX_CHUNKS
+            || env.get_array_length(&manifest_digest).ok()? != 32 || reader.is_null()
+        {
+            return None;
+        }
+        let digest = env.convert_byte_array(&manifest_digest).ok()?;
+        let ids = env.convert_byte_array(&ordered_ids).ok()?;
+        let manifest = manifest_from_storage(raw_bytes, &digest, &ids).ok()?;
+        let prefix = env.get_string(&prefix).map(String::from).ok()?;
+        let expected = env.get_string(&expected).map(String::from).ok()?;
+        let envelope = env.get_string(&envelope).map(String::from).ok()?;
+        let raw = restore_authenticated_history(&manifest, &prefix, &expected, &envelope, supported, |owner, id| {
+            // Local references are bounded even for a 128 MiB history row.
+            env.with_local_frame(8, |env| -> jni::errors::Result<Option<Vec<u8>>> {
+                let owner = env.new_string(owner)?;
+                let digest = env.byte_array_from_slice(id)?;
+                let object = env.call_method(&reader, "readChunk", "(Ljava/lang/String;[B)[B",
+                    &[JValue::Object(owner.as_ref()), JValue::Object(digest.as_ref())])?.l()?;
+                if object.is_null() { return Ok(None); }
+                let array = JByteArray::from(object);
+                let length = env.get_array_length(&array)?;
+                if length <= 0 || length as usize > MAX_CHUNK { return Ok(None); }
+                Ok(Some(env.convert_byte_array(&array)?))
+            }).map_err(|_| ChunkError::Storage)
+        }).ok()?;
+        env.byte_array_from_slice(&raw).ok().map(|array| array.into_raw())
+    })).ok().flatten().unwrap_or(std::ptr::null_mut());
+    if env.exception_check().unwrap_or(false) { let _ = env.exception_clear(); }
+    result
 }
 
 /// Android's storage adapter receives only a bounded, ordered write plan:
@@ -302,6 +404,38 @@ mod tests {
         let mut corrupt = raw.clone();
         corrupt[10] ^= 1;
         assert!(authenticated_chunk_plan(&corrupt, prefix, &expected, &envelope, 15).is_none());
+    }
+
+    #[test]
+    fn stored_manifest_recovery_checks_workspace_and_every_byte_before_returning() {
+        let raw = fixture(7, &"知识😀".repeat(1500));
+        let prefix = "gridtimer-snapshot-envelope-v1\0snapshot_history\x001\0owner\x0015\x007\x001\x0099\0";
+        let hex = |value: ChunkId| value.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let expected = hex(sha256(&raw));
+        let envelope = hex(sha256(&[prefix.as_bytes(), &raw].concat()));
+        let mut pool = BTreeMap::new();
+        let written = save(&raw, &mut pool).unwrap();
+        let ids: Vec<u8> = written.chunks.iter().flatten().copied().collect();
+        let manifest = manifest_from_storage(raw.len(), &written.raw_digest, &ids).unwrap();
+        let read = |owner: &str, id: &ChunkId| {
+            assert_eq!(owner, "owner");
+            Ok(pool.get(id).cloned())
+        };
+        assert_eq!(restore_authenticated_history(&manifest, prefix, &expected, &envelope, 15, read).unwrap(), raw);
+        assert!(manifest_from_storage(raw.len(), &written.raw_digest, &ids[..ids.len()-1]).is_err());
+        assert!(manifest_from_storage(MAX_RAW_BYTES+1, &written.raw_digest, &ids).is_err());
+        assert!(restore_authenticated_history(&manifest, prefix, &expected, "", 15, |_,_| panic!("unsealed row must not read chunks")).is_err());
+        assert!(restore_authenticated_history(&manifest, prefix, &"00".repeat(32), &envelope, 15, |_,_| panic!("wrong digest must not read chunks")).is_err());
+        assert!(restore_authenticated_history(&manifest, &prefix.replace("owner", "other"), &expected, &envelope, 15, |owner,id| {
+            assert_eq!(owner, "other");
+            Ok(pool.get(id).cloned()) // even a faulty lookup cannot authorize a different row
+        }).is_err());
+        assert!(restore_authenticated_history(&manifest, prefix, &expected, &envelope, 15, |_,_| Ok(None)).is_err());
+        assert!(restore_authenticated_history(&manifest, prefix, &expected, &envelope, 15, |_,id| {
+            let mut bytes = pool[id].clone();
+            bytes[0] ^= 1;
+            Ok(Some(bytes))
+        }).is_err());
     }
 
     #[test]

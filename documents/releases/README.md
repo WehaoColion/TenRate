@@ -1,3 +1,5 @@
+[Android 3.0.2.66 历史分块原生恢复与账户隔离校验](android/release_notes_v3.0.2.66.md)。
+
 [Android 3.0.2.65 防止旧保存回执覆盖新输入并加强正文验收](android/release_notes_v3.0.2.65.md)。
 
 [Android 3.0.2.64 接通Android历史分块原生编码接口并降低目录绘制开销](android/release_notes_v3.0.2.64.md)。

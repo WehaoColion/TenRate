@@ -1,8 +1,11 @@
+// v3.0.2.66 - Exercise the production native recovery gate in the real SQLite migration contract.
 // v3.0.2.63 - Verify every one of 100,000 migrated history rows after physical reclaim and reopen.
 //! Host-side executable SQLite migration contract for Android history chunks.
 //! Not an Android schema upgrade: the Android SQLite adapter must implement
 //! this transaction and all backup, privacy and recovery readers before use.
-use crate::android_history_chunks::{self as chunks, ChunkError, ChunkId, Manifest};
+use crate::android_history_chunks::{self as chunks, ChunkError};
+#[cfg(test)]
+use crate::android_history_chunks::ChunkId;
 use crate::android_snapshot_codec;
 use crate::android_snapshot_verifier::verify_snapshot;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -80,28 +83,12 @@ fn read_chunks(db: &Connection, row: &Row, supported: i32) -> Result<Vec<u8>, Mi
          WHERE workspace_key=?1 AND history_id=?2 AND length(ordered_ids) <= 16777216",
         params![row.owner,row.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let raw_bytes = usize::try_from(raw_bytes).map_err(|_| MigrationError::Integrity)?;
-    if ids.is_empty() || ids.len()%32 != 0 || raw_bytes == 0 || raw_bytes > chunks::MAX_RAW_BYTES ||
-        ids.len()/32 > raw_bytes.div_ceil(256) {
-        return Err(MigrationError::Integrity);
-    }
-    let digest: ChunkId = digest.try_into().map_err(|_| MigrationError::Integrity)?;
-    let manifest = Manifest { raw_bytes, raw_digest:digest,
-        chunks:ids.chunks_exact(32).map(|part| part.try_into().expect("32 byte chunk id")).collect() };
-    let mut expected = [0u8;32];
-    if row.digest.len()!=64 || !row.digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(MigrationError::Integrity);
-    }
-    for (i, pair) in row.digest.as_bytes().chunks_exact(2).enumerate() {
-        let hex=std::str::from_utf8(pair).map_err(|_| MigrationError::Integrity)?;
-        expected[i]=u8::from_str_radix(hex,16).map_err(|_| MigrationError::Integrity)?;
-    }
+    let manifest = chunks::manifest_from_storage(raw_bytes, &digest, &ids)?;
     let mut select = db.prepare("SELECT payload FROM history_chunk_payload WHERE workspace_key=?1 AND digest=?2")?;
-    let raw = chunks::decode(&manifest, expected, |id| {
-        select.query_row(params![row.owner,id.as_slice()], |r| r.get(0))
+    Ok(chunks::restore_authenticated_history(&manifest, &row.prefix(), &row.digest, &row.envelope, supported, |owner, id| {
+        select.query_row(params![owner,id.as_slice()], |r| r.get(0))
             .optional().map_err(|_| ChunkError::Storage)
-    })?;
-    row.validate(&raw, supported)?;
-    Ok(raw)
+    })?)
 }
 
 pub fn read_history(db: &Connection, owner: &str, id: i64, supported: i32) -> Result<Vec<u8>, MigrationError> {
