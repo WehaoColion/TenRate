@@ -1483,12 +1483,27 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                     navigation { onBrowse(it) }
                 }
                 Spacer(Modifier.height(8.dp))
-                Surface(
-                    modifier = motionLayer,
-                    shape = RoundedCornerShape(18.dp),
-                    color = archive.paper,
-                    border = BorderStroke(1.dp, archive.edge),
-                    tonalElevation = 0.dp, shadowElevation = 0.dp
+                // This padded, opaque card does not need Surface's shape clip.
+                // Draw its chrome in the retained translation layer instead of
+                // nesting a second clipped surface around every action button.
+                Box(
+                    modifier = motionLayer.fillMaxWidth().drawWithCache {
+                        val stroke = 1.dp.toPx()
+                        val inset = stroke / 2f
+                        val radius = 18.dp.toPx().coerceAtMost(size.minDimension / 2f)
+                        val outlineRadius = (radius - inset).coerceAtLeast(0f)
+                        onDrawBehind {
+                            drawRoundRect(color = archive.paper,
+                                cornerRadius = CornerRadius(radius, radius))
+                            if (size.width > stroke && size.height > stroke) {
+                                drawRoundRect(color = archive.edge,
+                                    topLeft = Offset(inset, inset),
+                                    size = Size(size.width - stroke, size.height - stroke),
+                                    cornerRadius = CornerRadius(outlineRadius, outlineRadius),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+                            }
+                        }
+                    }
                 ) {
                     Column(Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {

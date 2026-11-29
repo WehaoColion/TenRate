@@ -1,3 +1,4 @@
+// v3.0.2.76 - Draw opaque directory card chrome directly in the retained motion layer.
 // v3.0.2.75 - Assign attachment caption and insertion action to the same transform.
 // v3.0.2.74 - Preserve attachment generation across localization and select identity instrumentation by path.
 // v3.0.2.73 - Connect ordinary knowledge block file import.
@@ -186,6 +187,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.76",
+        updatedAt = "",
+        summary = "减少知识目录导航的裁剪绘制开销",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "目录卡片直接绘制圆角底色和边线，移除动作区外层不必要的形状裁剪，保留方向性弹簧、按钮权限、排序及导航。",
+            "本次针对实际模拟器慢绘制统计优化，是否达到帧耗时门槛以新签名包复测为准。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.75",
         updatedAt = "",
