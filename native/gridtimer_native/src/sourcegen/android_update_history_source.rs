@@ -1,3 +1,4 @@
+// v3.0.2.73 - Connect ordinary knowledge block file import.
 // v3.0.2.72 - Generic knowledge file storage foundation.
 // v3.0.2.71 - Defer sticky journal materialization to its existing worker.
 // v3.0.2.70 - Bound startup rejection evidence on legacy databases.
@@ -183,6 +184,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.73",
+        updatedAt = "",
+        summary = "普通知识块上传文件候选",
+        sections = listOf(AndroidUpdateSection("知识附件", listOf(
+            "普通未加密知识页插入菜单新增上传文件，沿用现有附件引用块、工作区隔离和历史引用机制，提供文件名卡片与校验后外部应用打开。",
+            "每批最多6个、单件16 MiB；结构化页面、加密页面和独立文件夹上传入口、内置播放器、Word 编辑和转 PDF 尚未完成。需签名模拟器验收。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.72",
         updatedAt = "",

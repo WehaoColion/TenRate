@@ -27,6 +27,19 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class KnowledgeFileImportInstrumentedTest {
+    @Test fun fileReferencesSurviveHistoryAndRejectProtectedOrNonDocumentTargets() {
+        val file = NoteAttachment(id = "file-id", kind = NoteAttachmentKind.FILE,
+            displayName = "draft.docx", fileName = "note_file.docx",
+            mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        val note = NoteEntry(id = "page", kind = NoteEntryKind.DOCUMENT)
+        val attached = requireNotNull(note.withImportedImageAttachment(file, 10L))
+        assertEquals(file, attached.attachments.single())
+        assertEquals(file.id, attached.document.blocks.last().attachmentId)
+        assertEquals(listOf(file.id), attached.snapshotForHistory(11L).attachmentIds)
+        assertNull(note.copy(kind = NoteEntryKind.STICKY).withImportedImageAttachment(file, 12L))
+        assertNull(note.copy(encryption = NoteEncryptionEnvelope()).withImportedImageAttachment(file, 12L))
+    }
+
     @Test fun opaqueFilesAreJournaledBeforePublicationAndPreservedExactly() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val directory = File(context.cacheDir, "knowledge-file-test-" + UUID.randomUUID()).apply { mkdirs() }

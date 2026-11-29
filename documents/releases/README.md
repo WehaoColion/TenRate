@@ -1,3 +1,5 @@
+[Android 3.0.2.73 普通知识块上传文件候选](android/release_notes_v3.0.2.73.md)。
+
 [Android 3.0.2.72 知识文件通用存储底层](android/release_notes_v3.0.2.72.md)。
 
 [Android 3.0.2.71 便签输入线程移除同步草稿构建](android/release_notes_v3.0.2.71.md)。

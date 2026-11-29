@@ -1,3 +1,4 @@
+// v3.0.2.73 - Connect ordinary knowledge blocks to typed file import and verified external open.
 // v3.0.2.72 - Add a bounded, journaled generic knowledge file storage primitive.
 // v2.23.2.52 - Coalesce image-import snapshot writes and hash streamed bytes.
 const MEDIA: &str = "com/ofairyo/gridtimer/data/NoteMediaStore.kt";
@@ -165,6 +166,36 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             let to = from + updated[from..].find("        return importedAttachment").ok_or("missing import completion")?;
             updated.replace_range(from..to, r####"        // Journaled imports survive interrupted or failed deferred commits.
 "####);
+            replace_once(&mut updated, r####"    suspend fun importNoteImage(
+        noteId: String,
+        sourceUri: Uri,
+        expectedWorkspaceKey: String
+    ): NoteAttachment? {"####, r####"    suspend fun importNoteImage(
+        noteId: String,
+        sourceUri: Uri,
+        expectedWorkspaceKey: String,
+        allowNonImage: Boolean = false
+    ): NoteAttachment? {"####)?;
+            replace_once(&mut updated, r####"        if (currentNote == null || currentNote.isDeleted()) {"####, r####"        if (currentNote == null || currentNote.isDeleted() ||
+            (allowNonImage && !currentNote.canAcceptKnowledgeFile())) {"####)?;
+            replace_once(&mut updated, r####"            NoteMediaStore.importImage(
+                context = appContext,
+                workspaceKey = workspaceKey,
+                noteId = noteId,
+                sourceUri = sourceUri,
+                now = now()
+            )"####, r####"            if (allowNonImage) NoteMediaStore.importKnowledgeFile(appContext, workspaceKey, noteId, sourceUri, now())
+            else NoteMediaStore.importImage(
+                context = appContext,
+                workspaceKey = workspaceKey,
+                noteId = noteId,
+                sourceUri = sourceUri,
+                now = now()
+            )"####)?;
+            replace_once(&mut updated, r####"            val noteStillAvailable = data.notes.any { note -> note.id == noteId && !note.isDeleted() }"####, r####"            val noteStillAvailable = data.notes.any { note ->
+                note.id == noteId && !note.isDeleted() &&
+                    (!allowNonImage || note.canAcceptKnowledgeFile())
+            }"####)?;
             updated.push_str(IMAGE_PERSIST);
             replace_once(&mut source, &old, &updated)?;
         }
@@ -174,6 +205,185 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             replace_once(&mut source,
                 "                attachmentId = \"pending:$operationId\",\n                caption = \"正在导入图片…\"",
                 "                attachmentId = \"pending:$operationId\",\n                caption = \"\"")?;
+            replace_once(&mut source, r####"    fun queueImageImports(uris: List<Uri>) {
+        if (uris.isEmpty()) return"####, r####"    fun queueImageImports(uris: List<Uri>, allowNonImage: Boolean = false) {
+        if (uris.isEmpty()) return
+        if (allowNonImage && (latestNote.encryption != null || !documentTransitionActive ||
+            hierarchyHandedOff || isSavingDraft || pendingRevisionRestore != null ||
+            viewModel.currentWorkspaceKey() != editorWorkspaceKey)) return
+        if (allowNonImage && uris.size > 6) {
+            Toast.makeText(context, "每批最多选择6个文件，请分批上传。", Toast.LENGTH_LONG).show()
+            return
+        }"####)?;
+            replace_once(&mut source, r####"                type = NoteBlockType.IMAGE,
+                attachmentId = "pending:$operationId",
+                caption = """####, r####"                type = NoteBlockType.IMAGE,
+                text = if (allowNonImage) "pending-file" else "",
+                attachmentId = "pending:$operationId",
+                caption = """####)?;
+            replace_once(&mut source, r####"                uri,
+                expectedWorkspaceKey = editorWorkspaceKey
+            ) { attachment ->
+                val pendingIndex"####, r####"                uri,
+                expectedWorkspaceKey = editorWorkspaceKey,
+                allowNonImage = allowNonImage
+            ) { attachment ->
+                if (allowNonImage && (!editorSaveCallbackActive.get() ||
+                    viewModel.currentWorkspaceKey() != editorWorkspaceKey)) return@importNoteImage
+                val pendingIndex"####)?;
+            replace_once(&mut source, r####"                        completedBlocks[pendingIndex] = placeholder.copy(
+                            attachmentId = attachment.id,"####, r####"                        completedBlocks[pendingIndex] = placeholder.copy(
+                            text = "",
+                            attachmentId = attachment.id,"####)?;
+            replace_once(&mut source, r####"                        Toast.makeText(context, "图片导入失败，请重试。", Toast.LENGTH_SHORT).show()"####, r####"                        Toast.makeText(context, if (allowNonImage) "文件导入失败（单个文件限16 MiB），请检查后重试。" else "图片导入失败，请重试。", Toast.LENGTH_SHORT).show()"####)?;
+            replace_once(&mut source, r####"    val mediaTranscriptionPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->"####, r####"    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> queueImageImports(uris, allowNonImage = true) }
+    val mediaTranscriptionPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->"####)?;
+            replace_once(&mut source, r####"            onTakePhoto = ::launchCameraCapture,"####, r####"            onPickFile = if (note.encryption == null) ({
+                if (documentTransitionActive && !hierarchyHandedOff && !isSavingDraft &&
+                    pendingRevisionRestore == null && viewModel.currentWorkspaceKey() == editorWorkspaceKey) {
+                    filePicker.launch(arrayOf("*/*"))
+                }
+            }) else null,
+            onTakePhoto = ::launchCameraCapture,"####)?;
+            replace_once(&mut source, r####"    onPickImage: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onTranscribe: () -> Unit,"####, r####"    onPickImage: () -> Unit,
+    onPickFile: (() -> Unit)?,
+    onTakePhoto: () -> Unit,
+    onTranscribe: () -> Unit,"####)?;
+            replace_once(&mut source, r####"    val commands = listOf(
+        DocumentInsertCommand("text","####, r####"    val commands = listOfNotNull(
+        DocumentInsertCommand("text","####)?;
+            replace_once(&mut source, r####"        DocumentInsertCommand("camera", "媒体", "拍照","####, r####"        onPickFile?.let { DocumentInsertCommand("file", "媒体", "上传文件", "选择文档、视频或音频（单个16 MiB以内）", "文件 附件 Word PDF 视频 音频 Excel PPT", Icons.Rounded.Description, it) },
+        DocumentInsertCommand("camera", "媒体", "拍照","####)?;
+            replace_once(&mut source, r####"                                    "正在导入图片…""####, r####"                                    if (block.text == "pending-file") "正在导入文件…" else "正在导入图片…""####)?;
+            replace_once(&mut source, r####"                            placeholder = "添加图片说明","####, r####"                            placeholder = "添加附件说明","####)?;
+        }
+        "com/ofairyo/gridtimer/data/NoteDocuments.kt" => {
+            replace_once(&mut source, r####"internal fun NoteEntry.withImportedImageAttachment(
+    importedAttachment: NoteAttachment,
+    updatedAtEpochMillis: Long
+): NoteEntry? {
+    if (isDeleted()) {"####, r####"// The legacy IMAGE block is the portable attachment-reference envelope.
+// Actual presentation is selected from NoteAttachment.kind, not the envelope.
+internal fun NoteEntry.canAcceptKnowledgeFile(): Boolean =
+    kind == NoteEntryKind.DOCUMENT && !isDeleted() && encryption == null &&
+        !requiresStructuredKnowledgeReader()
+
+internal fun NoteEntry.withImportedImageAttachment(
+    importedAttachment: NoteAttachment,
+    updatedAtEpochMillis: Long
+): NoteEntry? {
+    if (isDeleted() || (importedAttachment.kind != NoteAttachmentKind.IMAGE && !canAcceptKnowledgeFile())) {"####)?;
+        }
+        "com/ofairyo/gridtimer/ui/TimerViewModel.kt" => {
+            replace_once(&mut source, r####"    fun importNoteImage(
+        noteId: String,
+        sourceUri: Uri,
+        expectedWorkspaceKey: String = currentWorkspaceKey(),
+        onImported: (NoteAttachment?) -> Unit = {}
+    ) {"####, r####"    fun importNoteImage(
+        noteId: String,
+        sourceUri: Uri,
+        expectedWorkspaceKey: String = currentWorkspaceKey(),
+        allowNonImage: Boolean = false,
+        onImported: (NoteAttachment?) -> Unit = {}
+    ) {"####)?;
+            replace_once(&mut source, r####"            onImported(repository.importNoteImage(noteId, sourceUri, expectedWorkspaceKey))"####, r####"            val imported = repository.importNoteImage(noteId, sourceUri, expectedWorkspaceKey, allowNonImage)
+            onImported(if (currentWorkspaceKey() == expectedWorkspaceKey) imported else null)"####)?;
+        }
+        "com/ofairyo/gridtimer/ui/NoteMediaUi.kt" => {
+            replace_once(&mut source, r####"    val workspaceKey = LocalNoteMediaWorkspaceKey.current
+    val bitmap = rememberAttachmentBitmap(workspaceKey, attachment, maxDimension = 680)"####, r####"    val workspaceKey = LocalNoteMediaWorkspaceKey.current
+    if (attachment.kind != NoteAttachmentKind.IMAGE) {
+        Surface(
+            modifier = Modifier.width(width).let { if (onClick == null) it else it.clickable(onClick = onClick) },
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant
+        ) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                androidx.compose.material3.Icon(Icons.Rounded.Collections, contentDescription = null)
+                Column(Modifier.weight(1f)) {
+                    Text(attachment.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(attachment.kind.name + " · " + attachment.sizeBytes + " 字节",
+                        style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        return
+    }
+    val bitmap = rememberAttachmentBitmap(workspaceKey, attachment, maxDimension = 680)"####)?;
+            replace_once(&mut source, r####"                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = attachment.displayName,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit
+                            )
+                        } else {
+                            CircularProgressIndicator()
+                        }"####, r####"                        if (attachment.kind != NoteAttachmentKind.IMAGE) {
+                            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(attachment.displayName, style = MaterialTheme.typography.titleMedium)
+                                Text(attachment.mimeType)
+                                Text("使用下方打开文件按钮")
+                            }
+                        } else if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = attachment.displayName,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit
+                            )
+                        } else {
+                            CircularProgressIndicator()
+                        }"####)?;
+            replace_once(&mut source, r####"                    PhysicalButton(
+                        label = "保存",
+                        icon = Icons.Rounded.SaveAlt,"####, r####"                    if (currentAttachment.kind != NoteAttachmentKind.IMAGE) {
+                        PhysicalButton(
+                            label = "打开文件",
+                            icon = Icons.Rounded.Collections,
+                            accent = accentFor("green"),
+                            filled = false,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                // Do not hand protected attachments to other applications.
+                                if (note?.encryption != null) return@PhysicalButton
+                                scope.launch {
+                                    runCatching {
+                                        val file = withContext(Dispatchers.IO) {
+                                            NoteMediaStore.verifiedAttachmentFile(context, workspaceKey, currentAttachment)
+                                        } ?: error("文件不存在或校验失败")
+                                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                                            context, "${context.packageName}.fileprovider", file)
+                                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, currentAttachment.mimeType)
+                                            clipData = android.content.ClipData.newRawUri(file.name, uri)
+                                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(intent)
+                                    }.onFailure {
+                                        Toast.makeText(context, "无法打开文件，请检查文件或安装对应应用。", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        )
+                    } else PhysicalButton(
+                        label = "保存",
+                        icon = Icons.Rounded.SaveAlt,"####)?;
+            replace_once(&mut source, r####"    val context = androidx.compose.ui.platform.LocalContext.current
+    return produceState<ImageBitmap?>(initialValue = null, attachment.id, maxDimension) {"####, r####"    if (attachment.kind != NoteAttachmentKind.IMAGE) return null
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return produceState<ImageBitmap?>(initialValue = null, attachment.id, maxDimension) {"####)?;
         }
         _ => {}
     }
