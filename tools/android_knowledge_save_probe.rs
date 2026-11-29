@@ -1,3 +1,4 @@
+// v3.0.2.81 - Share exact body query across live save and stopped-process restart.
 // v3.0.2.68 - Verify each title chunk in the focused field before confirmation.
 // v3.0.2.65 - Exact body equality and explicit exit observation timing; preserve original deadline.
 // v3.0.2.59 - Measure actual storage growth with a fixed-length body and durable receipts.
@@ -326,16 +327,18 @@ fn create_node(
 fn has_save_state(xml: &str, state: &str) -> bool {
     xml.split("<node ").any(|node| attr(node.split('>').next().unwrap_or(""), "resource-id").ends_with(state))
 }
-fn nested_body_has(marker: &str) -> Result<bool, String> {
+fn nested_body_query(marker: &str) -> Result<String, String> {
     // Full-body equality, not a substring: an extra, duplicated or reordered
     // character is a failure too. The authored stress body is one text block.
     if marker.is_empty() || !marker.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err("Expected a nonempty ASCII numeric body receipt".into());
     }
-    let count = live_sqlite(&format!(
+    Ok(format!(
         "SELECT count(*) FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{NESTED_PAGE}' AND (SELECT count(*) FROM json_each(n.value,'$.document.blocks'))=1 AND EXISTS (SELECT 1 FROM json_each(n.value,'$.document.blocks') b WHERE json_extract(b.value,'$.text')='{marker}');"
-    ))?;
-    Ok(count.trim() == "1")
+    ))
+}
+fn nested_body_has(marker: &str) -> Result<bool, String> {
+    Ok(live_sqlite(&nested_body_query(marker)?)?.trim() == "1")
 }
 fn exact_nested_body_visible(xml: &str, expected: &str) -> bool {
     let length = expected.encode_utf16().count();
@@ -549,10 +552,8 @@ fn persisted_after_restart(root: &Path, page_name: &str) -> Result<(usize, usize
     }
     let expected = (0..EDIT_ROUNDS).map(|round| format!("817{round:02}629")).collect::<String>()
         + &(0..BURST_ROUNDS).map(|round| format!("943{round:02}")).collect::<Vec<_>>().concat();
-    let all_body = stopped_sqlite(&format!(
-        "SELECT count(*) FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{NESTED_PAGE}' AND EXISTS (SELECT 1 FROM json_each(n.value,'$.document.blocks') b WHERE instr(json_extract(b.value,'$.text'),'{expected}{EDIT_EXIT_MARKER}')>0);"
-    ))?;
-    if all_body != "1" { return Err("One or more nested body edits were lost after restart".into()); }
+    let all_body = stopped_sqlite(&nested_body_query(&format!("{expected}{EDIT_EXIT_MARKER}"))?)?;
+    if all_body.trim() != "1" { return Err("Nested body after restart differs from the complete authored text or block count".into()); }
     let history: usize = stopped_sqlite(
         "SELECT COUNT(*) FROM snapshot_history WHERE workspace_key='guest';")?
         .parse().map_err(|_| "Durable history count is invalid")?;

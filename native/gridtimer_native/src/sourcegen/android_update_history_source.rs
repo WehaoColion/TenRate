@@ -1,3 +1,4 @@
+// v3.0.2.81 - Reduce accessibility probe round trips and require exact restart receipt.
 // v3.0.2.80 - Reject impossible history manifest lengths before allocation.
 // v3.0.2.79 - Preserve literal sticky input and live disposal state.
 // v3.0.2.78 - Bounded recent-history rejection evidence across burst saves.
@@ -191,6 +192,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.81",
+        updatedAt = "",
+        summary = "保存验收观测链路与重启逐字校验",
+        sections = listOf(AndroidUpdateSection("验收可靠性", listOf(
+            "真实无障碍树采集使用一次受检设备命令，仍要求删除旧文件、重新生成及完整读取。",
+            "重启后复用保存时的完整正文及块数相等校验，拒绝仅包含预期子串的错误数据。8秒门槛不变，仍需签名模拟器复验。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.80",
         updatedAt = "",

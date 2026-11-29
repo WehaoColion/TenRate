@@ -1,3 +1,4 @@
+// v3.0.2.81 - Collect fresh hierarchy with one checked device shell round trip.
 // v3.0.2.45 - Shared fail-closed Android accessibility evidence.
 use std::{thread::sleep, time::Duration};
 
@@ -8,12 +9,17 @@ pub fn fresh_hierarchy(
     path: &str,
     attempts: usize,
 ) -> Result<String, String> {
+    // These are controlled absolute probe paths, never shell expressions.
+    if !path.starts_with('/') || !path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-')) {
+        return Err("Invalid Android hierarchy probe path".into());
+    }
+    // One device shell round trip rather than three ADB process launches.
+    // Deletion and dump must both succeed before cat can read the new XML.
+    let script = format!("rm -f {path} && uiautomator dump {path} >/dev/null && cat {path}");
     let mut last_error = String::from("No hierarchy attempts");
     for attempt in 0..attempts {
         let result = (|| {
-            command(&["shell", "rm", "-f", path])?;
-            command(&["shell", "uiautomator", "dump", path])?;
-            let xml = command(&["exec-out", "cat", path])?;
+            let xml = command(&["shell", &script])?;
             if !xml.contains("<hierarchy") || !xml.contains("</hierarchy>") {
                 return Err("Incomplete Android accessibility hierarchy".to_owned());
             }
@@ -34,31 +40,24 @@ mod tests {
 
     #[test]
     fn failed_dump_cannot_reuse_previous_screen() {
-        let mut read = false;
         let result = fresh_hierarchy(|args| {
-            match args[1] {
-                "rm" => Ok(String::new()),
-                "uiautomator" => Err("simulated real dump failure".into()),
-                "cat" => {
-                    read = true;
-                    Ok("<hierarchy><node text=\"old heading\"/></hierarchy>".into())
-                }
-                other => panic!("unexpected command {other}"),
-            }
+            assert_eq!(args, ["shell", "rm -f /sdcard/probe.xml && uiautomator dump /sdcard/probe.xml >/dev/null && cat /sdcard/probe.xml"]);
+            Err("simulated real dump failure".into())
         }, "/sdcard/probe.xml", 1);
         assert!(result.is_err());
-        assert!(!read, "A failed dump must not read a previously captured screen");
+        assert!(fresh_hierarchy(|_| panic!("unsafe path must not run a command"), "/sdcard/a;cat", 1).is_err());
     }
 
     #[test]
     fn successful_dump_requires_complete_new_hierarchy() {
-        let mut calls = Vec::new();
+        let mut calls = 0;
         let result = fresh_hierarchy(|args| {
-            calls.push(args[1].to_owned());
-            Ok(if args[1] == "cat" { "<hierarchy><node text=\"new heading\"/></hierarchy>".into() } else { String::new() })
+            calls += 1;
+            assert_eq!(args, ["shell", "rm -f /sdcard/probe.xml && uiautomator dump /sdcard/probe.xml >/dev/null && cat /sdcard/probe.xml"]);
+            Ok("<hierarchy><node text=\"new heading\"/></hierarchy>".into())
         }, "/sdcard/probe.xml", 1).unwrap();
-        assert_eq!(calls, ["rm", "uiautomator", "cat"]);
+        assert_eq!(calls, 1);
         assert!(result.contains("new heading"));
-        assert!(fresh_hierarchy(|args| Ok(if args[1] == "cat" { "<hierarchy>".into() } else { String::new() }), "/sdcard/probe.xml", 1).is_err());
+        assert!(fresh_hierarchy(|_| Ok("<hierarchy>".into()), "/sdcard/probe.xml", 1).is_err());
     }
 }
