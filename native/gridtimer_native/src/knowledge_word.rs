@@ -9,6 +9,9 @@ const MAX_PACKAGE: usize = 32 * 1024 * 1024;
 const MAX_XML: usize = 8 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 128 * 1024 * 1024;
 const MAX_PARTS: usize = 4096;
+const MAX_REL_XML: usize = 1024 * 1024;
+const MAX_REL_TOTAL: usize = 8 * 1024 * 1024;
+const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const MAX_DEPTH: usize = 128;
 const MAX_PARAGRAPHS: usize = 100_000;
 const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -31,6 +34,7 @@ pub fn preview_docx(bytes: &[u8]) -> Result<WordPreview, WordError> {
     let mut names = HashSet::new();
     let mut total = 0u64;
     let mut document = None;
+    let mut relationship_bytes = 0usize;
     for i in 0..archive.len() {
         let mut part = archive.by_index(i).map_err(|_| WordError::Package)?;
         let name = part.name().to_owned();
@@ -45,7 +49,15 @@ pub fn preview_docx(bytes: &[u8]) -> Result<WordPreview, WordError> {
             || lower.starts_with("word/activex/") { return Err(WordError::UnsafePart); }
         total = total.checked_add(part.size()).ok_or(WordError::Bounds)?;
         if total > MAX_EXPANDED { return Err(WordError::Bounds); }
-        if name == "word/document.xml" {
+        if lower.ends_with(".rels") {
+            if part.size() > MAX_REL_XML as u64 { return Err(WordError::Bounds); }
+            let mut raw = Vec::new();
+            (&mut part).take((MAX_REL_XML + 1) as u64).read_to_end(&mut raw).map_err(|_| WordError::Package)?;
+            if raw.len() > MAX_REL_XML || raw.len() as u64 != part.size() { return Err(WordError::Bounds); }
+            relationship_bytes = relationship_bytes.checked_add(raw.len()).ok_or(WordError::Bounds)?;
+            if relationship_bytes > MAX_REL_TOTAL { return Err(WordError::Bounds); }
+            reject_external_relationships(&raw)?;
+        } else if name == "word/document.xml" {
             if part.size() > MAX_XML as u64 { return Err(WordError::Bounds); }
             let mut raw = Vec::new();
             (&mut part).take((MAX_XML + 1) as u64).read_to_end(&mut raw).map_err(|_| WordError::Package)?;
@@ -58,6 +70,42 @@ pub fn preview_docx(bytes: &[u8]) -> Result<WordPreview, WordError> {
     }
     let raw = document.ok_or(WordError::Package)?;
     parse_body(&raw)
+}
+
+// Reject external relationships, including linked images and attached
+// templates, before handing an untrusted package to any future editor.
+// Inspect all relationship parts, not merely the main document's links.
+fn reject_external_relationships(raw: &[u8]) -> Result<(), WordError> {
+    let source = std::str::from_utf8(raw).map_err(|_| WordError::Unsupported)?;
+    if source.contains("<!DOCTYPE") || source.contains("<!ENTITY") { return Err(WordError::UnsafePart); }
+    let mut depth = 0usize;
+    let mut root_seen = false;
+    for event in EventReader::new(source.as_bytes()) {
+        match event.map_err(|_| WordError::Xml)? {
+            XmlEvent::StartElement { name, attributes, .. } => {
+                depth += 1;
+                if name.namespace.as_deref() != Some(REL_NS) { return Err(WordError::UnsafePart); }
+                match (depth, name.local_name.as_str()) {
+                    (1, "Relationships") if !root_seen => root_seen = true,
+                    (2, "Relationship") => {
+                        for attr in attributes {
+                            if attr.name.local_name == "TargetMode" &&
+                                (attr.name.namespace.is_some() || attr.value != "Internal") {
+                                return Err(WordError::UnsafePart);
+                            }
+                        }
+                    }
+                    _ => return Err(WordError::UnsafePart),
+                }
+            }
+            XmlEvent::EndElement { .. } => depth = depth.checked_sub(1).ok_or(WordError::Xml)?,
+            XmlEvent::Characters(value) | XmlEvent::CData(value) if !value.trim().is_empty() =>
+                return Err(WordError::Xml),
+            _ => {}
+        }
+    }
+    if !root_seen || depth != 0 { return Err(WordError::Xml); }
+    Ok(())
 }
 
 fn word_name(name: &xml::name::OwnedName) -> bool {
@@ -146,15 +194,19 @@ mod tests {
     use super::*;
     use std::io::Write;
     fn package(body: &str, extra: Option<&str>) -> Vec<u8> {
+        package_with_extra(body, extra.map(|name| (name, "x")))
+    }
+
+    fn package_with_extra(body: &str, extra: Option<(&str, &str)>) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let opts = zip::write::SimpleFileOptions::default();
-        for (name, content) in [("[Content_Types].xml", "<Types/>"), ("_rels/.rels", "<Relationships/>"), ("word/document.xml", body)] {
+        for (name, content) in [("[Content_Types].xml", "<Types/>"), ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#), ("word/document.xml", body)] {
             writer.start_file(name, opts).unwrap();
             writer.write_all(content.as_bytes()).unwrap();
         }
-        if let Some(name) = extra {
+        if let Some((name, content)) = extra {
             writer.start_file(name, opts).unwrap();
-            writer.write_all(b"x").unwrap();
+            writer.write_all(content.as_bytes()).unwrap();
         }
         writer.finish().unwrap().into_inner()
     }
@@ -165,6 +217,19 @@ mod tests {
         let preview = preview_docx(&package(xml, None)).unwrap();
         assert_eq!(preview.paragraphs, vec![" 中文 & A \tB\n下一行", ""]);
         assert!(preview.text_only);
+    }
+
+    #[test]
+    fn external_relationships_fail_even_in_secondary_parts() {
+        let body = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>"#;
+        let external = format!(r#"<Relationships xmlns="{REL_NS}"><Relationship Id="r1" Type="urn:link" Target="https://example.invalid/" TargetMode="External"/></Relationships>"#);
+        let internal = format!(r#"<Relationships xmlns="{REL_NS}"><Relationship Id="r1" Type="urn:image" Target="media/image.png"/></Relationships>"#);
+        for path in ["word/_rels/document.xml.rels", "word/_rels/header1.xml.rels"] {
+            assert_eq!(preview_docx(&package_with_extra(body, Some((path, &external)))), Err(WordError::UnsafePart));
+            assert!(preview_docx(&package_with_extra(body, Some((path, &internal)))).is_ok());
+        }
+        let malformed = external.replace("External", "external");
+        assert_eq!(preview_docx(&package_with_extra(body, Some(("word/_rels/document.xml.rels", &malformed)))), Err(WordError::UnsafePart));
     }
 
     #[test]
