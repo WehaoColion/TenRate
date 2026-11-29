@@ -1,0 +1,156 @@
+//! Bounded, offline Word body preview. This is NOT a round-trip editor.
+//! Never extract ZIP entries to disk or resolve external relationships.
+//! Keep the original package as the authoritative attachment.
+use std::{collections::HashSet, io::{Cursor, Read}};
+use serde::Serialize;
+use xml::reader::{EventReader, XmlEvent};
+
+const MAX_PACKAGE: usize = 32 * 1024 * 1024;
+const MAX_XML: usize = 8 * 1024 * 1024;
+const MAX_EXPANDED: u64 = 128 * 1024 * 1024;
+const MAX_PARTS: usize = 4096;
+const MAX_DEPTH: usize = 128;
+const MAX_PARAGRAPHS: usize = 100_000;
+const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const STRICT_WORD_NS: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum WordError { Bounds, Package, UnsafePart, Xml, Unsupported }
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct WordPreview {
+    pub paragraphs: Vec<String>,
+    // The preview intentionally makes no layout or fidelity promise.
+    pub text_only: bool,
+}
+
+pub fn preview_docx(bytes: &[u8]) -> Result<WordPreview, WordError> {
+    if bytes.is_empty() || bytes.len() > MAX_PACKAGE { return Err(WordError::Bounds); }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| WordError::Package)?;
+    if archive.len() > MAX_PARTS { return Err(WordError::Bounds); }
+    let mut names = HashSet::new();
+    let mut total = 0u64;
+    let mut document = None;
+    for i in 0..archive.len() {
+        let mut part = archive.by_index(i).map_err(|_| WordError::Package)?;
+        let name = part.name().to_owned();
+        let clean = name.trim_end_matches('/');
+        if clean.is_empty() || clean.starts_with('/') || clean.contains('\\') || clean.contains(':')
+            || clean.split('/').any(|p| p.is_empty() || p == "." || p == "..")
+            || !names.insert(clean.to_ascii_lowercase()) {
+            return Err(WordError::UnsafePart);
+        }
+        let lower = clean.to_ascii_lowercase();
+        if lower.contains("vbaproject") || lower.starts_with("word/embeddings/")
+            || lower.starts_with("word/activex/") { return Err(WordError::UnsafePart); }
+        total = total.checked_add(part.size()).ok_or(WordError::Bounds)?;
+        if total > MAX_EXPANDED { return Err(WordError::Bounds); }
+        if name == "word/document.xml" {
+            if part.size() > MAX_XML as u64 { return Err(WordError::Bounds); }
+            let mut raw = Vec::new();
+            (&mut part).take((MAX_XML + 1) as u64).read_to_end(&mut raw).map_err(|_| WordError::Package)?;
+            if raw.len() > MAX_XML { return Err(WordError::Bounds); }
+            document = Some(raw);
+        }
+    }
+    if !names.contains("[content_types].xml") || !names.contains("_rels/.rels") {
+        return Err(WordError::Package);
+    }
+    let raw = document.ok_or(WordError::Package)?;
+    parse_body(&raw)
+}
+
+fn word_name(name: &xml::name::OwnedName) -> bool {
+    matches!(name.namespace.as_deref(), Some(WORD_NS | STRICT_WORD_NS))
+}
+
+fn parse_body(raw: &[u8]) -> Result<WordPreview, WordError> {
+    // OOXML body parts are required to be Unicode. Reject declarations capable
+    // of defining custom entities, and avoid accepting ambiguous encodings.
+    let source = std::str::from_utf8(raw).map_err(|_| WordError::Unsupported)?;
+    if source.contains("<!DOCTYPE") || source.contains("<!ENTITY") { return Err(WordError::UnsafePart); }
+    let mut paragraphs = Vec::new();
+    let mut paragraph = None::<String>;
+    let mut depth = 0usize;
+    let mut body_depth = None;
+    let mut text_depth = None;
+    let mut seen_document = false;
+    let mut seen_body = false;
+    for event in EventReader::new(source.as_bytes()) {
+        match event.map_err(|_| WordError::Xml)? {
+            XmlEvent::StartElement { name, .. } => {
+                depth += 1;
+                if depth > MAX_DEPTH { return Err(WordError::Bounds); }
+                if depth == 1 {
+                    if !word_name(&name) || name.local_name != "document" { return Err(WordError::Unsupported); }
+                    seen_document = true;
+                }
+                if !word_name(&name) { continue; }
+                match name.local_name.as_str() {
+                    "body" if depth == 2 && !seen_body => { body_depth = Some(depth); seen_body = true; }
+                    "p" if body_depth.is_some() => {
+                        if paragraph.is_some() { return Err(WordError::Unsupported); }
+                        paragraph = Some(String::new());
+                    }
+                    "t" if paragraph.is_some() => text_depth = Some(depth),
+                    "tab" if paragraph.is_some() => paragraph.as_mut().unwrap().push('\t'),
+                    "br" | "cr" if paragraph.is_some() => paragraph.as_mut().unwrap().push('\n'),
+                    _ => {}
+                }
+            }
+            XmlEvent::Characters(value) | XmlEvent::CData(value) | XmlEvent::Whitespace(value)
+                if text_depth.is_some() => {
+                paragraph.as_mut().ok_or(WordError::Xml)?.push_str(&value);
+            }
+            XmlEvent::EndElement { name } => {
+                if text_depth == Some(depth) { text_depth = None; }
+                if word_name(&name) && name.local_name == "p" && body_depth.is_some() {
+                    if paragraphs.len() >= MAX_PARAGRAPHS { return Err(WordError::Bounds); }
+                    paragraphs.push(paragraph.take().ok_or(WordError::Xml)?);
+                }
+                if body_depth == Some(depth) { body_depth = None; }
+                depth = depth.checked_sub(1).ok_or(WordError::Xml)?;
+            }
+            _ => {}
+        }
+    }
+    if !seen_document || !seen_body || depth != 0 || paragraph.is_some() { return Err(WordError::Xml); }
+    Ok(WordPreview { paragraphs, text_only: true })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    fn package(body: &str, extra: Option<&str>) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, content) in [("[Content_Types].xml", "<Types/>"), ("_rels/.rels", "<Relationships/>"), ("word/document.xml", body)] {
+            writer.start_file(name, opts).unwrap();
+            writer.write_all(content.as_bytes()).unwrap();
+        }
+        if let Some(name) = extra {
+            writer.start_file(name, opts).unwrap();
+            writer.write_all(b"x").unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn body_keeps_unicode_empty_paragraphs_tabs_breaks_and_entities() {
+        let xml = r#"<x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:body><x:p><x:r><x:t xml:space="preserve"> 中文 &amp; A </x:t><x:tab/><x:t>B</x:t><x:br/><x:t>下一行</x:t></x:r></x:p><x:p/></x:body></x:document>"#;
+        let preview = preview_docx(&package(xml, None)).unwrap();
+        assert_eq!(preview.paragraphs, vec![" 中文 & A \tB\n下一行", ""]);
+        assert!(preview.text_only);
+    }
+
+    #[test]
+    fn unsafe_package_and_missing_body_fail_closed() {
+        let body = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>"#;
+        for name in ["../outside", "word/vbaProject.bin", "word/embeddings/object.bin", "WORD/document.xml"] {
+            assert_eq!(preview_docx(&package(body, Some(name))), Err(WordError::UnsafePart));
+        }
+        assert_eq!(preview_docx(&package("<!DOCTYPE document [<!ENTITY e 'x'>]><document/>", None)), Err(WordError::UnsafePart));
+        assert!(preview_docx(&package("<document/>", None)).is_err());
+    }
+}

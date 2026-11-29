@@ -90,6 +90,7 @@ mod legacy_app_data_fixture;
 mod legacy_note_crypto_fixture;
 mod note_crypto;
 mod note_documents;
+pub mod knowledge_word;
 #[cfg(not(target_os = "android"))]
 pub(crate) mod note_media_intent;
 #[cfg(not(target_os = "android"))]

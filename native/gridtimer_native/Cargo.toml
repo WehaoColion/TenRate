@@ -20,6 +20,7 @@ rand="0.8.5"
 ring="0.17.14"
 flate2="1.1.9"
 zip={version="2.2",default-features=false,features=["deflate"]}
+xml-rs="0.8.28"
 pdf-extract="0.10"
 serde={version="1.0.228",features=["derive"]}
 serde_ignored="0.1.14"
