@@ -1,3 +1,4 @@
+// v3.0.2.93 - Pin read-only backup history cursors on API 35+ without acquiring a writer.
 // v3.0.2.92 - Recognize the exact legacy startup history scan table alias.
 // v3.0.2.91 - Route bounded history manifest markers through authenticated pinned recovery.
 // v3.0.2.28 - Trace legacy synchronized DB methods without changing lock semantics.
@@ -218,10 +219,17 @@ private fun android.database.sqlite.SQLiteDatabase.querySnapshotRows(
     val payloadIndex = payloadIndices.single()
     val blob = columns[payloadIndex].trim().startsWith("CAST(", ignoreCase = true)
     val metadataColumns = columns.copyOf().also { it[payloadIndex] = "NULL AS app_data_json" }
-    // Read-only backup files are private completed copies and have no writer.
-    // Active databases pin the metadata row and all its byte slices until close.
-    val ownsTransaction = !isReadOnly && !inTransaction()
-    if (ownsTransaction) beginTransactionNonExclusive()
+    // A read-only history backup also needs a pinned transaction before
+    // resolving a chunk manifest. API 35 offers a true read-only transaction;
+    // never open a backup for writing just to verify it. Keep the previous
+    // legacy behavior on older Android, where chunk markers remain rejected.
+    val pinReadOnlyHistory = isReadOnly && table == "snapshot_history" &&
+        android.os.Build.VERSION.SDK_INT >= 35
+    val ownsTransaction = !inTransaction() && (!isReadOnly || pinReadOnlyHistory)
+    if (ownsTransaction) {
+        if (pinReadOnlyHistory && android.os.Build.VERSION.SDK_INT >= 35) beginTransactionReadOnly()
+        else beginTransactionNonExclusive()
+    }
     try {
         val metadata = query(table, arrayOf(*metadataColumns, "rowid AS snapshot_payload_row_id"),
             selection, selectionArgs, null, null, orderBy, limit)

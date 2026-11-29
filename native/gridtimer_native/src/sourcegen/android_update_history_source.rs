@@ -1,3 +1,4 @@
+// v3.0.2.93 - Pin read-only backup history cursor transaction on API 35+.
 // v3.0.2.92 - Authenticate history markers during pinned startup streaming.
 // v3.0.2.91 - Shared pinned persisted history manifest reader.
 // v3.0.2.90 - Authenticate actual persisted history source and pin host read snapshot.
@@ -203,6 +204,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.93",
+        updatedAt = "",
+        summary = "只读备份历史固定事务校验",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "Android API 35及以上的只读历史备份游标使用原生只读事务，允许固定快照内认证分块清单，不为验证而打开写权限。",
+            "旧系统仍拒绝未获固定事务保护的分块标记；生产迁移未启用，备份复制与隐私重写仍待接通。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.92",
         updatedAt = "",
