@@ -1,3 +1,4 @@
+// v3.0.2.86 - Bound recovery allocation by verified chunks and reject impossible suffixes early.
 // v3.0.2.84 - Use stable Rust const integer widening for the gear table.
 // v3.0.2.83 - Precompute chunk gear values and build the native plan in one buffer.
 // v3.0.2.80 - Reject impossible chunk counts before allocations and database lookups.
@@ -122,7 +123,7 @@ pub fn decode(
         return Err(ChunkError::Digest);
     }
     let mut out = Vec::new();
-    out.try_reserve_exact(manifest.raw_bytes).map_err(|_| ChunkError::Storage)?;
+    // Do not allocate the entire declared row before the first valid chunk.
     let mut full = Context::new(&SHA256);
     for (i, id) in manifest.chunks.iter().enumerate() {
         let bytes = get(id)?.ok_or(ChunkError::Missing)?;
@@ -133,8 +134,24 @@ pub fn decode(
         {
             return Err(ChunkError::Length);
         }
+        let required = out.len() + bytes.len();
+        let remaining = manifest.raw_bytes - required;
+        let chunks_left = manifest.chunks.len() - i - 1;
+        // Only the last chunk may be shorter than MIN_CHUNK. Reject a
+        // manifest whose remaining length can no longer be represented.
+        let min_remaining = if chunks_left == 0 { 0 } else { (chunks_left - 1) * MIN_CHUNK + 1 };
+        if remaining < min_remaining || remaining > chunks_left * MAX_CHUNK {
+            return Err(ChunkError::Length);
+        }
         if sha256(&bytes) != *id {
             return Err(ChunkError::Digest);
+        }
+        // Small ordinary snapshots retain one allocation. For a large
+        // untrusted manifest, grow only as authenticated chunks arrive,
+        // with a geometric target capped at the declared row size.
+        if required > out.capacity() {
+            let target = manifest.raw_bytes.min(required.max(out.capacity().saturating_mul(2)).max(64 * 1024));
+            out.try_reserve_exact(target - out.len()).map_err(|_| ChunkError::Storage)?;
         }
         full.update(&bytes);
         out.extend_from_slice(&bytes);
@@ -413,6 +430,26 @@ mod tests {
             assert_eq!(manifest_from_storage(length, &manifest.raw_digest, &ids).unwrap(), manifest);
             assert_eq!(load(&manifest, &raw, &pool).unwrap(), raw);
         }
+    }
+
+    #[test]
+    fn impossible_suffix_is_rejected_before_reading_more_chunks() {
+        let short = vec![17; MIN_CHUNK];
+        let id = sha256(&short);
+        let digest = [9; 32];
+        let manifest = Manifest {
+            raw_bytes: 2 * MAX_CHUNK,
+            raw_digest: digest,
+            chunks: vec![id, id],
+        };
+        let mut reads = 0;
+        let result = decode(&manifest, digest, |_| {
+            reads += 1;
+            assert_eq!(reads, 1, "impossible suffix must not read another chunk");
+            Ok(Some(short.clone()))
+        });
+        assert_eq!(result, Err(ChunkError::Length));
+        assert_eq!(reads, 1);
     }
 
     #[test]

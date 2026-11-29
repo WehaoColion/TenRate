@@ -1,3 +1,4 @@
+// v3.0.2.86 - Bound native history recovery allocations.
 // v3.0.2.85 - Coalesce document caret and guard live block input.
 // v3.0.2.84 - Fix stable Rust const integer widening.
 // v3.0.2.83 - Scoped native history chunk recovery bridge and plan optimization.
@@ -196,6 +197,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.86",
+        updatedAt = "",
+        summary = "历史分块恢复的有界内存与异常清单校验",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "按已核验分块逐步扩展恢复缓冲区，避免根据未核验的大清单一次性分配全部内存。",
+            "发现剩余分块不可能恢复声明长度时立即拒绝，保留完整摘要、原文与账户隔离校验。生产迁移及模拟器验收仍未完成。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.85",
         updatedAt = "",
