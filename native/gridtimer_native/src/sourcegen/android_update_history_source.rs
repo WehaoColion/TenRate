@@ -1,3 +1,4 @@
+// v3.0.2.88 - Reuse directory parent ancestry proof across siblings.
 // v3.0.2.87 - Parallel independent exit evidence and early invalid envelope rejection.
 // v3.0.2.86 - Bound native history recovery allocations.
 // v3.0.2.85 - Coalesce document caret and guard live block input.
@@ -198,6 +199,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.88",
+        updatedAt = "",
+        summary = "知识目录排序范围复用父级校验",
+        sections = listOf(AndroidUpdateSection("目录性能", listOf(
+            "同级页面共享父级路径校验，减少进入目录和拖动排序时的重复路径遍历与对象分配。",
+            "保留工作区、权限、损坏路径、循环保护及排序一致性检查。实际动效性能须经签名模拟器复验。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.87",
         updatedAt = "",
