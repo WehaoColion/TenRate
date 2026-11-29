@@ -1,3 +1,4 @@
+// v3.0.2.97 - Remove per-inline-row animated render nodes from document navigation.
 // v3.0.2.69 - Eliminate nested material surfaces from ordinary archive rows.
 // v3.0.2.64 - Avoid forced offscreen target for translation-only archive card.
 // v3.0.2.57 - Cache directory motion in one bounded offscreen archive-card layer.
@@ -641,9 +642,6 @@ pub const CONTENTS: &str = r####"package com.ofairyo.gridtimer.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -860,13 +858,10 @@ private fun KnowledgeHierarchyInlineRow(
 ) {
     val issue = index.issues[node.id]
     val archive = knowledgeArchivePalette()
-    val pressSource = remember { MutableInteractionSource() }
-    val pressed by pressSource.collectIsPressedAsState()
-    val rowScale by animateFloatAsState(
-        targetValue = if (enabled && pressed) 0.988f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
-        label = "knowledge-inline-press"
-    )
+    // The parent document already animates as one navigation surface.
+    // A per-row spring retains another animated RenderNode for every child
+    // and may continue drawing after navigation. Use the native bounded
+    // ripple, as ordinary directory rows do, without a second scale layer.
     val descendantCount = index.children(node.id).size
     val supporting = when {
         issue == KnowledgeHierarchyIssue.IDENTITY_CONFLICT -> "记录编号冲突，暂不能打开"
@@ -878,13 +873,11 @@ private fun KnowledgeHierarchyInlineRow(
     }
     Row(
         modifier = Modifier.fillMaxWidth()
-            .graphicsLayer { scaleX = rowScale; scaleY = rowScale }
             .clip(RoundedCornerShape(11.dp))
             .background(archive.inline)
             .border(1.dp, archive.edge.copy(alpha = 0.72f), RoundedCornerShape(11.dp))
             .heightIn(min = 52.dp)
             .clickable(
-                interactionSource = pressSource, indication = LocalIndication.current,
                 enabled = enabled && issue != KnowledgeHierarchyIssue.IDENTITY_CONFLICT,
                 onClick = onOpen)
             .padding(horizontal = 12.dp, vertical = 6.dp),
