@@ -118,6 +118,29 @@ fn parse_body(raw: &[u8]) -> Result<WordPreview, WordError> {
     Ok(WordPreview { paragraphs, text_only: true })
 }
 
+// The Android UI accepts only a bounded preview result. The original
+// file remains with its provider; this does not import or edit an attachment.
+#[no_mangle]
+pub extern "system" fn Java_com_ofairyo_gridtimer_ui_KnowledgeWordPreviewBridge_nativePreview(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    input: jni::objects::JByteArray,
+) -> jni::sys::jstring {
+    let Ok(length) = env.get_array_length(&input) else { return std::ptr::null_mut() };
+    if length <= 0 || length as usize > MAX_PACKAGE { return std::ptr::null_mut(); }
+    let Ok(bytes) = env.convert_byte_array(&input) else { return std::ptr::null_mut() };
+    let result = std::panic::catch_unwind(|| {
+        let preview = preview_docx(&bytes).ok()?;
+        if preview.paragraphs.len() > 4_000 ||
+            preview.paragraphs.iter().map(String::len).sum::<usize>() > 512 * 1024 {
+            return None;
+        }
+        serde_json::to_string(&preview).ok()
+    }).ok().flatten();
+    result.and_then(|json| env.new_string(json).ok())
+        .map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

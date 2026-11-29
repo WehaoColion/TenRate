@@ -712,6 +712,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -906,6 +907,106 @@ private fun KnowledgeHierarchyInlineRow(
     }
 }
 
+// A read-only local preview, scoped to this directory's composition.
+// No retained URI permission, attachment writes or external relationship access.
+private object KnowledgeWordPreviewBridge {
+    private val available by lazy {
+        runCatching { System.loadLibrary("gridtimer_native") }.isSuccess
+    }
+    @JvmStatic private external fun nativePreview(input: ByteArray): String?
+    fun preview(input: ByteArray): String? =
+        if (available) nativePreview(input) else null
+}
+
+@Composable
+private fun KnowledgeWordPreviewAction(enabled: Boolean) {
+    val context = LocalContext.current
+    val active = LocalDocumentTransitionActive.current
+    val latestEnabled by rememberUpdatedState(enabled && active)
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    var paragraphs by remember { mutableStateOf<List<String>?>(null) }
+    var error by remember { mutableStateOf(false) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(enabled, active) {
+        if (!enabled || !active) {
+            job?.cancel()
+            job = null
+            loading = false
+            paragraphs = null
+            error = false
+        }
+    }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && latestEnabled && !loading) {
+            loading = true
+            error = false
+            paragraphs = null
+            job = scope.launch {
+                try {
+                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val maximum = 32 * 1024 * 1024
+                        val input = checkNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val count = stream.read(buffer)
+                                if (count < 0) break
+                                check(count > 0 && count <= maximum - out.size())
+                                out.write(buffer, 0, count)
+                            }
+                            out.toByteArray()
+                        }
+                        val raw = checkNotNull(KnowledgeWordPreviewBridge.preview(input))
+                        val root = kotlinx.serialization.json.Json.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
+                        val items = root["paragraphs"] as kotlinx.serialization.json.JsonArray
+                        items.map { (it as kotlinx.serialization.json.JsonPrimitive).content }
+                    }
+                    if (latestEnabled) paragraphs = result
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (latestEnabled) error = true
+                } finally {
+                    loading = false
+                }
+            }
+        }
+    }
+    OutlinedButton(enabled = enabled && active && !loading, onClick = {
+        launcher.launch(arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+    }, modifier = Modifier.heightIn(min = 48.dp)) {
+        Text(if (loading) "读取 Word…" else "预览 Word")
+    }
+    if (active && enabled && (paragraphs != null || error)) {
+        AlertDialog(
+            onDismissRequest = { paragraphs = null; error = false },
+            title = { Text("Word 正文预览") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (error) Text("无法安全预览此文档。文件可能损坏、超出限制或包含不支持的内容。原文件未修改。")
+                    else {
+                        Text("只读文字预览，不保留分页、图片与表格布局，原文件未修改。",
+                            style = MaterialTheme.typography.bodySmall)
+                        val content = paragraphs.orEmpty()
+                        if (content.isEmpty()) Text("没有可显示的正文")
+                        else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(content.size) { i ->
+                                Text(content[i].ifEmpty { " " }, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { paragraphs = null; error = false }) { Text("关闭") } }
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KnowledgeHierarchyActions(index: KnowledgeHierarchy, parentId: String?, busy: Boolean,
@@ -942,6 +1043,7 @@ private fun KnowledgeHierarchyActions(index: KnowledgeHierarchy, parentId: Strin
             colors = ButtonDefaults.outlinedButtonColors(contentColor = archive.ink)) {
             Text("新建子文件夹")
         }
+        KnowledgeWordPreviewAction(enabled = !busy)
         if (node != null) {
             Box {
                 TextButton(enabled = canEdit || canOpenBody,
