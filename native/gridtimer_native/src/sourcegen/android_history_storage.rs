@@ -1,3 +1,4 @@
+// v3.0.2.90 - Verify the persisted source payload in the pinned SQLite transaction before staging.
 // v3.0.2.89 - Stage authenticated chunks and manifest in the pinned Android SQLite transaction; no marker publication.
 // v3.0.2.83 - Bind authenticated native chunk recovery to a pinned workspace SQLite reader.
 // v3.0.2.64 - Expose bounded authenticated native chunk plan for the Android database adapter.
@@ -256,14 +257,22 @@ const BRIDGE: &str = r####"
         database.execSQL("CREATE TABLE IF NOT EXISTS history_chunk_manifest (workspace_key TEXT NOT NULL, history_id INTEGER NOT NULL, raw_bytes INTEGER NOT NULL CHECK(raw_bytes BETWEEN 1 AND 134217728), raw_digest BLOB NOT NULL CHECK(length(raw_digest)=32), ordered_ids BLOB NOT NULL CHECK(length(ordered_ids)>0 AND length(ordered_ids)%32=0), PRIMARY KEY(workspace_key,history_id)) WITHOUT ROWID")
         // The source row must still exist in the exact workspace and retain
         // its original metadata. No other row can authorize this manifest.
-        database.rawQuery("SELECT schema_version,revision,item_count,created_at_epoch_millis,sha256,envelope_sha256 FROM snapshot_history WHERE id=? AND workspace_key=?",
+        database.rawQuery("SELECT schema_version,revision,item_count,created_at_epoch_millis,sha256,envelope_sha256,app_data_json FROM snapshot_history WHERE id=? AND workspace_key=? AND length(CAST(app_data_json AS BLOB))<=4194304",
             arrayOf(historyId.toString(), workspaceKey)).use { cursor ->
+            if (cursor is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
+                cursor.window = android.database.CursorWindow("history-stage-source", 8L * 1024 * 1024)
             check(cursor.moveToFirst())
             check(cursor.getInt(0).toString() == fields[4] &&
                 cursor.getLong(1).toString() == fields[5] &&
                 cursor.getInt(2).toString() == fields[6] &&
                 cursor.getLong(3).toString() == fields[7] &&
                 cursor.getString(4) == expected && cursor.getString(5) == envelope)
+            // Metadata alone cannot authorize staging if the persisted payload
+            // changed or was damaged. Compare the actual canonical source bytes.
+            val persisted = SnapshotPayload.decode(cursor.getString(6))
+            check(persisted.toByteArray(Charsets.UTF_8).contentEquals(raw)) {
+                "History source payload differs from authenticated staging input."
+            }
         }
         val orderedIds = ByteArray(count * 32)
         var offset = 0

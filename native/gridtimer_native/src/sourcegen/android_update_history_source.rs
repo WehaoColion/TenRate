@@ -1,3 +1,4 @@
+// v3.0.2.90 - Authenticate actual persisted history source and pin host read snapshot.
 // v3.0.2.89 - Android SQLite authenticated chunk staging adapter.
 // v3.0.2.88 - Reuse directory parent ancestry proof across siblings.
 // v3.0.2.87 - Parallel independent exit evidence and early invalid envelope rejection.
@@ -200,6 +201,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.90",
+        updatedAt = "",
+        summary = "历史原始正文与固定事务读取校验",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "分块暂存前读取并核对原始历史行的实际正文，防止只凭元数据接受已损坏或变化的源记录。",
+            "宿主 SQLite 恢复在同一个读取事务内完成，迁移复用已读取的原始行；生产迁移仍未启用。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.89",
         updatedAt = "",

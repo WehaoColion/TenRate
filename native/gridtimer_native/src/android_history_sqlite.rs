@@ -1,3 +1,4 @@
+// v3.0.2.90 - Pin host history recovery to a single SQLite read transaction and reuse the original row.
 // v3.0.2.66 - Exercise the production native recovery gate in the real SQLite migration contract.
 // v3.0.2.63 - Verify every one of 100,000 migrated history rows after physical reclaim and reopen.
 //! Host-side executable SQLite migration contract for Android history chunks.
@@ -91,15 +92,26 @@ fn read_chunks(db: &Connection, row: &Row, supported: i32) -> Result<Vec<u8>, Mi
     })?)
 }
 
-pub fn read_history(db: &Connection, owner: &str, id: i64, supported: i32) -> Result<Vec<u8>, MigrationError> {
-    let r = row(db,owner,id)?;
+fn read_row_payload(db: &Connection, r: &Row, supported: i32) -> Result<Vec<u8>, MigrationError> {
     if r.stored == MARKER {
-        return read_chunks(db,&r,supported);
+        return read_chunks(db,r,supported);
     }
     let raw = if android_snapshot_codec::is_packed(r.stored.as_bytes()) {
         android_snapshot_codec::decode(&r.stored,&[],supported).ok_or(MigrationError::Integrity)?.into_bytes()
     } else { r.stored.as_bytes().to_vec() };
     r.validate(&raw,supported)?;
+    Ok(raw)
+}
+
+/// The row envelope, manifest and all chunks must come from one SQLite
+/// snapshot, even if another connection performs a privacy rewrite.
+pub fn read_history(db: &Connection, owner: &str, id: i64, supported: i32) -> Result<Vec<u8>, MigrationError> {
+    if !db.is_autocommit() {
+        return read_row_payload(db, &row(db,owner,id)?, supported);
+    }
+    let tx = db.unchecked_transaction()?;
+    let raw = read_row_payload(&tx, &row(&tx,owner,id)?, supported)?;
+    tx.commit()?;
     Ok(raw)
 }
 
@@ -109,7 +121,7 @@ pub fn read_history(db: &Connection, owner: &str, id: i64, supported: i32) -> Re
 fn migrate_inside(tx: &Transaction<'_>, owner: &str, id: i64, supported: i32,
     before_publish: impl FnOnce() -> Result<(), MigrationError>) -> Result<(), MigrationError> {
     let r = row(tx,owner,id)?;
-    let raw = read_history(tx,owner,id,supported)?;
+    let raw = read_row_payload(tx,&r,supported)?;
     if r.stored == MARKER { return Ok(()); }
     let mut insert = tx.prepare("INSERT OR IGNORE INTO history_chunk_payload(workspace_key,digest,payload) VALUES(?1,?2,?3)")?;
     let mut check = tx.prepare("SELECT payload FROM history_chunk_payload WHERE workspace_key=?1 AND digest=?2")?;
