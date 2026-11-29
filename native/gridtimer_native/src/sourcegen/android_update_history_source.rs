@@ -1,3 +1,4 @@
+// v3.0.2.71 - Defer sticky journal materialization to its existing worker.
 // v3.0.2.70 - Bound startup rejection evidence on legacy databases.
 // v3.0.2.69 - Simplify archive row rendering.
 // v3.0.2.68 - Exact focused title input acceptance.
@@ -181,6 +182,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.71",
+        updatedAt = "",
+        summary = "便签输入线程移除同步草稿构建",
+        sections = listOf(AndroidUpdateSection("便签保存", listOf(
+            "输入事件仅捕获当时的标题、正文、格式、附件及属性，将草稿文档构建移到原有后台日志任务的写锁内，减少逐字输入期间的同步工作。",
+            "保留原有序列保护、退出持久化和完整字符验收；实际丢字是否消除仍需签名模拟器复测。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.70",
         updatedAt = "",

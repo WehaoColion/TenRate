@@ -1,3 +1,4 @@
+// v3.0.2.71 - Move sticky draft materialization off the IME thread, capture exact input first.
 // v3.0.2.6 - Queue final sticky draft checkpoints before the SQLite commit.
 // v2.22.49.11 - Speed up Android note draft and local snapshot saves.
 const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
@@ -120,18 +121,24 @@ const JOURNAL_HELPER: &str = r####"    fun saveCapturedSticky(
     ) {
         nextJournalSequence += 1L
         val sequence = nextJournalSequence
+        // Capture the exact editor values on the IME thread, but defer document
+        // materialization until the surviving journal job owns its write lock.
         val base = editorBaseNote
-        val draft = base.toSmartisanDraftNote(
-            title = titleOverride,
-            plainBody = plainBodyOverride,
-            richBodyHtml = richBodyHtmlOverride,
-            richTextEnabled = richTextEnabledOverride,
-            accentSeed = accentSeed,
-            folderId = folderId,
-            pinned = pinned,
-            attachments = visibleAttachments
-        )
+        val capturedAccentSeed = accentSeed
+        val capturedFolderId = folderId
+        val capturedPinned = pinned
+        val capturedAttachments = visibleAttachments.toList()
         val write = {
+            val draft = base.toSmartisanDraftNote(
+                title = titleOverride,
+                plainBody = plainBodyOverride,
+                richBodyHtml = richBodyHtmlOverride,
+                richTextEnabled = richTextEnabledOverride,
+                accentSeed = capturedAccentSeed,
+                folderId = capturedFolderId,
+                pinned = capturedPinned,
+                attachments = capturedAttachments
+            )
             viewModel.journalNoteDraft(
                 workspaceKey = editorWorkspaceKey,
                 baseNote = base,
