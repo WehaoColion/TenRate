@@ -88,11 +88,24 @@ fn reject_external_relationships(raw: &[u8]) -> Result<(), WordError> {
                 match (depth, name.local_name.as_str()) {
                     (1, "Relationships") if !root_seen => root_seen = true,
                     (2, "Relationship") => {
+                        let mut target = None;
                         for attr in attributes {
-                            if attr.name.local_name == "TargetMode" &&
-                                (attr.name.namespace.is_some() || attr.value != "Internal") {
-                                return Err(WordError::UnsafePart);
+                            match attr.name.local_name.as_str() {
+                                "TargetMode" if attr.name.namespace.is_some() || attr.value != "Internal" =>
+                                    return Err(WordError::UnsafePart),
+                                "Target" => {
+                                    if attr.name.namespace.is_some() || target.replace(attr.value).is_some() {
+                                        return Err(WordError::UnsafePart);
+                                    }
+                                }
+                                _ => {}
                             }
+                        }
+                        // Missing TargetMode defaults to Internal, but a URI
+                        // with an external authority or scheme is not an OPC
+                        // internal part target. Never trust the mode alone.
+                        if !target.as_deref().is_some_and(is_internal_relationship_target) {
+                            return Err(WordError::UnsafePart);
                         }
                     }
                     _ => return Err(WordError::UnsafePart),
@@ -106,6 +119,34 @@ fn reject_external_relationships(raw: &[u8]) -> Result<(), WordError> {
     }
     if !root_seen || depth != 0 { return Err(WordError::Xml); }
     Ok(())
+}
+
+// Accept relative part references (including ../) and package-root
+// references. Reject ambiguous separators and encoded URI delimiters;
+// do not percent-decode repeatedly or resolve a target against a network URL.
+fn is_internal_relationship_target(target: &str) -> bool {
+    if target.is_empty() || target.trim() != target || target.starts_with("//")
+        || target.contains([':', '\\']) || target.chars().any(char::is_control) {
+        return false;
+    }
+    let bytes = target.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let Some(pair) = bytes.get(i + 1..i + 3) else { return false };
+            let Ok(hex) = std::str::from_utf8(pair) else { return false };
+            let Ok(value) = u8::from_str_radix(hex, 16) else { return false };
+            if !pair.iter().all(u8::is_ascii_hexdigit)
+                || matches!(value, b':' | b'/' | b'\\' | b'%')
+                || value.is_ascii_control() {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    true
 }
 
 fn word_name(name: &xml::name::OwnedName) -> bool {
@@ -228,6 +269,23 @@ mod tests {
             assert_eq!(preview_docx(&package_with_extra(body, Some((path, &external)))), Err(WordError::UnsafePart));
             assert!(preview_docx(&package_with_extra(body, Some((path, &internal)))).is_ok());
         }
+        // Real bypass: an external URI without TargetMode was previously
+        // accepted, as was an explicit Internal label on an absolute URL.
+        for target in ["https://example.invalid/a", "//example.invalid/a",
+                       "file:///tmp/a", "https%3a%2f%2fexample.invalid",
+                       "%2f%2fexample.invalid/a", "media/%255cfile", "media/%00a",
+                       "", " media/a", "media/%xx"] {
+            for mode in ["", r#" TargetMode="Internal""#] {
+                let rel = format!(r#"<Relationships xmlns="{REL_NS}"><Relationship Id="r1" Type="urn:image" Target="{target}"{mode}/></Relationships>"#);
+                assert_eq!(preview_docx(&package_with_extra(body, Some(("word/_rels/document.xml.rels", &rel)))), Err(WordError::UnsafePart), "{target}");
+            }
+        }
+        for target in ["../customXml/item1.xml", "/word/media/image.png", "media/a%20b.png"] {
+            let rel = format!(r#"<Relationships xmlns="{REL_NS}"><Relationship Id="r1" Type="urn:image" Target="{target}"/></Relationships>"#);
+            assert!(preview_docx(&package_with_extra(body, Some(("word/_rels/document.xml.rels", &rel)))).is_ok(), "{target}");
+        }
+        let missing_target = format!(r#"<Relationships xmlns="{REL_NS}"><Relationship Id="r1" Type="urn:image"/></Relationships>"#);
+        assert_eq!(preview_docx(&package_with_extra(body, Some(("word/_rels/document.xml.rels", &missing_target)))), Err(WordError::UnsafePart));
         let malformed = external.replace("External", "external");
         assert_eq!(preview_docx(&package_with_extra(body, Some(("word/_rels/document.xml.rels", &malformed)))), Err(WordError::UnsafePart));
     }
