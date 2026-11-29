@@ -198,12 +198,13 @@ fn require_history_reclaim_gate(yaml: &str, source: &str) -> Result<(), String> 
     require_core_job(yaml, "history-reclaim-extreme", false)?;
     let lines = job_lines(yaml, "history-reclaim-extreme")?;
     let job = lines.join("\n");
-    if !job.contains("physical_sqlite_reclaim_retains_all_100000_verified_history_rows -- --ignored --exact --nocapture")
-        || !job.contains("verified_history_rows=100000")
+    if !job.contains("physical_sqlite_reclaim_retains_all_500000_verified_history_rows -- --ignored --exact --nocapture")
+        || !job.contains("verified_history_rows=500000")
         || !job.contains("test result: ok. 1 passed")
+        || !source.contains("fn physical_sqlite_reclaim_retains_all_500000_verified_history_rows() {\n        physical_reclaim(500_000);")
         || !source.contains("physical_reclaim(100_000);")
         || !source.contains("physical_reclaim(2500);") {
-        return Err("Restore the independent 100000-row physical migration and full readback gate; keep the 2500-row regression".into());
+        return Err("Restore the independent 500000-row physical migration and full readback gate; keep the 100000-row and 2500-row regressions".into());
     }
     Ok(())
 }
@@ -440,8 +441,10 @@ mod tests {
 
     #[test]
     fn reduced_history_reclaim_workload_is_rejected() {
-        let old = HISTORY_MIGRATION_SOURCE.replace("physical_reclaim(100_000);", "physical_reclaim(2500);");
+        let old = HISTORY_MIGRATION_SOURCE.replace("physical_reclaim(500_000);", "physical_reclaim(100_000);");
         assert!(require_history_reclaim_gate(WORKFLOW, &old).is_err());
+        let smaller = WORKFLOW.replace("verified_history_rows=500000", "verified_history_rows=100000");
+        assert!(require_history_reclaim_gate(&smaller, HISTORY_MIGRATION_SOURCE).is_err());
         let skipped = WORKFLOW.replace("  history-reclaim-extreme:", "  omitted-history-reclaim:");
         assert!(require_history_reclaim_gate(&skipped, HISTORY_MIGRATION_SOURCE).is_err());
     }

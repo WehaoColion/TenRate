@@ -37,7 +37,7 @@ jobs:
           ./android_repository_contract
 
   history-reclaim-extreme:
-    name: Rust SQLite physical reclaim and exact 100000-row history recovery
+    name: Rust SQLite physical reclaim and exact 500000-row history recovery
     needs: repository-contract
     runs-on: windows-2022
     timeout-minutes: 350
@@ -54,9 +54,9 @@ jobs:
       - name: Compile extreme migration test
         shell: pwsh
         run: |
-          cargo test --locked --offline --release --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests::physical_sqlite_reclaim_retains_all_100000_verified_history_rows --no-run
+          cargo test --locked --offline --release --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests::physical_sqlite_reclaim_retains_all_500000_verified_history_rows --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Migrate and independently restore all 100000 histories
+      - name: Migrate and independently restore all 500000 histories
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -65,16 +65,17 @@ jobs:
           $env:TEMP = $fixtureRoot
           $env:TMP = $fixtureRoot
           $free = (Get-Item $fixtureRoot).PSDrive.Free
-          if ($free -lt 12GB) { throw "Insufficient disk for the full 100000-row SQLite fixture and VACUUM; refusing to shrink workload." }
-          cargo test --locked --offline --release --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests::physical_sqlite_reclaim_retains_all_100000_verified_history_rows -- --ignored --exact --nocapture 2>&1 | Tee-Object -FilePath history_reclaim_extreme.txt
+          Write-Host "Available fixture bytes: $free"
+          if ($free -lt 40GB) { throw "Insufficient disk for the full 500000-row SQLite fixture and VACUUM; refusing to shrink workload." }
+          cargo test --locked --offline --release --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests::physical_sqlite_reclaim_retains_all_500000_verified_history_rows -- --ignored --exact --nocapture 2>&1 | Tee-Object -FilePath history_reclaim_extreme.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Select-String -Path history_reclaim_extreme.txt -SimpleMatch 'verified_history_rows=100000')) { throw 'Missing complete recovery receipt' }
+          if (!(Select-String -Path history_reclaim_extreme.txt -SimpleMatch 'verified_history_rows=500000')) { throw 'Missing complete recovery receipt' }
           if (!(Select-String -Path history_reclaim_extreme.txt -SimpleMatch 'test result: ok. 1 passed')) { throw 'Extreme test did not execute successfully' }
       - name: Upload extreme migration receipts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: history-reclaim-100000-${{ github.sha }}
+          name: history-reclaim-500000-${{ github.sha }}
           path: history_reclaim_extreme.txt
           if-no-files-found: warn
           retention-days: 21

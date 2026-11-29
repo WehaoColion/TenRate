@@ -254,8 +254,14 @@ mod tests {
     // Dedicated required CI job, so the regular release build still runs
     // the fast 2500-row regression without duplicating the extreme workload.
     #[test]
-    #[ignore = "mandatory dedicated 100000-row GitHub job"]
+    #[ignore = "independent 100000-row regression"]
     fn physical_sqlite_reclaim_retains_all_100000_verified_history_rows() {
         physical_reclaim(100_000);
+    }
+
+    #[test]
+    #[ignore = "mandatory dedicated 500000-row GitHub job"]
+    fn physical_sqlite_reclaim_retains_all_500000_verified_history_rows() {
+        physical_reclaim(500_000);
     }
 }

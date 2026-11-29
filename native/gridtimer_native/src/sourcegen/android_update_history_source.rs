@@ -1,3 +1,4 @@
+// v3.0.2.77 - Require exact half-million-row SQLite physical migration and readback.
 // v3.0.2.76 - Draw opaque directory card chrome directly in the retained motion layer.
 // v3.0.2.75 - Assign attachment caption and insertion action to the same transform.
 // v3.0.2.74 - Preserve attachment generation across localization and select identity instrumentation by path.
@@ -187,6 +188,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.77",
+        updatedAt = "",
+        summary = "强化五十万条历史物理迁移验收",
+        sections = listOf(AndroidUpdateSection("存储验收", listOf(
+            "独立 SQLite 压力门禁由十万条提升到五十万条，保持每条完整正文、逐事务迁移、物理空间回收及重新打开数据库后逐条字节验证。",
+            "保留十万条与2500条回归入口，磁盘不足直接失败，禁止缩减数据；安卓真机模拟器保存与动效门槛不变。本版本仍需实际验收。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.76",
         updatedAt = "",
