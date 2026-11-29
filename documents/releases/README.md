@@ -1,3 +1,5 @@
+[Android 3.0.2.75 修复附件编辑器生成阶段冲突](android/release_notes_v3.0.2.75.md)。
+
 [Android 3.0.2.74 修复文件上传生成及身份验收定位](android/release_notes_v3.0.2.74.md)。
 
 [Android 3.0.2.73 普通知识块上传文件候选](android/release_notes_v3.0.2.73.md)。

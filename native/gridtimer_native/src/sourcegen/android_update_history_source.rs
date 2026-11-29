@@ -1,3 +1,4 @@
+// v3.0.2.75 - Assign attachment caption and insertion action to the same transform.
 // v3.0.2.74 - Preserve attachment generation across localization and select identity instrumentation by path.
 // v3.0.2.73 - Connect ordinary knowledge block file import.
 // v3.0.2.72 - Generic knowledge file storage foundation.
@@ -185,6 +186,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.75",
+        updatedAt = "",
+        summary = "修复附件编辑器生成阶段冲突",
+        sections = listOf(AndroidUpdateSection("构建与验收", listOf(
+            "附件说明与插入段落入口由同一生成阶段统一处理，避免前置改写破坏后续定位。保留唯一锚点及原有插入、焦点和数据保护逻辑。",
+            "完整生产源码生成和签名模拟器验收仍需通过。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.74",
         updatedAt = "",

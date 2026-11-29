@@ -1010,6 +1010,10 @@ mod tests {
             assert!(!editor.contains("onTextChanged(textFieldState.copy(composition = null))"));
             assert!(editor.contains("document_body_cursor_"));
             assert!(editor.contains("KeyboardOptions(autoCorrect = false)"));
+            // The actual release pipeline must preserve the insertion action
+            // when attachment support and the image insertion transform compose.
+            assert_eq!(editor.matches("onInsertAfter = { insertTextBlockAfter(block.id) }").count(), 1);
+            assert!(editor.contains(".clickable(onClick = onInsertAfter)"));
             let db = fs::read_to_string(root.join("com/ofairyo/gridtimer/data/AppStateDatabase.kt"))?;
             assert!(db.contains("snapshot_history_header_guard"));
             assert!(db.contains("storage_encoding ASC, id ASC"));

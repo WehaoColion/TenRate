@@ -265,7 +265,8 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             replace_once(&mut source, r####"        DocumentInsertCommand("camera", "媒体", "拍照","####, r####"        onPickFile?.let { DocumentInsertCommand("file", "媒体", "上传文件", "选择文档、视频或音频（单个16 MiB以内）", "文件 附件 Word PDF 视频 音频 Excel PPT", Icons.Rounded.Description, it) },
         DocumentInsertCommand("camera", "媒体", "拍照","####)?;
             replace_once(&mut source, r####"                                    "正在导入图片…""####, r####"                                    if (block.text == "pending-file") "正在导入文件…" else "正在导入图片…""####)?;
-            replace_once(&mut source, r####"                            placeholder = "添加图片说明","####, r####"                            placeholder = "添加附件说明","####)?;
+            // The image-insertion transform owns the complete caption field.
+            // Do not rewrite its anchor before that transform consumes it.
         }
         "com/ofairyo/gridtimer/data/NoteDocuments.kt" => {
             replace_once(&mut source, r####"internal fun NoteEntry.withImportedImageAttachment(
