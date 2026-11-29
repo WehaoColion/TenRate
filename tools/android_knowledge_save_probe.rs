@@ -1,3 +1,4 @@
+// v3.0.2.87 - Observe exit UI and independent exact SQLite receipt concurrently, with the original deadline.
 // v3.0.2.81 - Share exact body query across live save and stopped-process restart.
 // v3.0.2.68 - Verify each title chunk in the focused field before confirmation.
 // v3.0.2.65 - Exact body equality and explicit exit observation timing; preserve original deadline.
@@ -472,24 +473,48 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
     sleep(Duration::from_millis(250));
     let mut exited = false;
     let mut back_sent = false;
+    let exit_expected = format!("{}{}{EDIT_EXIT_MARKER}", expected, burst.concat());
     let mut observations = String::from("elapsed_ms,parent,editor,back_sent,ui_read_ms,sqlite_read_ms\n");
     while started.elapsed().as_millis() < EDIT_BUDGET_MS {
         let ui_started = std::time::Instant::now();
-        let ui = dump()?;
-        let ui_read_ms = ui_started.elapsed().as_millis();
+        // Once the real second Back has been sent, observe both independent
+        // receipts in parallel. A SQLite result alone cannot prove navigation,
+        // and a directory alone cannot prove the exact persisted body.
+        let (ui, ui_read_ms, parallel_sql) = if back_sent {
+            thread::scope(|scope| -> Result<_, String> {
+                let reader = scope.spawn(|| {
+                    let sql_started = std::time::Instant::now();
+                    let result = nested_body_has(&exit_expected);
+                    (result, sql_started.elapsed().as_millis())
+                });
+                let ui = dump();
+                let ui_ms = ui_started.elapsed().as_millis();
+                let sql = reader.join().map_err(|_| "Exit SQLite observer panicked".to_owned())?;
+                Ok((ui?, ui_ms, Some(sql)))
+            })?
+        } else {
+            let ui = dump()?;
+            (ui, ui_started.elapsed().as_millis(), None)
+        };
         let is_parent = prove_directory(&ui, Some(NESTED_FOLDER));
-        // The first system Back dismissed the IME; the second system Back
-        // exits the editor and starts the durable page-exit receipt.
         let editor = ui.contains("document_body_cursor_");
         if should_send_editor_exit_back(is_parent, editor, back_sent) {
-            // The document editor has no visible toolbar Back button. Use Android system Back.
+            // Send exactly one real editor exit, never replay on read failure.
             cmd(&["shell", "input", "keyevent", "4"])?;
             back_sent = true;
+            observations.push_str(&format!("{},{is_parent},{editor},{back_sent},{ui_read_ms},0\n", started.elapsed().as_millis()));
+            // Fresh UI and SQLite evidence can begin immediately.
+            continue;
         }
-        let sql_started = std::time::Instant::now();
-        let verified = is_parent && !has_save_state(&ui, "document_save_saving")
-            && nested_body_has(&format!("{}{}{EDIT_EXIT_MARKER}", expected, burst.concat()))?;
-        let sql_read_ms = sql_started.elapsed().as_millis();
+        let (durable, sql_read_ms) = match parallel_sql {
+            Some((result, elapsed)) => (result?, elapsed),
+            None if is_parent => {
+                let sql_started = std::time::Instant::now();
+                (nested_body_has(&exit_expected)?, sql_started.elapsed().as_millis())
+            }
+            None => (false, 0),
+        };
+        let verified = is_parent && !has_save_state(&ui, "document_save_saving") && durable;
         observations.push_str(&format!("{},{is_parent},{editor},{back_sent},{ui_read_ms},{sql_read_ms}\n", started.elapsed().as_millis()));
         if verified {
             exited = true;

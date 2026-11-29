@@ -1,3 +1,4 @@
+// v3.0.2.87 - Parallel independent exit evidence and early invalid envelope rejection.
 // v3.0.2.86 - Bound native history recovery allocations.
 // v3.0.2.85 - Coalesce document caret and guard live block input.
 // v3.0.2.84 - Fix stable Rust const integer widening.
@@ -197,6 +198,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.87",
+        updatedAt = "",
+        summary = "正文退出验收并行取证与历史信封前置校验",
+        sections = listOf(AndroidUpdateSection("保存可靠性", listOf(
+            "真实退出后并行读取新鲜界面与 SQLite 完整正文，保留八秒总门槛、真实导航和重启逐字验收。",
+            "Rust 快照校验先拒绝格式错误的非旧版信封，避免对无效历史执行大载荷哈希。产品保存延迟及生产分块迁移仍需实际验收。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.86",
         updatedAt = "",

@@ -1,3 +1,4 @@
+// v3.0.2.87 - Reject malformed nonlegacy envelopes before reading large snapshot payloads.
 // v3.0.2.67 - Reject impossible payload digest metadata before hashing any snapshot bytes.
 // v3.0.2.15 - Reuse validated JSON schema headers by independently computed payload digest.
 // v3.0.2.10 - Parse plain and packed snapshot row metadata with the same rules.
@@ -61,6 +62,12 @@ pub fn verify_snapshot(
     if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
         return false;
     }
+    // Reject malformed nonlegacy envelope metadata before hashing a large
+    // payload. Empty legacy history envelopes retain their existing semantics.
+    let legacy_history = envelope.is_empty() && table == "snapshot_history";
+    if !legacy_history && (envelope.len() != 64 || !envelope.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return false;
+    }
     let payload_digest = ring::digest::digest(&SHA256, raw);
     if !hex_matches(payload_digest.as_ref(), expected) {
         return false;
@@ -69,7 +76,6 @@ pub fn verify_snapshot(
     // by this fast path: verify their payload and BOTH schema barriers, but do not
     // use their unsealed revision/item count as authority. An unsealed current or
     // a present-but-invalid envelope must still use the original recovery path.
-    let legacy_history = envelope.is_empty() && table == "snapshot_history";
     if !legacy_history {
         let mut digest = Context::new(&SHA256);
         digest.update(prefix.as_bytes());

@@ -1,3 +1,5 @@
+[Android 3.0.2.87 正文退出验收并行取证与历史信封前置校验](android/release_notes_v3.0.2.87.md)。
+
 [Android 3.0.2.86 历史分块恢复的有界内存与异常清单校验](android/release_notes_v3.0.2.86.md)。
 
 [Android 3.0.2.85 知识正文连续输入与光标滚动竞争优化](android/release_notes_v3.0.2.85.md)。
