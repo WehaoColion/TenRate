@@ -2049,7 +2049,11 @@ mod tests {
 
     #[test]
     fn instrumentation_test_covers_actionable_identity_boundary_message() {
-        let source = SOURCES[0].contents;
+        let source = SOURCES
+            .iter()
+            .find(|source| source.path == "com/ofairyo/gridtimer/data/WorkspaceIdentityRebindInstrumentedTest.kt")
+            .expect("identity-rebind instrumentation source")
+            .contents;
         assert!(source.contains("workspace_binding_mismatch"));
         assert!(source.contains("workspace_identity_rebind_invalid"));
         assert!(source.contains("下载账户数据"));

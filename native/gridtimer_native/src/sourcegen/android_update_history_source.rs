@@ -1,3 +1,4 @@
+// v3.0.2.74 - Preserve attachment generation across localization and select identity instrumentation by path.
 // v3.0.2.73 - Connect ordinary knowledge block file import.
 // v3.0.2.72 - Generic knowledge file storage foundation.
 // v3.0.2.71 - Defer sticky journal materialization to its existing worker.
@@ -184,6 +185,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.74",
+        updatedAt = "",
+        summary = "修复文件上传生成及身份验收定位",
+        sections = listOf(AndroidUpdateSection("构建与验收", listOf(
+            "文件导入失败提示匹配稳定参数而非本地化调用名称，保留严格唯一定位；新增提示使用本地化接口。",
+            "身份保护仪器测试按路径选择，保留原有安全断言。签名构建、模拟器及附件验收仍需通过。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.73",
         updatedAt = "",

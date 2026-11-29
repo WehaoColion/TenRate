@@ -212,7 +212,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             hierarchyHandedOff || isSavingDraft || pendingRevisionRestore != null ||
             viewModel.currentWorkspaceKey() != editorWorkspaceKey)) return
         if (allowNonImage && uris.size > 6) {
-            Toast.makeText(context, "每批最多选择6个文件，请分批上传。", Toast.LENGTH_LONG).show()
+            com.ofairyo.gridtimer.i18n.localizedToast(context, "每批最多选择6个文件，请分批上传。", Toast.LENGTH_LONG).show()
             return
         }"####)?;
             replace_once(&mut source, r####"                type = NoteBlockType.IMAGE,
@@ -235,7 +235,9 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                             attachmentId = attachment.id,"####, r####"                        completedBlocks[pendingIndex] = placeholder.copy(
                             text = "",
                             attachmentId = attachment.id,"####)?;
-            replace_once(&mut source, r####"                        Toast.makeText(context, "图片导入失败，请重试。", Toast.LENGTH_SHORT).show()"####, r####"                        Toast.makeText(context, if (allowNonImage) "文件导入失败（单个文件限16 MiB），请检查后重试。" else "图片导入失败，请重试。", Toast.LENGTH_SHORT).show()"####)?;
+            // The earlier localization pass owns the toast callee. Match only
+            // the invariant argument list so both raw and localized inputs work.
+            replace_once(&mut source, r####"(context, "图片导入失败，请重试。", Toast.LENGTH_SHORT).show()"####, r####"(context, if (allowNonImage) "文件导入失败（单个文件限16 MiB），请检查后重试。" else "图片导入失败，请重试。", Toast.LENGTH_SHORT).show()"####)?;
             replace_once(&mut source, r####"    val mediaTranscriptionPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->"####, r####"    val filePicker = rememberLauncherForActivityResult(
@@ -372,7 +374,7 @@ internal fun NoteEntry.withImportedImageAttachment(
                                         }
                                         context.startActivity(intent)
                                     }.onFailure {
-                                        Toast.makeText(context, "无法打开文件，请检查文件或安装对应应用。", Toast.LENGTH_LONG).show()
+                                        com.ofairyo.gridtimer.i18n.localizedToast(context, "无法打开文件，请检查文件或安装对应应用。", Toast.LENGTH_LONG).show()
                                     }
                                 }
                             }
