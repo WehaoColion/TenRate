@@ -1,3 +1,4 @@
+// v3.0.2.92 - Authenticate history markers during pinned startup streaming.
 // v3.0.2.91 - Shared pinned persisted history manifest reader.
 // v3.0.2.90 - Authenticate actual persisted history source and pin host read snapshot.
 // v3.0.2.89 - Android SQLite authenticated chunk staging adapter.
@@ -202,6 +203,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.92",
+        updatedAt = "",
+        summary = "启动流式历史分块认证",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "API 35 及以上启动流式扫描识别精确分块标记，在固定 SQLite 线程内恢复并认证正文，再提交原生校验。",
+            "旧版启动批次兼容精确历史表扫描名称；普通历史格式及缓冲池路径保留，生产迁移标记尚未启用。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.91",
         updatedAt = "",

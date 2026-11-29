@@ -1,3 +1,4 @@
+// v3.0.2.92 - Authenticate chunk markers on the pinned startup scan before dispatching verification workers.
 // v3.0.2.36 - Bounded index migration cache and forward history verification.
 // v3.0.2.24 - Identify database open, header probe and payload scan latency without changing verification.
 // v2.23.2.55 - Restore authenticated current snapshot without eager historical payload scans.
@@ -204,7 +205,12 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
                         cursor.getLong(cursor.getColumnIndexOrThrow(timestamp)).toString()
                     ).joinToString(separator = "\u0000", postfix = "\u0000")
                     check(owner == workspaceKey) { "Snapshot workspace changed during its read" }
-                    val raw = cursor.getBlob(cursor.getColumnIndexOrThrow("app_data_json"))
+                    val stored = cursor.getBlob(cursor.getColumnIndexOrThrow("app_data_json"))
+                    val raw = if (stored != null && SnapshotPayload.isChunkMarker(stored)) {
+                        check(table == HISTORY_TABLE) { "Unexpected history marker in startup current row." }
+                        NativeSnapshotVerifier.readPersistedHistoryChunks(database,
+                            cursor.getLong(cursor.getColumnIndexOrThrow("id")))
+                    } else stored
                     val digest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
                     val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
                     payloadBytes += raw?.size ?: 0
@@ -264,6 +270,27 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
                 rows++
                 if (rows % 10_000L == 0L) android.util.Log.i("StartupLatency",
                     "snapshotRead progress table=$table rows=$rows bytes=$bytes elapsedMs=${android.os.SystemClock.elapsedRealtime() - scanStarted}")
+                // Markers are short and exact ASCII. Only their length needs
+                // an extra probe; ordinary large rows keep the pooled path.
+                if (length == SnapshotPayload.CHUNK_MARKER.length) {
+                    val probe = ByteArray(length)
+                    check(row.readColumnBlob(6, probe, 0, length, 0) == length)
+                    if (SnapshotPayload.isChunkMarker(probe)) {
+                        check(table == HISTORY_TABLE) { "Unexpected history marker in startup current row." }
+                        // JNI recovery must happen on the pinned SQLite thread,
+                        // never on a worker. The reader verifies every chunk,
+                        // the independent source digest and its row envelope.
+                        val canonical = NativeSnapshotVerifier.readPersistedHistoryChunks(database,
+                            row.getColumnLong(0))
+                        bytes += canonical.size.toLong() - length
+                        submit {
+                            val began = android.os.Debug.threadCpuTimeNanos()
+                            try { NativeSnapshotVerifier.verify(canonical, canonical.size, prefix, digest, envelope, APP_DATA_SCHEMA_VERSION) }
+                            finally { nativeNanos.addAndGet(android.os.Debug.threadCpuTimeNanos() - began) }
+                        }
+                        continue
+                    }
+                }
                 buffers.submit(length,
                     read = { buffer -> row.readColumnBlob(6, buffer, 0, length, 0) },
                     submit = submit,

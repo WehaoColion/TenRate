@@ -1,3 +1,4 @@
+// v3.0.2.92 - Recognize the exact legacy startup history scan table alias.
 // v3.0.2.91 - Route bounded history manifest markers through authenticated pinned recovery.
 // v3.0.2.28 - Trace legacy synchronized DB methods without changing lock semantics.
 // v3.0.2.15 - Read fallback history payloads in one pinned API35 statement.
@@ -316,7 +317,9 @@ private class SnapshotPayloadCursor(
         // Existing JSON and sealed compressed rows retain their behavior.
         // A manifest marker never becomes a canonical payload without proof.
         val canonical = if (SnapshotPayload.isChunkMarker(stored)) {
-            check(table == "snapshot_history") { "Unexpected chunk marker outside history." }
+            check(table == "snapshot_history" || table == "snapshot_history NOT INDEXED") {
+                "Unexpected chunk marker outside history."
+            }
             NativeSnapshotVerifier.readPersistedHistoryChunks(database, payloadRowId)
         } else stored
         payloadBytes = canonical

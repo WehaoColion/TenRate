@@ -1,3 +1,5 @@
+[Android 3.0.2.92 启动流式历史分块认证](android/release_notes_v3.0.2.92.md)。
+
 [Android 3.0.2.91 历史分块清单与快照读取路径接入](android/release_notes_v3.0.2.91.md)。
 
 [Android 3.0.2.90 历史原始正文与固定事务读取校验](android/release_notes_v3.0.2.90.md)。
