@@ -1,3 +1,4 @@
+// v3.0.2.72 - Add a bounded, journaled generic knowledge file storage primitive.
 // v2.23.2.52 - Coalesce image-import snapshot writes and hash streamed bytes.
 const MEDIA: &str = "com/ofairyo/gridtimer/data/NoteMediaStore.kt";
 const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
@@ -34,6 +35,105 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 "            val digest = sha256(temporary)",
                 "            // Hash the bytes as they are copied; keep the post-publish digest verification.\n            val digest = digestDuringCopy.digest().joinToString(separator = \"\") { byte ->\n                \"%02x\".format(byte.toInt() and 0xff)\n            }")?;
             replace_once(&mut source, &old, &updated)?;
+            replace_once(&mut source, r####"    suspend fun importImage(
+        context: Context,
+        workspaceKey: String,
+        noteId: String,
+        sourceUri: Uri,
+        now: Long = System.currentTimeMillis()
+    ): NoteAttachment = withContext(Dispatchers.IO) {"####, r####"    suspend fun importImage(
+        context: Context,
+        workspaceKey: String,
+        noteId: String,
+        sourceUri: Uri,
+        now: Long = System.currentTimeMillis()
+    ): NoteAttachment = importAttachment(context, workspaceKey, noteId, sourceUri, now, false)
+
+    // The knowledge picker can use this only after its repository and block
+    // ownership gates are installed. Keep the existing image-only API strict.
+    internal suspend fun importKnowledgeFile(
+        context: Context,
+        workspaceKey: String,
+        noteId: String,
+        sourceUri: Uri,
+        now: Long = System.currentTimeMillis()
+    ): NoteAttachment = importAttachment(context, workspaceKey, noteId, sourceUri, now, true)
+
+    private suspend fun importAttachment(
+        context: Context,
+        workspaceKey: String,
+        noteId: String,
+        sourceUri: Uri,
+        now: Long,
+        allowNonImage: Boolean
+    ): NoteAttachment = withContext(Dispatchers.IO) {
+        if (allowNonImage) require(sourceUri.scheme == "content") { "Expected a document-provider URI." }"####)?;
+            replace_once(&mut source, r####"        val mimeType = resolver.getType(sourceUri).orEmpty().ifBlank { "image/jpeg" }
+        val extension = resolver.resolveExtension(
+            mimeType = mimeType,
+            preferredName = metadata.displayName
+        )"####, r####"        val mimeType = if (!allowNonImage) resolver.getType(sourceUri).orEmpty().ifBlank { "image/jpeg" }
+            else resolver.getType(sourceUri).orEmpty().substringBefore(';').trim()
+                .lowercase(java.util.Locale.ROOT)
+                .takeIf { it.length <= 128 && it.matches(Regex("[a-z0-9][a-z0-9.+_-]*/[a-z0-9][a-z0-9.+_-]*")) }
+                ?: "application/octet-stream"
+        val attachmentKind = if (!allowNonImage) NoteAttachmentKind.IMAGE else when {
+            mimeType.startsWith("image/") -> NoteAttachmentKind.IMAGE
+            mimeType.startsWith("video/") -> NoteAttachmentKind.VIDEO
+            mimeType.startsWith("audio/") -> NoteAttachmentKind.AUDIO
+            else -> NoteAttachmentKind.FILE
+        }
+        val extension = if (!allowNonImage) resolver.resolveExtension(mimeType, metadata.displayName)
+            else {
+                val safeExtension = Regex("[A-Za-z0-9]{1,16}")
+                metadata.displayName?.substringAfterLast('.', "")?.takeIf { safeExtension.matches(it) }
+                    ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+                        ?.takeIf { safeExtension.matches(it) } ?: "bin"
+            }"####)?;
+            replace_once(&mut source, r####"                mimeType = mimeType,
+                now = now,
+                beforePublish = { attachment ->"####, r####"                mimeType = mimeType,
+                now = now,
+                attachmentKind = attachmentKind,
+                beforePublish = { attachment ->"####)?;
+            replace_once(&mut source, r####"        beforePublish: (NoteAttachment) -> Unit = {}"####, r####"        attachmentKind: NoteAttachmentKind = NoteAttachmentKind.IMAGE,
+        beforePublish: (NoteAttachment) -> Unit = {}"####)?;
+            replace_once(&mut source, r####"            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(temporary.absolutePath, bounds)
+            check(bounds.outWidth > 0 && bounds.outHeight > 0) { "Imported image could not be decoded." }
+            check(
+                bounds.outWidth <= MAX_IMPORTED_IMAGE_DIMENSION &&
+                    bounds.outHeight <= MAX_IMPORTED_IMAGE_DIMENSION &&
+                    bounds.outWidth.toLong() * bounds.outHeight.toLong() <= MAX_IMPORTED_IMAGE_PIXELS
+            ) { "Imported image dimensions are too large." }"####, r####"            // Non-image files are opaque bytes: do not decode them as bitmaps.
+            val bounds = if (attachmentKind == NoteAttachmentKind.IMAGE) {
+                BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { image ->
+                    BitmapFactory.decodeFile(temporary.absolutePath, image)
+                    check(image.outWidth > 0 && image.outHeight > 0) { "Imported image could not be decoded." }
+                    check(
+                        image.outWidth <= MAX_IMPORTED_IMAGE_DIMENSION &&
+                            image.outHeight <= MAX_IMPORTED_IMAGE_DIMENSION &&
+                            image.outWidth.toLong() * image.outHeight.toLong() <= MAX_IMPORTED_IMAGE_PIXELS
+                    ) { "Imported image dimensions are too large." }
+                }
+            } else null"####)?;
+            replace_once(&mut source, r####"                kind = NoteAttachmentKind.IMAGE,"####, r####"                kind = attachmentKind,"####)?;
+            replace_once(&mut source, r####"                mimeType = mimeType.ifBlank { "image/jpeg" },
+                width = bounds.outWidth.coerceAtLeast(0),
+                height = bounds.outHeight.coerceAtLeast(0),"####, r####"                mimeType = mimeType.ifBlank {
+                    if (attachmentKind == NoteAttachmentKind.IMAGE) "image/jpeg" else "application/octet-stream"
+                },
+                width = bounds?.outWidth?.coerceAtLeast(0) ?: 0,
+                height = bounds?.outHeight?.coerceAtLeast(0) ?: 0,"####)?;
+            replace_once(&mut source, r####"        check(metadata.sizeBytes == null || metadata.sizeBytes <= MAX_IMPORTED_IMAGE_BYTES) {
+            "Selected image exceeds the 16 MiB import limit."
+        }"####, r####"        // Retain the current cross-device protocol's 16 MiB bound.
+        check(metadata.sizeBytes == null || metadata.sizeBytes <= MAX_IMPORTED_IMAGE_BYTES) {
+            "Selected attachment exceeds the 16 MiB import limit."
+        }"####)?;
+            replace_once(&mut source, r####"            } ?: error("无法读取选择的图片。")
+            check(temporary.length() > 0L) { "Imported image is empty." }"####, r####"            } ?: error("无法读取选择的文件。")
+            check(temporary.length() > 0L) { "Imported attachment is empty." }"####)?;
         }
         REPOSITORY => {
             let old = section(&source, "    suspend fun importNoteImage(", "    suspend fun deleteNoteAttachment(")?.to_owned();

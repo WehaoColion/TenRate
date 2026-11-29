@@ -1,3 +1,4 @@
+// v3.0.2.72 - Generic knowledge file storage foundation.
 // v3.0.2.71 - Defer sticky journal materialization to its existing worker.
 // v3.0.2.70 - Bound startup rejection evidence on legacy databases.
 // v3.0.2.69 - Simplify archive row rendering.
@@ -182,6 +183,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.72",
+        updatedAt = "",
+        summary = "知识文件通用存储底层",
+        sections = listOf(AndroidUpdateSection("知识附件", listOf(
+            "新增内部通用文件导入路径，区分文件、视频、音频和图片，复用流式摘要、独立文件及恢复日志，不改变图片校验。",
+            "本轮仅完成存储基础候选，尚未开放页面、文件夹或块上传入口；保留现有16 MiB同步上限，新增仪器测试待执行。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.71",
         updatedAt = "",
