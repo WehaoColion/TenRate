@@ -1,3 +1,4 @@
+// v3.0.2.82 - Layout-owned cancellable plain sticky caret scrolling.
 // v3.0.2.81 - Reduce accessibility probe round trips and require exact restart receipt.
 // v3.0.2.80 - Reject impossible history manifest lengths before allocation.
 // v3.0.2.79 - Preserve literal sticky input and live disposal state.
@@ -192,6 +193,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.82",
+        updatedAt = "",
+        summary = "便签原文光标滚动与输入稳定性",
+        sections = listOf(AndroidUpdateSection("输入稳定性", listOf(
+            "原文输入不再每次按键直接发起滚动，改由可取消的布局任务处理。",
+            "仅使用与当前原文完全一致的布局计算光标位置，避免旧布局及延时重复滚动干扰输入。仍需签名模拟器逐字与持久化验收。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.81",
         updatedAt = "",

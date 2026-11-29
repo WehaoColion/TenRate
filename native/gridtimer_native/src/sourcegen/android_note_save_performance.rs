@@ -1,3 +1,4 @@
+// v3.0.2.82 - Make plain sticky caret scrolling layout-owned and cancellable.
 // v3.0.2.79 - Publish sticky IME state before journal scheduling and read live disposal draft.
 // v3.0.2.71 - Move sticky draft materialization off the IME thread, capture exact input first.
 // v3.0.2.6 - Queue final sticky draft checkpoints before the SQLite commit.
@@ -32,6 +33,71 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             replace_once(&mut source, MIRROR_REFRESH_OLD, MIRROR_REFRESH_NEW)?;
         }
         EDITOR => {
+            // Keep plain caret scrolling in one cancellable, exact-layout effect.
+            replace_once(&mut source, r####"                                requestEditorBodyVisible(
+                                    throttleMillis = 160L,
+                                    keyboardAware = imeBottomPx > 0
+                                )
+                            },
+                            onTextLayout"####, r####"                                // The layout-owned effect below handles caret visibility.
+                            },
+                            onTextLayout"####)?;
+            replace_once(&mut source, r####"                                    bodyFieldFocused = it.isFocused
+                                    if (it.isFocused) {
+                                        requestEditorBodyVisible(keyboardAware = true)
+                                    }
+                                },
+                            decorationBox"####, r####"                                    bodyFieldFocused = it.isFocused
+                                },
+                            decorationBox"####)?;
+            replace_once(&mut source, r####"            val layoutResult = markdownBodyLayoutResult ?: return
+            val cursorOffset = bodyFieldValue.selection.end.coerceIn("####, r####"            val layoutResult = markdownBodyLayoutResult ?: return
+            if (layoutResult.layoutInput.text.text != bodyFieldValue.text) return
+            val cursorOffset = bodyFieldValue.selection.end.coerceIn("####)?;
+            replace_once(&mut source, r####"            if (keyboardAware && imeBottomPx > 0) {
+                delay(120L)
+                runCatching { editorBodyBringIntoViewRequester.bringIntoView(adjustedRect) }
+            }"####, r####"            if (richTextEnabled && keyboardAware && imeBottomPx > 0) {
+                delay(120L)
+                if (richTextEnabled) {
+                    runCatching { editorBodyBringIntoViewRequester.bringIntoView(adjustedRect) }
+                }
+            }"####)?;
+            replace_once(&mut source, r####"        val layoutTextLength = layoutResult.layoutInput.text.text.length
+        val cursorOffset = bodyFieldValue.selection.end.coerceIn(
+            0,
+            minOf(bodyFieldValue.text.length, layoutTextLength)
+        )
+        val cursorRect = layoutResult.getCursorRect(cursorOffset)
+        requestEditorBodyVisible(
+            rect = Rect(
+                left = cursorRect.left,
+                top = cursorRect.top,
+                right = cursorRect.right,
+                bottom = cursorRect.bottom + 36f
+            ),
+            throttleMillis = if (imeBottomPx > 0) 96L else 72L,
+            keyboardAware = imeBottomPx > 0
+        )"####, r####"        val expected = bodyFieldValue
+        // Layout must describe the exact current text, not merely its length.
+        if (layoutResult.layoutInput.text.text != expected.text) return@LaunchedEffect
+        // Coalesce key bursts; this effect is cancelled by the next edit/layout.
+        delay(32L)
+        if (!bodyFieldFocused || richTextEnabled || bodyFieldValue != expected ||
+            markdownBodyLayoutResult !== layoutResult) return@LaunchedEffect
+        val cursorOffset = expected.selection.end.coerceIn(0, expected.text.length)
+        val cursorRect = layoutResult.getCursorRect(cursorOffset)
+        if (imeBottomPx > 0 && configuration.screenHeightDp >= 400 &&
+            cursorRect.top < with(density) { 24.dp.toPx() }) return@LaunchedEffect
+        val target = Rect(
+            left = cursorRect.left,
+            top = cursorRect.top,
+            right = cursorRect.right,
+            bottom = cursorRect.bottom + 36f + caretClearancePx
+        )
+        // No detached scroll coroutine or delayed repeat for the plain editor.
+        runCatching { editorBodyBringIntoViewRequester.bringIntoView(target) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }"####)?;
             // As in the knowledge source editor, preserve literal authored input
             // instead of inviting keyboard autocorrection on a paragraph commit.
             replace_once(&mut source,
