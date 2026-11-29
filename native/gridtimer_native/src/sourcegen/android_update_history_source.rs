@@ -1,3 +1,4 @@
+// v3.0.2.84 - Fix stable Rust const integer widening.
 // v3.0.2.83 - Scoped native history chunk recovery bridge and plan optimization.
 // v3.0.2.82 - Layout-owned cancellable plain sticky caret scrolling.
 // v3.0.2.81 - Reduce accessibility probe round trips and require exact restart receipt.
@@ -194,6 +195,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.84",
+        updatedAt = "",
+        summary = "修复历史分块稳定版 Rust 编译回归",
+        sections = listOf(AndroidUpdateSection("构建可靠性", listOf(
+            "使用稳定版 Rust 支持的常量整数扩展，保留分块边界、摘要及写入计划格式。",
+            "沿用完整压力验收及原有数据格式，尚未启用生产分块迁移。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.83",
         updatedAt = "",

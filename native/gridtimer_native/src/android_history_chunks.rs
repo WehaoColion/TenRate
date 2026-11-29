@@ -1,3 +1,4 @@
+// v3.0.2.84 - Use stable Rust const integer widening for the gear table.
 // v3.0.2.83 - Precompute chunk gear values and build the native plan in one buffer.
 // v3.0.2.80 - Reject impossible chunk counts before allocations and database lookups.
 // v3.0.2.66 - Share bounded, workspace-scoped authenticated chunk recovery between Android JNI and SQLite tests.
@@ -54,7 +55,7 @@ pub fn sha256(bytes: &[u8]) -> ChunkId {
 // randomized hash maps. Hash boundaries, not fixed offsets, allow a small
 // insertion to resynchronize with an unchanged following region.
 const fn gear(byte: u8) -> u64 {
-    let mut x = u64::from(byte).wrapping_add(0x9e3779b97f4a7c15);
+    let mut x = (byte as u64).wrapping_add(0x9e3779b97f4a7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
     x ^ (x >> 31)

@@ -1,3 +1,5 @@
+[Android 3.0.2.84 修复历史分块稳定版 Rust 编译回归](android/release_notes_v3.0.2.84.md)。
+
 [Android 3.0.2.83 历史分块恢复接入与计划内存优化](android/release_notes_v3.0.2.83.md)。
 
 [Android 3.0.2.82 便签原文光标滚动与输入稳定性](android/release_notes_v3.0.2.82.md)。
