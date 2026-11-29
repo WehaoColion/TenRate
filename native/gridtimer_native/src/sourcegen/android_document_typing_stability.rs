@@ -1,3 +1,4 @@
+// v3.0.2.85 - Authorize editor input and merge against live block identity and selection.
 // v3.0.2.65 - Invalidate stale save receipts in the text input event and verify live captured content.
 // v3.0.2.38 - Compose component-local hook and production source-generation regression.
 // v3.0.2.37 - Current editor state owns composition, exact selection evidence, same-instant timer comparison.
@@ -202,6 +203,22 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         "    onFocused: () -> Unit,\n    onCompositionCommit: () -> Unit,\n")?;
     replace_once(source, "                                    } else if (textFieldState.composition != null) {\n                                        onTextChanged(textFieldState.copy(composition = null))\n                                    }",
         "                                    } else {\n                                        onCompositionCommit()\n                                    }")?;
+    // Hardware Backspace must be authorized by the live editor field, not
+    // the block's last composed selection. Reject events from removed blocks.
+    replace_once(source, "                onMergeBackward = { mergeTextBlockBackward(block.id) },",
+        r#"                onMergeBackward = {
+                    val live = textFieldStates[block.id]
+                    if (!documentTransitionActive || isSavingDraft || live == null ||
+                        live.composition != null || !live.selection.collapsed ||
+                        live.selection.start != 0) false
+                    else mergeTextBlockBackward(block.id)
+                },"#)?;
+    replace_once(source, "                    activeTextBlockId = block.id\n                    val previous = textFieldStates[block.id] ?: TextFieldValue(block.text)",
+        r#"                    // A queued IME callback for a removed block cannot recreate
+                    // its field or switch the active editor back to a dead block.
+                    if (blocks.none { it.id == block.id && it.type == NoteBlockType.TEXT }) return@textChange
+                    activeTextBlockId = block.id
+                    val previous = textFieldStates[block.id] ?: TextFieldValue(block.text)"#)?;
     // Expose only offsets/length, not contents, via the existing semantics ID
     // system. The field itself remains the authority for accessibility text.
     replace_once(source, "                                .onFocusChanged { focusState ->\n                                    caretVisibility.focused = focusState.isFocused",

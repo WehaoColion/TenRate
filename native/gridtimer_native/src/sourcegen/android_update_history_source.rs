@@ -1,3 +1,4 @@
+// v3.0.2.85 - Coalesce document caret and guard live block input.
 // v3.0.2.84 - Fix stable Rust const integer widening.
 // v3.0.2.83 - Scoped native history chunk recovery bridge and plan optimization.
 // v3.0.2.82 - Layout-owned cancellable plain sticky caret scrolling.
@@ -195,6 +196,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.85",
+        updatedAt = "",
+        summary = "知识正文连续输入与光标滚动竞争优化",
+        sections = listOf(AndroidUpdateSection("输入稳定性", listOf(
+            "合并短时间连续光标滚动请求，过期文本、选区及视口不再触发滚动。",
+            "按当前编辑状态核验退格合并，拒绝已经删除的文本块的迟到输入。真实模拟器极限逐字验收门槛不变。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.84",
         updatedAt = "",
