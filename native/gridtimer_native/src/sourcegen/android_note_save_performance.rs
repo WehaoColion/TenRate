@@ -1,3 +1,4 @@
+// v3.0.2.79 - Publish sticky IME state before journal scheduling and read live disposal draft.
 // v3.0.2.71 - Move sticky draft materialization off the IME thread, capture exact input first.
 // v3.0.2.6 - Queue final sticky draft checkpoints before the SQLite commit.
 // v2.22.49.11 - Speed up Android note draft and local snapshot saves.
@@ -31,6 +32,31 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             replace_once(&mut source, MIRROR_REFRESH_OLD, MIRROR_REFRESH_NEW)?;
         }
         EDITOR => {
+            // As in the knowledge source editor, preserve literal authored input
+            // instead of inviting keyboard autocorrection on a paragraph commit.
+            replace_once(&mut source,
+                "                            value = bodyFieldValue,\n                            onValueChange = { updated ->",
+                "                            value = bodyFieldValue,\n                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),\n                            onValueChange = { updated ->")?;
+            // Keep undo's previous snapshot, then publish the exact TextFieldValue
+            // before scheduling the journal. Selection/composition-only updates
+            // do not create an undo entry or an unnecessary storage request.
+            replace_once(&mut source, r####"                                    if (safeValue.text != previous.text) {
+                                        pushUndoSnapshot()
+                                        journalLatestDraft(plainBodyOverride = safeValue.text)
+                                    }
+                                    bodyFieldValue = safeValue"####, r####"                                    val textChanged = safeValue.text != previous.text
+                                    if (textChanged) pushUndoSnapshot()
+                                    bodyFieldValue = safeValue
+                                    if (textChanged) journalLatestDraft(plainBodyOverride = safeValue.text)"####)?;
+            // rememberUpdatedState of a materialized value can lag a final IME
+            // event when disposal precedes the next recomposition. Read the
+            // authoritative editor state at disposal rather than a cached value.
+            replace_once(&mut source,
+                "    val latestEditSnapshot by rememberUpdatedState(currentEditSnapshot())",
+                "    val latestEditSnapshot by rememberUpdatedState(newValue = { currentEditSnapshot() })")?;
+            replace_once(&mut source,
+                "            editHistory.currentSnapshot = latestEditSnapshot",
+                "            editHistory.currentSnapshot = latestEditSnapshot()")?;
             replace_once(
                 &mut source,
                 "import kotlinx.coroutines.launch\nimport kotlinx.coroutines.withContext",

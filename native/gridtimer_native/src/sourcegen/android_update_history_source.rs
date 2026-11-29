@@ -1,3 +1,4 @@
+// v3.0.2.79 - Preserve literal sticky input and live disposal state.
 // v3.0.2.78 - Bounded recent-history rejection evidence across burst saves.
 // v3.0.2.77 - Require exact half-million-row SQLite physical migration and readback.
 // v3.0.2.76 - Draw opaque directory card chrome directly in the retained motion layer.
@@ -189,6 +190,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.79",
+        updatedAt = "",
+        summary = "便签原文输入与退出草稿状态优化",
+        sections = listOf(AndroidUpdateSection("便签输入", listOf(
+            "便签原文关闭键盘自动纠错，普通输入先更新文本及选区、组合状态再安排草稿写入，保留撤销记录。",
+            "退出保留草稿直接读取实时编辑状态而非上一次重组的快照。原有逐字校验、写入竞争、换行及重启验收门槛不变，仍须签名模拟器复验。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.78",
         updatedAt = "",
