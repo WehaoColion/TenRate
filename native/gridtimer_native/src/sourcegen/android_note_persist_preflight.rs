@@ -1,3 +1,4 @@
+// v3.0.2.78 - Keep late rejected-history evidence in a bounded restart preflight after burst saves.
 // v3.0.2.70 - Bounded recent-history rejection probe without optional header index.
 // v3.0.2.67 - Avoid a doomed complete native prepass when an indexed missing digest is already known.
 // v3.0.2.44 - Split mandatory local schema protection from optional historical header acceleration.
@@ -14,7 +15,7 @@
 const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
 const DATABASE: &str = "com/ofairyo/gridtimer/data/AppStateDatabase.kt";
 // A positive match rejects native prepass only; a miss never grants a receipt.
-const RECENT_MISSING_DIGEST_QUERY: &str = "SELECT 1 FROM (SELECT sha256 FROM snapshot_history INDEXED BY snapshot_history_workspace_time WHERE workspace_key = ? ORDER BY created_at_epoch_millis DESC, id DESC LIMIT 64) WHERE sha256 IS NULL OR sha256 = '' LIMIT 1";
+const RECENT_MISSING_DIGEST_QUERY: &str = "SELECT 1 FROM (SELECT sha256 FROM snapshot_history INDEXED BY snapshot_history_workspace_time WHERE workspace_key = ? ORDER BY created_at_epoch_millis DESC, id DESC LIMIT 256) WHERE sha256 IS NULL OR sha256 = '' LIMIT 1";
 
 fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
     if source.matches(old).count() != 1 {
@@ -251,7 +252,9 @@ const DATABASE_PREFLIGHT: &str = r####"    // The flag domain is exactly 0..3. I
     }
 
     // Legacy upgrades deliberately omit the expensive optional digest index.
-    // Inspect at most 64 newest rows via the existing workspace/time index.
+    // Inspect at most 256 newest rows via the existing workspace/time index.
+    // A retained bad row can be followed by dozens of valid burst-save rows
+    // before restart (3.0.2.77 million-row recovery failure).
     // The bounded probe can only establish failure, never history safety.
     private fun startupHasKnownMissingDigest(workspaceKey: String): Boolean {
         val database = writableDatabase
@@ -741,15 +744,26 @@ mod generated_preflight_diagnostics_tests {
     fn legacy_startup_detects_recent_missing_digest_without_optional_index() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY, workspace_key TEXT NOT NULL, created_at_epoch_millis INTEGER NOT NULL, sha256 TEXT); CREATE INDEX snapshot_history_workspace_time ON snapshot_history(workspace_key, created_at_epoch_millis DESC, id DESC);").unwrap();
-        for i in 1..=100 {
+        for i in 1..=300 {
             db.execute("INSERT INTO snapshot_history VALUES (?1, 'guest', ?1, 'digest')", [i]).unwrap();
         }
         let probe = || db.prepare(RECENT_MISSING_DIGEST_QUERY).unwrap().exists(["guest"]).unwrap();
         assert!(!probe());
-        db.execute_batch("INSERT INTO snapshot_history VALUES (101,'other',101,''); UPDATE snapshot_history SET sha256='' WHERE id=1;").unwrap();
+        db.execute_batch("INSERT INTO snapshot_history VALUES (301,'other',301,''); UPDATE snapshot_history SET sha256='' WHERE id=1;").unwrap();
         assert!(!probe(), "other workspace and rows outside the bounded window must not affect the result");
-        db.execute_batch("INSERT INTO snapshot_history VALUES (102,'guest',102,'');").unwrap();
-        assert!(probe(), "historical late missing-digest fixture must be found without a header index");
+        // Replay a bad history row followed by more than 64 successful writes,
+        // as can occur during the million-row emulator's burst-save workload.
+        db.execute_batch("INSERT INTO snapshot_history VALUES (302,'guest',302,'');").unwrap();
+        for i in 303..=370 {
+            db.execute("INSERT INTO snapshot_history VALUES (?1, 'guest', ?1, 'digest')", [i]).unwrap();
+        }
+        let old_query = RECENT_MISSING_DIGEST_QUERY.replace("LIMIT 256)", "LIMIT 64)");
+        assert_ne!(old_query, RECENT_MISSING_DIGEST_QUERY);
+        assert!(!db.prepare(&old_query).unwrap().exists(["guest"]).unwrap(),
+            "historical 64-row window misses the rejected row after burst saves");
+        assert!(probe(), "retained late missing-digest evidence must be found without a header index");
+        db.execute_batch("UPDATE snapshot_history SET sha256='digest' WHERE id=302;").unwrap();
+        assert!(!probe(), "a miss must remain a miss, even with older or foreign bad rows");
         let plan = db.prepare(&format!("EXPLAIN QUERY PLAN {RECENT_MISSING_DIGEST_QUERY}")).unwrap()
             .query_map(["guest"], |row| row.get::<_, String>(3)).unwrap()
             .collect::<Result<Vec<_>, _>>().unwrap().join(" | ");

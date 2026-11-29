@@ -1,3 +1,5 @@
+[Android 3.0.2.78 优化百万条历史重启异常预检](android/release_notes_v3.0.2.78.md)。
+
 [Android 3.0.2.77 强化五十万条历史物理迁移验收](android/release_notes_v3.0.2.77.md)。
 
 [Android 3.0.2.76 减少知识目录导航的裁剪绘制开销](android/release_notes_v3.0.2.76.md)。

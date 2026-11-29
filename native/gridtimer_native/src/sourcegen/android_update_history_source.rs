@@ -1,3 +1,4 @@
+// v3.0.2.78 - Bounded recent-history rejection evidence across burst saves.
 // v3.0.2.77 - Require exact half-million-row SQLite physical migration and readback.
 // v3.0.2.76 - Draw opaque directory card chrome directly in the retained motion layer.
 // v3.0.2.75 - Assign attachment caption and insertion action to the same transform.
@@ -188,6 +189,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.78",
+        updatedAt = "",
+        summary = "优化百万条历史重启异常预检",
+        sections = listOf(AndroidUpdateSection("存储恢复", listOf(
+            "将可证明缺摘要的有界最近历史预检由64条扩大至256条，覆盖密集保存后仍保留的异常记录，避免已知必然失败的重复原生预扫描。",
+            "只在明确找到异常时进入原有完整恢复，不授予任何验证回执，不修改或删除历史记录；新增旧窗口漏检回放，仍须百万条签名模拟器复验。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.77",
         updatedAt = "",
