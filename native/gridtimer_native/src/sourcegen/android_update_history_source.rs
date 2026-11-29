@@ -1,3 +1,4 @@
+// v3.0.2.83 - Scoped native history chunk recovery bridge and plan optimization.
 // v3.0.2.82 - Layout-owned cancellable plain sticky caret scrolling.
 // v3.0.2.81 - Reduce accessibility probe round trips and require exact restart receipt.
 // v3.0.2.80 - Reject impossible history manifest lengths before allocation.
@@ -193,6 +194,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.83",
+        updatedAt = "",
+        summary = "历史分块恢复接入与计划内存优化",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "补齐限定工作区及固定 SQLite 事务的原生分块恢复读取接口，保留摘要及完整原文验证。",
+            "分块计算预制查找表，写入计划单缓冲构造。旧生产数据格式不变，尚未启用分块迁移。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.82",
         updatedAt = "",

@@ -1,3 +1,4 @@
+// v3.0.2.83 - Bind authenticated native chunk recovery to a pinned workspace SQLite reader.
 // v3.0.2.64 - Expose bounded authenticated native chunk plan for the Android database adapter.
 // v3.0.2.49 - Avoid redundant raw history allocation during bounded lossless packing.
 // v3.0.2.24 - Retain single-row deferred compaction contract of downstream sourcegen.
@@ -227,6 +228,44 @@ const BRIDGE: &str = r####"
         if (!available) null else runCatching {
             nativeHistoryChunkPlan(raw, prefix, expected, envelope, APP_DATA_SCHEMA_VERSION)
         }.getOrNull()
+
+    // The recovery endpoint is usable only on the caller's pinned Android
+    // transaction. The native verifier authenticates the manifest and every
+    // returned chunk against the original row digest and envelope.
+    private fun interface HistoryChunkReader {
+        fun readChunk(workspaceKey: String, digest: ByteArray): ByteArray?
+    }
+
+    fun restoreHistoryChunks(database: SQLiteDatabase, workspaceKey: String,
+        rawBytes: Int, manifestDigest: ByteArray, orderedIds: ByteArray,
+        prefix: String, expected: String, envelope: String): ByteArray? {
+        if (!available || !database.inTransaction()) return null
+        if (rawBytes !in 1..134217728 || manifestDigest.size != 32 ||
+            orderedIds.isEmpty() || orderedIds.size > 16777216 || orderedIds.size % 32 != 0) return null
+        val reader = HistoryChunkReader { owner, digest ->
+            if (owner != workspaceKey || digest.size != 32 || !database.inTransaction()) {
+                null
+            } else {
+                // SQL arguments bind the owner. The only interpolated value is
+                // exactly 64 hexadecimal characters generated from native bytes.
+                val hex = digest.joinToString("") { "%02x".format(it.toInt() and 255) }
+                database.rawQuery(
+                    "SELECT payload FROM history_chunk_payload WHERE workspace_key = ? AND digest = X'$hex' AND length(payload) BETWEEN 1 AND 2048",
+                    arrayOf(workspaceKey)
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getBlob(0) else null
+                }
+            }
+        }
+        return runCatching {
+            nativeRestoreHistoryChunks(reader, rawBytes, manifestDigest, orderedIds,
+                prefix, expected, envelope, APP_DATA_SCHEMA_VERSION)
+        }.getOrNull()
+    }
+
+    @JvmStatic private external fun nativeRestoreHistoryChunks(reader: HistoryChunkReader, rawBytes: Int,
+        manifestDigest: ByteArray, orderedIds: ByteArray, prefix: String, expected: String,
+        envelope: String, supported: Int): ByteArray?
 
     @JvmStatic private external fun nativeHistoryChunkPlan(raw: ByteArray, prefix: String, expected: String, envelope: String, supported: Int): ByteArray?
     @JvmStatic private external fun nativeSeal(raw: String, prefix: String, expected: String, envelope: String, supported: Int, key: ByteArray): String?

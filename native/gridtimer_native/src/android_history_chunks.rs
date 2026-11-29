@@ -1,3 +1,4 @@
+// v3.0.2.83 - Precompute chunk gear values and build the native plan in one buffer.
 // v3.0.2.80 - Reject impossible chunk counts before allocations and database lookups.
 // v3.0.2.66 - Share bounded, workspace-scoped authenticated chunk recovery between Android JNI and SQLite tests.
 // v3.0.2.64 - Bound and authenticate the Android native history chunk write plan.
@@ -52,12 +53,24 @@ pub fn sha256(bytes: &[u8]) -> ChunkId {
 // A deterministic gear value, independent of process, platform and Rust's
 // randomized hash maps. Hash boundaries, not fixed offsets, allow a small
 // insertion to resynchronize with an unchanged following region.
-fn gear(byte: u8) -> u64 {
+const fn gear(byte: u8) -> u64 {
     let mut x = u64::from(byte).wrapping_add(0x9e3779b97f4a7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
     x ^ (x >> 31)
 }
+
+// Compile the deterministic gear table once. The on-disk chunk boundaries
+// stay identical; the hot byte loop does not repeat the mixing multiplications.
+const GEAR_TABLE: [u64; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        table[i] = gear(i as u8);
+        i += 1;
+    }
+    table
+};
 
 /// The sink must compare an already-present chunk byte-for-byte before
 /// accepting it, and must not publish partial manifests on failure.
@@ -72,7 +85,7 @@ pub fn encode(
     let mut start = 0;
     let mut hash = 0u64;
     for (i, &byte) in raw.iter().enumerate() {
-        hash = hash.wrapping_shl(1).wrapping_add(gear(byte));
+        hash = hash.wrapping_shl(1).wrapping_add(GEAR_TABLE[usize::from(byte)]);
         let len = i + 1 - start;
         if len == MAX_CHUNK
             || (len >= MIN_CHUNK && hash & BOUNDARY_MASK == 0)
@@ -247,17 +260,18 @@ pub fn authenticated_chunk_plan(
     {
         return None;
     }
-    let mut entries = Vec::new();
+    // Fill the fixed header after encoding. Keep only one plan buffer rather
+    // than allocating and copying a second complete list of chunk records.
+    let mut plan = vec![0u8; 40];
     let manifest = encode(raw, |id, part| {
-        entries.extend_from_slice(&(part.len() as u16).to_le_bytes());
-        entries.extend_from_slice(&id);
+        plan.try_reserve(34).map_err(|_| ChunkError::Storage)?;
+        plan.extend_from_slice(&(part.len() as u16).to_le_bytes());
+        plan.extend_from_slice(&id);
         Ok(())
     }).ok()?;
-    let mut plan = Vec::with_capacity(40 + entries.len());
-    plan.extend_from_slice(&(manifest.raw_bytes as u32).to_le_bytes());
-    plan.extend_from_slice(&manifest.raw_digest);
-    plan.extend_from_slice(&(manifest.chunks.len() as u32).to_le_bytes());
-    plan.extend_from_slice(&entries);
+    plan[..4].copy_from_slice(&(manifest.raw_bytes as u32).to_le_bytes());
+    plan[4..36].copy_from_slice(&manifest.raw_digest);
+    plan[36..40].copy_from_slice(&(manifest.chunks.len() as u32).to_le_bytes());
     Some(plan)
 }
 

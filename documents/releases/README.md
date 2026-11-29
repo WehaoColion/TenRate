@@ -1,3 +1,5 @@
+[Android 3.0.2.83 历史分块恢复接入与计划内存优化](android/release_notes_v3.0.2.83.md)。
+
 [Android 3.0.2.82 便签原文光标滚动与输入稳定性](android/release_notes_v3.0.2.82.md)。
 
 [Android 3.0.2.81 保存验收观测链路与重启逐字校验](android/release_notes_v3.0.2.81.md)。
