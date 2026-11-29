@@ -1,3 +1,4 @@
+// v3.0.2.91 - Route bounded history manifest markers through authenticated pinned recovery.
 // v3.0.2.28 - Trace legacy synchronized DB methods without changing lock semantics.
 // v3.0.2.15 - Read fallback history payloads in one pinned API35 statement.
 // v3.0.2.2 - Use bounded 512-KiB verified SQLite payload chunks to reduce round-trips.
@@ -301,8 +302,7 @@ private class SnapshotPayloadCursor(
     private fun bytes(): ByteArray? {
         inspectPayload()
         val size = payloadLength ?: return null
-        payloadBytes?.let { return it }
-        return readSnapshotPayloadChunks(size) { offset, count ->
+        val stored = payloadBytes ?: readSnapshotPayloadChunks(size) { offset, count ->
             database.rawQuery(
                 "SELECT substr(CAST(app_data_json AS BLOB), ?, ?) FROM $table WHERE rowid = ?",
                 arrayOf((offset + 1L).toString(), count.toString(), payloadRowId.toString())
@@ -312,10 +312,16 @@ private class SnapshotPayloadCursor(
                 }
                 cursor.getBlob(0)
             }
-        }.also {
-            payloadBytes = it
-            payloadText = null
         }
+        // Existing JSON and sealed compressed rows retain their behavior.
+        // A manifest marker never becomes a canonical payload without proof.
+        val canonical = if (SnapshotPayload.isChunkMarker(stored)) {
+            check(table == "snapshot_history") { "Unexpected chunk marker outside history." }
+            NativeSnapshotVerifier.readPersistedHistoryChunks(database, payloadRowId)
+        } else stored
+        payloadBytes = canonical
+        payloadText = null
+        return canonical
     }
 
     override fun getString(columnIndex: Int): String? {

@@ -1,3 +1,4 @@
+// v3.0.2.91 - Shared pinned persisted history manifest reader.
 // v3.0.2.90 - Authenticate actual persisted history source and pin host read snapshot.
 // v3.0.2.89 - Android SQLite authenticated chunk staging adapter.
 // v3.0.2.88 - Reuse directory parent ancestry proof across siblings.
@@ -201,6 +202,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.91",
+        updatedAt = "",
+        summary = "历史分块清单与快照读取路径接入",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "快照读取与分块事务回读共用固定数据库事务及原始行认证信息，拒绝损坏、越界或缺失清单。",
+            "旧历史格式不变，尚未启用分块标记发布；启动流式校验、备份及隐私重写仍需完整接通。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.90",
         updatedAt = "",

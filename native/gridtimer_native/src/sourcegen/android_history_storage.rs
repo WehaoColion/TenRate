@@ -1,3 +1,4 @@
+// v3.0.2.91 - Share pinned persisted-manifest recovery with the Android snapshot cursor.
 // v3.0.2.90 - Verify the persisted source payload in the pinned SQLite transaction before staging.
 // v3.0.2.89 - Stage authenticated chunks and manifest in the pinned Android SQLite transaction; no marker publication.
 // v3.0.2.83 - Bind authenticated native chunk recovery to a pinned workspace SQLite reader.
@@ -305,12 +306,42 @@ const BRIDGE: &str = r####"
         })
         // Recover the stored manifest, not the plan in memory. Full native
         // authentication and exact byte comparison precede any future publication.
-        database.rawQuery("SELECT raw_bytes,raw_digest,ordered_ids FROM history_chunk_manifest WHERE workspace_key=? AND history_id=? AND length(ordered_ids)<=262144",
-            arrayOf(workspaceKey, historyId.toString())).use { cursor ->
-            check(cursor.moveToFirst())
-            val restored = restoreHistoryChunks(database, workspaceKey, cursor.getInt(0),
-                cursor.getBlob(1), cursor.getBlob(2), prefix, expected, envelope)
-            check(restored != null && restored.contentEquals(raw)) { "History chunk readback differs from original." }
+        val restored = readPersistedHistoryChunks(database, historyId)
+        check(restored.contentEquals(raw)) { "History chunk readback differs from original." }
+    }
+
+    // The persisted row owns the account and independent digest/envelope.
+    // Staging readback and snapshot cursors use the same pinned reader.
+    // Marker publication remains disabled until all consumers are compatible.
+    fun readPersistedHistoryChunks(database: SQLiteDatabase, historyId: Long): ByteArray {
+        check(database.inTransaction()) { "History manifest requires a pinned SQLite transaction." }
+        require(historyId > 0L)
+        val identity = database.rawQuery(
+            "SELECT workspace_key,schema_version,revision,item_count,created_at_epoch_millis,sha256,envelope_sha256 FROM snapshot_history WHERE id=?",
+            arrayOf(historyId.toString())
+        ).use { cursor ->
+            check(cursor.moveToFirst()) { "History manifest source row missing." }
+            val owner = checkNotNull(cursor.getString(0))
+            check(owner.isNotEmpty())
+            val prefix = listOf("gridtimer-snapshot-envelope-v1", "snapshot_history",
+                historyId.toString(), owner, cursor.getInt(1).toString(),
+                cursor.getLong(2).toString(), cursor.getInt(3).toString(),
+                cursor.getLong(4).toString()).joinToString("\u0000", postfix = "\u0000")
+            Triple(prefix, checkNotNull(cursor.getString(5)), checkNotNull(cursor.getString(6))) to owner
+        }
+        val (proof, owner) = identity
+        val (prefix, expected, envelope) = proof
+        check(expected.isNotEmpty() && envelope.isNotEmpty())
+        // Only the bounded staging format is supported here.
+        return database.rawQuery(
+            "SELECT raw_bytes,raw_digest,ordered_ids FROM history_chunk_manifest WHERE workspace_key=? AND history_id=? AND raw_bytes BETWEEN 1 AND 2097152 AND length(ordered_ids) BETWEEN 32 AND 262144 AND length(ordered_ids)%32=0 AND length(raw_digest)=32",
+            arrayOf(owner, historyId.toString())
+        ).use { cursor ->
+            check(cursor.moveToFirst()) { "History manifest missing or outside supported bounds." }
+            checkNotNull(restoreHistoryChunks(database, owner, cursor.getInt(0),
+                cursor.getBlob(1), cursor.getBlob(2), prefix, expected, envelope)) {
+                "History manifest could not be authenticated."
+            }
         }
     }
 
@@ -362,7 +393,13 @@ const PAYLOAD: &str = r####"
 
 internal object SnapshotPayload {
     fun isPacked(raw: String): Boolean = raw.startsWith("!gridtimer-history-v1:")
-    fun decode(raw: String): String = if (!isPacked(raw)) raw else
-        checkNotNull(NativeSnapshotVerifier.decode(raw)) { "History payload cannot be verified; original bytes retained" }
+    const val CHUNK_MARKER = "!gridtimer-history-chunks-v1"
+    private val chunkMarkerBytes = CHUNK_MARKER.toByteArray(Charsets.UTF_8)
+    fun isChunkMarker(raw: ByteArray): Boolean = raw.contentEquals(chunkMarkerBytes)
+    fun decode(raw: String): String {
+        check(raw != CHUNK_MARKER) { "Chunk history requires its pinned database reader." }
+        return if (!isPacked(raw)) raw else
+            checkNotNull(NativeSnapshotVerifier.decode(raw)) { "History payload cannot be verified; original bytes retained" }
+    }
 }
 "####;
