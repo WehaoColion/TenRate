@@ -1,3 +1,4 @@
+// v3.0.2.80 - Reject impossible chunk counts before allocations and database lookups.
 // v3.0.2.66 - Share bounded, workspace-scoped authenticated chunk recovery between Android JNI and SQLite tests.
 // v3.0.2.64 - Bound and authenticate the Android native history chunk write plan.
 //! Lossless, bounded content-addressed building blocks for Android recovery history.
@@ -16,6 +17,16 @@ const BOUNDARY_MASK: u64 = 511;
 const MAX_CHUNKS: usize = MAX_RAW_BYTES.div_ceil(MIN_CHUNK);
 
 pub type ChunkId = [u8; 32];
+
+// Every chunk is at most MAX_CHUNK bytes; all except the last have
+// at least MIN_CHUNK bytes. Reject impossible manifests before reserving
+// their declared output or crossing the JNI/SQLite boundary.
+fn valid_chunk_count(raw_bytes: usize, count: usize) -> bool {
+    (1..=MAX_RAW_BYTES).contains(&raw_bytes)
+        && count >= raw_bytes.div_ceil(MAX_CHUNK)
+        && count <= raw_bytes.div_ceil(MIN_CHUNK)
+        && count <= MAX_CHUNKS
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -90,12 +101,7 @@ pub fn decode(
     expected: ChunkId,
     mut get: impl FnMut(&ChunkId) -> Result<Option<Vec<u8>>, ChunkError>,
 ) -> Result<Vec<u8>, ChunkError> {
-    if manifest.raw_bytes == 0
-        || manifest.raw_bytes > MAX_RAW_BYTES
-        || manifest.chunks.is_empty()
-        || manifest.chunks.len() > MAX_CHUNKS
-        || manifest.chunks.len() > manifest.raw_bytes.div_ceil(MIN_CHUNK)
-    {
+    if !valid_chunk_count(manifest.raw_bytes, manifest.chunks.len()) {
         return Err(ChunkError::Length);
     }
     if manifest.raw_digest != expected {
@@ -131,11 +137,7 @@ pub fn decode(
 /// Parse a database manifest without trusting its stored lengths or digest.
 /// The caller must supply an independently read history-row envelope.
 pub fn manifest_from_storage(raw_bytes: usize, raw_digest: &[u8], ordered_ids: &[u8]) -> Result<Manifest, ChunkError> {
-    if raw_bytes == 0 || raw_bytes > MAX_RAW_BYTES || ordered_ids.is_empty()
-        || ordered_ids.len() % 32 != 0
-        || ordered_ids.len() / 32 > MAX_CHUNKS
-        || ordered_ids.len() / 32 > raw_bytes.div_ceil(MIN_CHUNK)
-    {
+    if ordered_ids.len() % 32 != 0 || !valid_chunk_count(raw_bytes, ordered_ids.len() / 32) {
         return Err(ChunkError::Length);
     }
     let raw_digest = raw_digest.try_into().map_err(|_| ChunkError::Digest)?;
@@ -197,8 +199,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let raw_bytes = usize::try_from(raw_bytes).ok()?;
         let ids_len = usize::try_from(env.get_array_length(&ordered_ids).ok()?).ok()?;
-        if raw_bytes == 0 || raw_bytes > MAX_RAW_BYTES || ids_len == 0 || ids_len % 32 != 0
-            || ids_len / 32 > raw_bytes.div_ceil(MIN_CHUNK) || ids_len / 32 > MAX_CHUNKS
+        if ids_len % 32 != 0 || !valid_chunk_count(raw_bytes, ids_len / 32)
             || env.get_array_length(&manifest_digest).ok()? != 32 || reader.is_null()
         {
             return None;
@@ -376,6 +377,27 @@ mod tests {
         assert_eq!(load(&oversized, &raw, &pool), Err(ChunkError::Length));
         assert_eq!(encode(b"", |_, _| Ok(())), Err(ChunkError::Length));
         assert_eq!(encode(&raw, |_, _| Err(ChunkError::Storage)), Err(ChunkError::Storage));
+    }
+
+    #[test]
+    fn impossible_manifest_is_rejected_before_any_chunk_read() {
+        let id = sha256(b"valid chunk");
+        let forged = Manifest {
+            raw_bytes: MAX_RAW_BYTES,
+            raw_digest: id,
+            chunks: vec![id],
+        };
+        assert_eq!(decode(&forged, id, |_| panic!("impossible manifest must not read storage")), Err(ChunkError::Length));
+        assert_eq!(manifest_from_storage(MAX_RAW_BYTES, &id, &id), Err(ChunkError::Length));
+        // A final short chunk is legal, including a one-byte whole row.
+        for length in [1, MIN_CHUNK - 1, MIN_CHUNK, MAX_CHUNK, MAX_CHUNK + 1] {
+            let raw = vec![17; length];
+            let mut pool = BTreeMap::new();
+            let manifest = save(&raw, &mut pool).unwrap();
+            let ids: Vec<u8> = manifest.chunks.iter().flatten().copied().collect();
+            assert_eq!(manifest_from_storage(length, &manifest.raw_digest, &ids).unwrap(), manifest);
+            assert_eq!(load(&manifest, &raw, &pool).unwrap(), raw);
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// v3.0.2.80 - Reject impossible history manifest lengths before allocation.
 // v3.0.2.79 - Preserve literal sticky input and live disposal state.
 // v3.0.2.78 - Bounded recent-history rejection evidence across burst saves.
 // v3.0.2.77 - Require exact half-million-row SQLite physical migration and readback.
@@ -190,6 +191,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.80",
+        updatedAt = "",
+        summary = "历史分块清单异常长度前置校验",
+        sections = listOf(AndroidUpdateSection("存储安全", listOf(
+            "统一原文长度和分块数量的上下界校验，拒绝不可能恢复的损坏清单，避免先申请大块内存或读取分块。",
+            "不改变合法历史的格式、内容或校验摘要；增加失败路径和边界回归，仍须完整签名模拟器验收。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.79",
         updatedAt = "",
