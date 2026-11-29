@@ -1,3 +1,4 @@
+// v3.0.2.89 - Android SQLite authenticated chunk staging adapter.
 // v3.0.2.88 - Reuse directory parent ancestry proof across siblings.
 // v3.0.2.87 - Parallel independent exit evidence and early invalid envelope rejection.
 // v3.0.2.86 - Bound native history recovery allocations.
@@ -199,6 +200,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.2.89",
+        updatedAt = "",
+        summary = "历史分块事务写入适配",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "补齐 Android SQLite 同事务分块、清单写入及原始内容回读校验，限定工作区和历史行。",
+            "当前保留原历史格式，尚未开启生产迁移，待全部读取、备份及隐私路径兼容后启用。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.88",
         updatedAt = "",

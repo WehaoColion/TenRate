@@ -1,3 +1,4 @@
+// v3.0.2.89 - Stage authenticated chunks and manifest in the pinned Android SQLite transaction; no marker publication.
 // v3.0.2.83 - Bind authenticated native chunk recovery to a pinned workspace SQLite reader.
 // v3.0.2.64 - Expose bounded authenticated native chunk plan for the Android database adapter.
 // v3.0.2.49 - Avoid redundant raw history allocation during bounded lossless packing.
@@ -228,6 +229,81 @@ const BRIDGE: &str = r####"
         if (!available) null else runCatching {
             nativeHistoryChunkPlan(raw, prefix, expected, envelope, APP_DATA_SCHEMA_VERSION)
         }.getOrNull()
+
+    // Production transaction adapter for the first migration stage. Do not call
+    // from the live migration queue until every reader, backup and privacy
+    // path can interpret chunk manifests. The original row remains untouched.
+    // Bound this first stage to ordinary rows so manifest reads fit CursorWindow.
+    fun stageHistoryChunks(database: SQLiteDatabase, workspaceKey: String, historyId: Long,
+        raw: ByteArray, prefix: String, expected: String, envelope: String) {
+        check(database.inTransaction()) { "History chunks require a pinned write transaction." }
+        require(workspaceKey.isNotEmpty() && historyId > 0L && raw.size in 1..2097152)
+        // The native verifier validates the original row digest and envelope.
+        // Bind the provided prefix to this exact workspace and row before staging.
+        val fields = prefix.split('\u0000')
+        require(fields.size == 9 && fields[1] == "snapshot_history" &&
+            fields[2] == historyId.toString() && fields[3] == workspaceKey)
+        val plan = checkNotNull(historyChunkPlan(raw, prefix, expected, envelope))
+        check(plan.size >= 40)
+        val buffer = java.nio.ByteBuffer.wrap(plan).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        check(buffer.int == raw.size)
+        val manifestDigest = ByteArray(32).also { buffer.get(it) }
+        val count = buffer.int
+        check(count in 1..8192 && buffer.remaining() == count * 34)
+        // All DDL and writes participate in the caller's transaction. Any
+        // exception MUST abort that transaction; never catch and publish.
+        database.execSQL("CREATE TABLE IF NOT EXISTS history_chunk_payload (workspace_key TEXT NOT NULL, digest BLOB NOT NULL CHECK(length(digest)=32), payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 2048), PRIMARY KEY(workspace_key,digest)) WITHOUT ROWID")
+        database.execSQL("CREATE TABLE IF NOT EXISTS history_chunk_manifest (workspace_key TEXT NOT NULL, history_id INTEGER NOT NULL, raw_bytes INTEGER NOT NULL CHECK(raw_bytes BETWEEN 1 AND 134217728), raw_digest BLOB NOT NULL CHECK(length(raw_digest)=32), ordered_ids BLOB NOT NULL CHECK(length(ordered_ids)>0 AND length(ordered_ids)%32=0), PRIMARY KEY(workspace_key,history_id)) WITHOUT ROWID")
+        // The source row must still exist in the exact workspace and retain
+        // its original metadata. No other row can authorize this manifest.
+        database.rawQuery("SELECT schema_version,revision,item_count,created_at_epoch_millis,sha256,envelope_sha256 FROM snapshot_history WHERE id=? AND workspace_key=?",
+            arrayOf(historyId.toString(), workspaceKey)).use { cursor ->
+            check(cursor.moveToFirst())
+            check(cursor.getInt(0).toString() == fields[4] &&
+                cursor.getLong(1).toString() == fields[5] &&
+                cursor.getInt(2).toString() == fields[6] &&
+                cursor.getLong(3).toString() == fields[7] &&
+                cursor.getString(4) == expected && cursor.getString(5) == envelope)
+        }
+        val orderedIds = ByteArray(count * 32)
+        var offset = 0
+        for (i in 0 until count) {
+            val size = buffer.short.toInt() and 65535
+            check(size in 1..2048 && size <= raw.size - offset)
+            val digest = ByteArray(32).also { buffer.get(it) }
+            digest.copyInto(orderedIds, i * 32)
+            val payload = raw.copyOfRange(offset, offset + size)
+            database.insertWithOnConflict("history_chunk_payload", null, ContentValues().apply {
+                put("workspace_key", workspaceKey)
+                put("digest", digest)
+                put("payload", payload)
+            }, SQLiteDatabase.CONFLICT_IGNORE)
+            // A duplicate digest is not proof: compare actual bytes before reuse.
+            val hex = digest.joinToString("") { "%02x".format(it.toInt() and 255) }
+            database.rawQuery("SELECT payload FROM history_chunk_payload WHERE workspace_key=? AND digest=X'$hex' AND length(payload) BETWEEN 1 AND 2048",
+                arrayOf(workspaceKey)).use { cursor ->
+                check(cursor.moveToFirst() && cursor.getBlob(0).contentEquals(payload))
+            }
+            offset += size
+        }
+        check(offset == raw.size && !buffer.hasRemaining())
+        database.insertOrThrow("history_chunk_manifest", null, ContentValues().apply {
+            put("workspace_key", workspaceKey)
+            put("history_id", historyId)
+            put("raw_bytes", raw.size)
+            put("raw_digest", manifestDigest)
+            put("ordered_ids", orderedIds)
+        })
+        // Recover the stored manifest, not the plan in memory. Full native
+        // authentication and exact byte comparison precede any future publication.
+        database.rawQuery("SELECT raw_bytes,raw_digest,ordered_ids FROM history_chunk_manifest WHERE workspace_key=? AND history_id=? AND length(ordered_ids)<=262144",
+            arrayOf(workspaceKey, historyId.toString())).use { cursor ->
+            check(cursor.moveToFirst())
+            val restored = restoreHistoryChunks(database, workspaceKey, cursor.getInt(0),
+                cursor.getBlob(1), cursor.getBlob(2), prefix, expected, envelope)
+            check(restored != null && restored.contentEquals(raw)) { "History chunk readback differs from original." }
+        }
+    }
 
     // The recovery endpoint is usable only on the caller's pinned Android
     // transaction. The native verifier authenticates the manifest and every

@@ -1,3 +1,5 @@
+[Android 3.0.2.89 历史分块事务写入适配](android/release_notes_v3.0.2.89.md)。
+
 [Android 3.0.2.88 知识目录排序范围复用父级校验](android/release_notes_v3.0.2.88.md)。
 
 [Android 3.0.2.87 正文退出验收并行取证与历史信封前置校验](android/release_notes_v3.0.2.87.md)。
