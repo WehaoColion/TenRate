@@ -1,3 +1,4 @@
+// v3.0.2.103 - Use pinned read-only transactions for verified read-only cursor scopes on API 35+.
 // v3.0.2.93 - Pin read-only backup history cursors on API 35+ without acquiring a writer.
 // v3.0.2.92 - Recognize the exact legacy startup history scan table alias.
 // v3.0.2.91 - Route bounded history manifest markers through authenticated pinned recovery.
@@ -51,7 +52,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             arrayOf("id", "workspace_key", "schema_version", "revision", "item_count", "app_data_json",
                 "observed_sha256 AS sha256", "source_timestamp_epoch_millis AS created_at_epoch_millis"),
             "workspace_key = ? AND source_table = ?", arrayOf(workspaceKey, CURRENT_TABLE),
-            null, null, "quarantined_at_epoch_millis DESC, id DESC"
+            null, null, "quarantined_at_epoch_millis DESC, id DESC", readOnlyCursor = true
         ).use { cursor ->"####,
     )?;
     // History compaction owns its querySnapshotRows calls in its producer.
@@ -199,7 +200,8 @@ private fun android.database.sqlite.SQLiteDatabase.querySnapshotRows(
     groupBy: String?,
     having: String?,
     orderBy: String?,
-    limit: String? = null
+    limit: String? = null,
+    readOnlyCursor: Boolean = false
 ): android.database.Cursor {
     val payloadIndices = columns.indices.filter { index ->
         val expression = columns[index].trim()
@@ -214,15 +216,16 @@ private fun android.database.sqlite.SQLiteDatabase.querySnapshotRows(
     val payloadIndex = payloadIndices.single()
     val blob = columns[payloadIndex].trim().startsWith("CAST(", ignoreCase = true)
     val metadataColumns = columns.copyOf().also { it[payloadIndex] = "NULL AS app_data_json" }
-    // A read-only history backup also needs a pinned transaction before
-    // resolving a chunk manifest. API 35 offers a true read-only transaction;
-    // never open a backup for writing just to verify it. Keep the previous
-    // legacy behavior on older Android, where chunk markers remain rejected.
-    val pinReadOnlyHistory = isReadOnly && table == "snapshot_history" &&
-        android.os.Build.VERSION.SDK_INT >= 35
-    val ownsTransaction = !inTransaction() && (!isReadOnly || pinReadOnlyHistory)
+    // Read-only database handles and explicitly read-only visitor scopes
+    // need a pinned snapshot, not a writer reservation. Reuse an enclosing
+    // transaction unchanged: migration, quarantine and privacy writers own
+    // their write transaction before querying payloads. API 26-34 keep their
+    // existing behavior, including the legacy read-only backup fallback.
+    val pinReadOnly = android.os.Build.VERSION.SDK_INT >= 35 &&
+        (isReadOnly || readOnlyCursor)
+    val ownsTransaction = !inTransaction() && (!isReadOnly || pinReadOnly)
     if (ownsTransaction) {
-        if (pinReadOnlyHistory && android.os.Build.VERSION.SDK_INT >= 35) beginTransactionReadOnly()
+        if (pinReadOnly && android.os.Build.VERSION.SDK_INT >= 35) beginTransactionReadOnly()
         else beginTransactionNonExclusive()
     }
     try {

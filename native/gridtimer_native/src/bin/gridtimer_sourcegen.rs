@@ -1025,6 +1025,11 @@ mod tests {
             assert!(compaction.contains("database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS"));
             assert!(compaction.contains("val roundTrip = database.querySnapshotRows(HISTORY_TABLE, arrayOf(\"app_data_json\")"));
             assert!(!compaction.contains("val roundTrip = database.rawQuery("));
+            // Read-only quarantined-current visitor must never reserve a writer on API 35+.
+            assert!(db.contains("null, null, \"quarantined_at_epoch_millis DESC, id DESC\", readOnlyCursor = true"));
+            assert!(db.contains("(isReadOnly || readOnlyCursor)"));
+            assert!(db.contains("val ownsTransaction = !inTransaction() && (!isReadOnly || pinReadOnly)"));
+            assert!(!compaction.contains("readOnlyCursor = true"));
             let sticky = fs::read_to_string(root.join("com/ofairyo/gridtimer/ui/SmartisanNoteUi.kt"))?;
             assert!(sticky.contains("fun authoredBody(document: NoteDocument)"));
             Ok(())
