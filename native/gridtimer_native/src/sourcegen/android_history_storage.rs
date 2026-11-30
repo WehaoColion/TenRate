@@ -1,3 +1,4 @@
+// v3.0.2.100 - Single owner of verified deferred history packing.
 // v3.0.2.91 - Share pinned persisted-manifest recovery with the Android snapshot cursor.
 // v3.0.2.90 - Verify the persisted source payload in the pinned SQLite transaction before staging.
 // v3.0.2.89 - Stage authenticated chunks and manifest in the pinned Android SQLite transaction; no marker publication.
@@ -64,8 +65,6 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         "                rebuildVersionTwoQuarantine(database)\n            }\n        }\n        if (oldVersion < 5) createHistoryEncodingSchema(database)\n    }")?;
     replace(&mut source, "                database.execSQL(\"PRAGMA app_state_backup.user_version=$DATABASE_VERSION\")",
         "                database.execSQL(\"ALTER TABLE app_state_backup.snapshot_history ADD COLUMN storage_encoding INTEGER NOT NULL DEFAULT 0\")\n                database.execSQL(\"CREATE INDEX app_state_backup.history_encoding_queue ON snapshot_history(workspace_key, storage_encoding, id)\")\n                database.execSQL(\"CREATE TABLE app_state_backup.history_codec_key_state (id INTEGER PRIMARY KEY, key_id TEXT NOT NULL)\")\n                database.execSQL(\"PRAGMA app_state_backup.user_version=$DATABASE_VERSION\")")?;
-    replace(&mut source, "        val freshTransaction = !database.inTransaction()\n        return withVerifiedSnapshotReads",
-        "        val freshTransaction = !database.inTransaction()\n        if (freshTransaction) runCatching { compactHistory(workspaceKey) }.onFailure {\n            android.util.Log.w(\"StartupLatency\", \"historyCompact incomplete; retaining original rows\", it)\n        }\n        return withVerifiedSnapshotReads")?;
     replace(&mut source, "    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()",
         &format!("{MIGRATION}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()"))?;
     // Allocate the row identity without temporarily storing the entire raw
@@ -126,90 +125,63 @@ const MIGRATION: &str = r####"
         count: Int, time: Long, digest: String, envelope: String): String =
         NativeSnapshotVerifier.seal(raw, historyPrefix(id, owner, schema, revision, count, time), digest, envelope) ?: raw
 
-    // Resume after the last committed batch in this process. Successfully packed
-    // rows leave the durable queue; failed/unsupported rows stay eligible on a later sweep.
-    private val historyCompactionAfter = mutableMapOf<String, Long>()
-
+    // Sole owner of the deferred history packing contract. The repository
+    // admits one row under its verified writer transaction; callers advance
+    // their workspace cursor only after that transaction commits.
     @Synchronized
-    private fun compactHistory(workspaceKey: String) {
-        if (!NativeSnapshotVerifier.available || NativeSnapshotVerifier.key.size != 32) return
+    fun compactHistoryBatch(workspaceKey: String, afterId: Long): Long? {
+        if (!NativeSnapshotVerifier.available || NativeSnapshotVerifier.key.size != 32) return null
         val database = writableDatabase
-        check(!database.inTransaction())
+        check(database.inTransaction())
         val keyId = sha256(android.util.Base64.encodeToString(NativeSnapshotVerifier.key, android.util.Base64.NO_WRAP))
-        withSnapshotWriteTransaction {
-            val previousKey = database.rawQuery("SELECT key_id FROM history_codec_key_state WHERE id = 1", null).use {
-                if (it.moveToFirst()) it.getString(0) else null
-            }
-            if (previousKey != keyId) {
-                // Backup restore / key replacement pays full validation once and
-                // reseals each canonical payload before its next fast startup.
-                database.execSQL("UPDATE $HISTORY_TABLE SET storage_encoding = 0 WHERE storage_encoding != 0")
-                database.execSQL("INSERT OR REPLACE INTO history_codec_key_state(id, key_id) VALUES(1, ?)", arrayOf(keyId))
-                historyCompactionAfter.clear()
-            }
+        val previousKey = database.rawQuery("SELECT key_id FROM history_codec_key_state WHERE id = 1", null).use {
+            if (it.moveToFirst()) it.getString(0) else null
         }
-        var after = historyCompactionAfter[workspaceKey] ?: 0L
-        var changed = 0
-        var beforeBytes = 0L
-        var afterBytes = 0L
-        val started = android.os.SystemClock.elapsedRealtime()
-        // This call is on the verified read path, never drain the queue here.
-        // Row count is a hard bound; elapsed time is checked between rows, not
-        // a guarantee that one SQLite or native operation finishes in time.
-        run {
-            val ids = database.rawQuery("SELECT id FROM $HISTORY_TABLE WHERE workspace_key = ? AND storage_encoding = 0 AND id > ? ORDER BY id LIMIT 4",
-                arrayOf(workspaceKey, after.toString())).use { cursor ->
-                buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) }
-            }
-            if (ids.isEmpty()) {
-                historyCompactionAfter.remove(workspaceKey)
-                return
-            }
-            withSnapshotWriteTransaction {
-                for (id in ids) {
-                    if (id != ids.first() && android.os.SystemClock.elapsedRealtime() - started >= 50L) break
-                    after = id
-                    database.query(HISTORY_TABLE, HISTORY_QUERY_COLUMNS, "id = ? AND workspace_key = ?",
-                        arrayOf(id.toString(), workspaceKey), null, null, null, "1").use { cursor ->
-                        if (cursor is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
-                            cursor.window = android.database.CursorWindow("history-pack", 16L * 1024 * 1024)
-                        if (!cursor.moveToFirst()) return@use
-                        val stored = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
-                        val raw = runCatching { SnapshotPayload.decode(stored) }.getOrElse {
-                            // Do not alter an unreadable row. The original verified
-                            // read path still applies its recovery/read-only barriers.
-                            return@use
-                        }
-                        val prefix = historyPrefix(id.toString(), workspaceKey,
-                            cursor.getInt(cursor.getColumnIndexOrThrow("schema_version")),
-                            cursor.getLong(cursor.getColumnIndexOrThrow("revision")),
-                            cursor.getInt(cursor.getColumnIndexOrThrow("item_count")),
-                            cursor.getLong(cursor.getColumnIndexOrThrow("created_at_epoch_millis")))
-                        val digest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
-                        val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
-                        // A future, corrupt or unrepresentable row stays untouched and
-                        // is handled by the original recovery / read-only barriers.
-                        val packed = NativeSnapshotVerifier.seal(raw, prefix, digest, envelope) ?: return@use
-                        check(database.update(HISTORY_TABLE, ContentValues().apply {
-                            put("app_data_json", packed)
-                            put("storage_encoding", 1)
-                        }, "id = ? AND workspace_key = ?", arrayOf(id.toString(), workspaceKey)) == 1)
-                        val roundTrip = database.rawQuery("SELECT app_data_json FROM $HISTORY_TABLE WHERE id = ?", arrayOf(id.toString())).use {
-                            if (it is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
-                                it.window = android.database.CursorWindow("history-pack-check", 16L * 1024 * 1024)
-                            check(it.moveToFirst()); it.getString(0)
-                        }
-                        check(roundTrip == packed) { "Compressed history write did not round-trip" }
-                        changed++
-                        beforeBytes += raw.toByteArray(Charsets.UTF_8).size
-                        afterBytes += packed.length
-                    }
-                }
-            }
-            // Do not advance this cursor if the transaction threw or rolled back.
-            historyCompactionAfter[workspaceKey] = after
+        val reset = previousKey != keyId
+        if (reset) {
+            // Preserve the existing key-change recovery policy. A bounded
+            // replacement for this global queue reset is a separate change.
+            database.execSQL("UPDATE $HISTORY_TABLE SET storage_encoding = 0 WHERE storage_encoding != 0")
+            database.execSQL("INSERT OR REPLACE INTO history_codec_key_state(id, key_id) VALUES(1, ?)", arrayOf(keyId))
         }
-        if (changed > 0) android.util.Log.i("StartupLatency", "historyCompact rows=$changed rawBytes=$beforeBytes packedBytes=$afterBytes elapsedMs=${android.os.SystemClock.elapsedRealtime() - started}")
+        val after = if (reset) 0L else afterId
+        val id = database.rawQuery("SELECT id FROM $HISTORY_TABLE WHERE workspace_key = ? AND storage_encoding = 0 AND id > ? ORDER BY id LIMIT 1",
+            arrayOf(workspaceKey, after.toString())).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0) else null
+        } ?: return if (reset) 0L else null
+        database.query(HISTORY_TABLE, HISTORY_QUERY_COLUMNS, "id = ? AND workspace_key = ?",
+            arrayOf(id.toString(), workspaceKey), null, null, null, "1").use { cursor ->
+            if (cursor is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
+                cursor.window = android.database.CursorWindow("history-pack", 16L * 1024 * 1024)
+            if (!cursor.moveToFirst()) return@use
+            val stored = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
+            val raw = runCatching { SnapshotPayload.decode(stored) }.getOrElse {
+                // Do not alter an unreadable row. The original verified
+                // read path still applies its recovery/read-only barriers.
+                return@use
+            }
+            val prefix = historyPrefix(id.toString(), workspaceKey,
+                cursor.getInt(cursor.getColumnIndexOrThrow("schema_version")),
+                cursor.getLong(cursor.getColumnIndexOrThrow("revision")),
+                cursor.getInt(cursor.getColumnIndexOrThrow("item_count")),
+                cursor.getLong(cursor.getColumnIndexOrThrow("created_at_epoch_millis")))
+            val digest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
+            val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
+            // A future, corrupt or unrepresentable row stays untouched and
+            // is handled by the original recovery / read-only barriers.
+            val packed = NativeSnapshotVerifier.seal(raw, prefix, digest, envelope) ?: return@use
+            check(database.update(HISTORY_TABLE, ContentValues().apply {
+                put("app_data_json", packed)
+                put("storage_encoding", 1)
+            }, "id = ? AND workspace_key = ?", arrayOf(id.toString(), workspaceKey)) == 1)
+            val roundTrip = database.rawQuery("SELECT app_data_json FROM $HISTORY_TABLE WHERE id = ?", arrayOf(id.toString())).use {
+                if (it is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
+                    it.window = android.database.CursorWindow("history-pack-check", 16L * 1024 * 1024)
+                check(it.moveToFirst()); it.getString(0)
+            }
+            check(roundTrip == packed) { "Compressed history write did not round-trip" }
+        }
+        return id
     }
 "####;
 

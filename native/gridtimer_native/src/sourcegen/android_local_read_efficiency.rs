@@ -1,3 +1,4 @@
+// v3.0.2.100 - Consume the upstream batch API without rewriting its body.
 // v3.0.2.62 - Repository-owned storage maintenance stages and outcomes.
 // v3.0.2.60 - Reclaim expired regenerable note share cache without touching user files.
 // v3.0.2.59 - Keep verified history packing alive after workspace switches and transient failures.
@@ -76,48 +77,8 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 "    fun hasUntrustedQuarantineEvidence(): Boolean {",
                 &format!("{}    fun hasUntrustedQuarantineEvidence(): Boolean {{",
                     MEDIA_SCAN_BUDGET.replace("__MEDIA_BUDGET_QUERY__", MEDIA_BUDGET_QUERY)))?;
-            replace(&mut source,
-                "        if (freshTransaction) runCatching { compactHistory(workspaceKey) }.onFailure {\n            android.util.Log.w(\"StartupLatency\", \"historyCompact incomplete; retaining original rows\", it)\n        }\n",
-                "        // Packing old rows is maintenance, not a prerequisite for reading them.\n")?;
-            // Keep canonical packing, verification and readback, but do one row per
-            // repository-owned transaction. No background job owns a long DB lock.
-            let start = source
-                .find("    @Synchronized\n    private fun compactHistory(")
-                .ok_or("missing history compaction")?;
-            let end = start
-                + source[start..]
-                    .find("    fun <T> withVerifiedSavePreflight(")
-                    .ok_or("missing compaction end")?;
-            let mut compact = source[start..end].to_owned();
-            replace(
-                &mut compact,
-                "private fun compactHistory(workspaceKey: String) {",
-                "fun compactHistoryBatch(workspaceKey: String, afterId: Long): Long? {",
-            )?;
-            replace(
-                &mut compact,
-                "NativeSnapshotVerifier.key.size != 32) return",
-                "NativeSnapshotVerifier.key.size != 32) return null",
-            )?;
-            replace(
-                &mut compact,
-                "check(!database.inTransaction())",
-                "check(database.inTransaction())",
-            )?;
-            replace(&mut compact, "var after = 0L", "var after = afterId")?;
-            replace(&mut compact, "while (true) {", "run {")?;
-            replace(&mut compact, "ORDER BY id LIMIT 16", "ORDER BY id LIMIT 1")?;
-            replace(
-                &mut compact,
-                "if (ids.isEmpty()) break",
-                "if (ids.isEmpty()) return null",
-            )?;
-            replace(&mut compact, "        if (changed > 0) android.util.Log.i(\"StartupLatency\", \"historyCompact rows=$changed rawBytes=$beforeBytes packedBytes=$afterBytes elapsedMs=${android.os.SystemClock.elapsedRealtime() - started}\")",
-                "        return after")?;
-            for line in ["        var changed = 0\n", "        var beforeBytes = 0L\n", "        var afterBytes = 0L\n", "        val started = android.os.SystemClock.elapsedRealtime()\n", "                        changed++\n", "                        beforeBytes += raw.toByteArray(Charsets.UTF_8).size\n", "                        afterBytes += packed.length\n", "            if (changed > 0 && changed % 128 == 0) android.util.Log.i(\"StartupLatency\", \"historyCompact progress=$changed\")\n"] {
-                replace(&mut compact, line, "")?;
-            }
-            source.replace_range(start..end, &compact);
+            // History storage owns compactHistoryBatch and its transaction contract.
+            // Do not rewrite the generated function body or the verified read path here.
             // Native verification order is independent of recovery candidate priority.
             // API 35+ walks the existing v5 encoding queue in row-id order;
             // older templates retain the workspace/time index. Never lose the
