@@ -1,3 +1,5 @@
+[Android 3.0.2.106 降低重复旧历史载荷验证开销](android/release_notes_v3.0.2.106.md)。
+
 [Android 3.0.2.105 极限保存独立验收观察优化](android/release_notes_v3.0.2.105.md)。
 
 [Android 3.0.2.104 跨端长图导出回执修复候选](android/release_notes_v3.0.2.104.md)。

@@ -1,3 +1,4 @@
+// v3.0.2.106 - Reuse authenticated legacy payload digests only after exact bounded byte equality.
 // v3.0.2.87 - Reject malformed nonlegacy envelopes before reading large snapshot payloads.
 // v3.0.2.67 - Reject impossible payload digest metadata before hashing any snapshot bytes.
 // v3.0.2.15 - Reuse validated JSON schema headers by independently computed payload digest.
@@ -68,8 +69,14 @@ pub fn verify_snapshot(
     if !legacy_history && (envelope.len() != 64 || !envelope.bytes().all(|b| b.is_ascii_hexdigit())) {
         return false;
     }
-    let payload_digest = ring::digest::digest(&SHA256, raw);
-    if !hex_matches(payload_digest.as_ref(), expected) {
+    // A cached digest is proof only for the exact previously authenticated bytes.
+    // Never trust the row's declared digest as a cache key. Sealed rows always
+    // perform their independent payload and envelope hashes.
+    let reused = if legacy_history { cached_legacy_digest(raw) } else { None };
+    let key: [u8; 32] = reused.unwrap_or_else(|| {
+        ring::digest::digest(&SHA256, raw).as_ref().try_into().expect("SHA256 length")
+    });
+    if !hex_matches(&key, expected) {
         return false;
     }
     // Old history rows predate envelope seals. They are never selected as current
@@ -84,12 +91,9 @@ pub fn verify_snapshot(
             return false;
         }
     }
-    // Every row still hashes its actual payload and verifies its own envelope
-    // and declared schema. Only the already-proved JSON header may be reused
-    // when the computed digest (not the untrusted SQL digest) is identical.
-    // A one-entry per-worker cache is constant-space and cannot retain content.
-    let key: [u8; 32] = payload_digest.as_ref().try_into().expect("SHA256 length");
-    VERIFIED_JSON_HEADER.with(|cached| {
+    // Every row still proves its actual bytes, its applicable envelope and
+    // declared schema. The independently proved digest keys the JSON header.
+    let accepted = VERIFIED_JSON_HEADER.with(|cached| {
         if let Some((previous, version)) = cached.get() {
             if previous == key {
                 return version.unwrap_or(i64::from(supported)) <= i64::from(supported);
@@ -100,10 +104,28 @@ pub fn verify_snapshot(
         };
         cached.set(Some((key, header.version)));
         header.version.unwrap_or(i64::from(supported)) <= i64::from(supported)
+    });
+    if accepted && legacy_history && reused.is_none() && raw.len() <= MAX_LEGACY_CACHE_BYTES {
+        LEGACY_PAYLOAD_PROOF.with(|slot| *slot.borrow_mut() = Some((raw.to_vec(), key)));
+    }
+    accepted
+}
+
+// Bounded per verifier worker, discarded on worker exit. This is only an
+// in-process proof of byte equality, never persisted or shared across threads.
+const MAX_LEGACY_CACHE_BYTES: usize = 256 * 1024;
+fn cached_legacy_digest(raw: &[u8]) -> Option<[u8; 32]> {
+    if raw.len() > MAX_LEGACY_CACHE_BYTES { return None; }
+    LEGACY_PAYLOAD_PROOF.with(|slot| {
+        slot.borrow().as_ref().and_then(|(bytes, digest)| {
+            (bytes.as_slice() == raw).then_some(*digest)
+        })
     })
 }
 
 thread_local! {
+    static LEGACY_PAYLOAD_PROOF: std::cell::RefCell<Option<(Vec<u8>, [u8; 32])>> =
+        const { std::cell::RefCell::new(None) };
     static VERIFIED_JSON_HEADER: std::cell::Cell<Option<([u8; 32], Option<i64>)>> =
         const { std::cell::Cell::new(None) };
 }
@@ -272,6 +294,25 @@ mod tests {
         let future = br#"{"schemaVersion":16}"#;
         let (prefix, digest, _) = seal(future, 15);
         assert!(!verify_snapshot(future, &prefix, &digest, "", 15));
+    }
+
+    #[test]
+    fn legacy_exact_byte_proof_rejects_same_length_corruption_and_wrong_metadata() {
+        LEGACY_PAYLOAD_PROOF.with(|slot| *slot.borrow_mut() = None);
+        let raw = br#"{"schemaVersion":15,"notes":[1]}"#;
+        let (prefix, digest, envelope) = seal(raw, 15);
+        assert!(cached_legacy_digest(raw).is_none());
+        assert!(verify_snapshot(raw, &prefix, &digest, "", 15));
+        assert!(cached_legacy_digest(raw).is_some());
+        let corrupt = br#"{"schemaVersion":15,"notes":[2]}"#;
+        assert_eq!(raw.len(), corrupt.len());
+        assert!(cached_legacy_digest(corrupt).is_none());
+        assert!(!verify_snapshot(corrupt, &prefix, &digest, "", 15));
+        assert!(!verify_snapshot(raw, &prefix, &"0".repeat(64), "", 15));
+        assert!(!verify_snapshot(raw, &prefix, &digest, "", 14));
+        assert!(!verify_snapshot(raw, &prefix.replace("snapshot_history", "current_snapshot"), &digest, "", 15));
+        assert!(!verify_snapshot(raw, &prefix.replace("\0a\0", "\0b\0"), &digest, &envelope, 15));
+        assert!(cached_legacy_digest(&vec![0; MAX_LEGACY_CACHE_BYTES + 1]).is_none());
     }
 
     #[test]
