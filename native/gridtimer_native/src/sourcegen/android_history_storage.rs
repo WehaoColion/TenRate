@@ -126,6 +126,10 @@ const MIGRATION: &str = r####"
         count: Int, time: Long, digest: String, envelope: String): String =
         NativeSnapshotVerifier.seal(raw, historyPrefix(id, owner, schema, revision, count, time), digest, envelope) ?: raw
 
+    // Resume after the last committed batch in this process. Successfully packed
+    // rows leave the durable queue; failed/unsupported rows stay eligible on a later sweep.
+    private val historyCompactionAfter = mutableMapOf<String, Long>()
+
     @Synchronized
     private fun compactHistory(workspaceKey: String) {
         if (!NativeSnapshotVerifier.available || NativeSnapshotVerifier.key.size != 32) return
@@ -141,29 +145,41 @@ const MIGRATION: &str = r####"
                 // reseals each canonical payload before its next fast startup.
                 database.execSQL("UPDATE $HISTORY_TABLE SET storage_encoding = 0 WHERE storage_encoding != 0")
                 database.execSQL("INSERT OR REPLACE INTO history_codec_key_state(id, key_id) VALUES(1, ?)", arrayOf(keyId))
+                historyCompactionAfter.clear()
             }
         }
-        var after = 0L
+        var after = historyCompactionAfter[workspaceKey] ?: 0L
         var changed = 0
         var beforeBytes = 0L
         var afterBytes = 0L
         val started = android.os.SystemClock.elapsedRealtime()
-        while (true) {
-            val ids = database.rawQuery("SELECT id FROM $HISTORY_TABLE WHERE workspace_key = ? AND storage_encoding = 0 AND id > ? ORDER BY id LIMIT 16",
+        // This call is on the verified read path, never drain the queue here.
+        // Row count is a hard bound; elapsed time is checked between rows, not
+        // a guarantee that one SQLite or native operation finishes in time.
+        run {
+            val ids = database.rawQuery("SELECT id FROM $HISTORY_TABLE WHERE workspace_key = ? AND storage_encoding = 0 AND id > ? ORDER BY id LIMIT 4",
                 arrayOf(workspaceKey, after.toString())).use { cursor ->
                 buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) }
             }
-            if (ids.isEmpty()) break
+            if (ids.isEmpty()) {
+                historyCompactionAfter.remove(workspaceKey)
+                return
+            }
             withSnapshotWriteTransaction {
                 for (id in ids) {
+                    if (id != ids.first() && android.os.SystemClock.elapsedRealtime() - started >= 50L) break
                     after = id
                     database.query(HISTORY_TABLE, HISTORY_QUERY_COLUMNS, "id = ? AND workspace_key = ?",
                         arrayOf(id.toString(), workspaceKey), null, null, null, "1").use { cursor ->
                         if (cursor is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
                             cursor.window = android.database.CursorWindow("history-pack", 16L * 1024 * 1024)
-                        check(cursor.moveToFirst())
+                        if (!cursor.moveToFirst()) return@use
                         val stored = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
-                        val raw = SnapshotPayload.decode(stored)
+                        val raw = runCatching { SnapshotPayload.decode(stored) }.getOrElse {
+                            // Do not alter an unreadable row. The original verified
+                            // read path still applies its recovery/read-only barriers.
+                            return@use
+                        }
                         val prefix = historyPrefix(id.toString(), workspaceKey,
                             cursor.getInt(cursor.getColumnIndexOrThrow("schema_version")),
                             cursor.getLong(cursor.getColumnIndexOrThrow("revision")),
@@ -190,7 +206,8 @@ const MIGRATION: &str = r####"
                     }
                 }
             }
-            if (changed > 0 && changed % 128 == 0) android.util.Log.i("StartupLatency", "historyCompact progress=$changed")
+            // Do not advance this cursor if the transaction threw or rolled back.
+            historyCompactionAfter[workspaceKey] = after
         }
         if (changed > 0) android.util.Log.i("StartupLatency", "historyCompact rows=$changed rawBytes=$beforeBytes packedBytes=$afterBytes elapsedMs=${android.os.SystemClock.elapsedRealtime() - started}")
     }

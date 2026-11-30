@@ -205,6 +205,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.2.99",
+        updatedAt = "",
+        summary = "限制历史迁移单次工作量",
+        sections = listOf(AndroidUpdateSection("本地存储", listOf(
+            "每次读取前最多尝试四条待压缩历史记录，按工作区继续处理，避免一次读取耗尽迁移队列。",
+            "保留原有数据校验；分块格式未启用，尚待模拟器和极限压力验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.2.98",
         updatedAt = "",
         summary = "Word 内部关系目标安全校验",
