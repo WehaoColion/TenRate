@@ -205,6 +205,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.2.109",
+        updatedAt = "",
+        summary = "消除空目录与单项目录的无效排序读取",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "空目录或只有一个子项时不读取本机排序，也不闪现排序加载状态；原有排序记录不删除。",
+            "目录重新具有多个子项时重新读取真实排序，成功前禁止拖动排序。保留现有动效与验收标准。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.2.108",
         updatedAt = "",
         summary = "知识目录动效与操作区域分离",

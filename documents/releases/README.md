@@ -1,3 +1,5 @@
+[Android 3.0.2.109 消除空目录与单项目录的无效排序读取](android/release_notes_v3.0.2.109.md)。
+
 [Android 3.0.2.108 知识目录动效与操作区域分离](android/release_notes_v3.0.2.108.md)。
 
 [Android 3.0.2.107 极限退出保存失败证据补全](android/release_notes_v3.0.2.107.md)。

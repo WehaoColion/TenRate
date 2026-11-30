@@ -1,3 +1,4 @@
+// v3.0.2.109 - Ordering persistence is irrelevant to empty or singleton visible membership.
 // v3.0.2.88 - Share the parent ancestry proof across siblings when building the directory order scope.
 //! Workspace-local directory presentation order. Never writes shared page data.
 
@@ -37,6 +38,10 @@ internal data class KnowledgeDirectoryOrderScope(
     val canReorder: Boolean,
     val items: List<KnowledgeDirectoryOrderItem>
 ) {
+    // This is a presentation decision only: it cannot grant reorder rights.
+    // Even read-only directories need their stored layout if multiple rows exist.
+    val requiresStoredOrder: Boolean get() = items.size > 1
+
     /** Default date order may change after a content edit; membership and permissions may not. */
     fun isSameSnapshot(other: KnowledgeDirectoryOrderScope): Boolean =
         workspaceKey == other.workspaceKey && parentId == other.parentId &&
@@ -85,6 +90,7 @@ internal fun knowledgeDirectoryOrderScope(
 
 /** Deleted or moved IDs disappear from this projection; new siblings are appended. */
 internal fun knowledgeDirectoryOrderedIds(scope: KnowledgeDirectoryOrderScope, savedIds: List<String>): List<String> {
+    if (!scope.requiresStoredOrder) return scope.items.map { it.id }
     val available = scope.items.map { it.id }.toSet()
     val ordered = LinkedHashSet<String>()
     savedIds.forEach { if (it in available) ordered.add(it) }
@@ -268,6 +274,21 @@ class KnowledgeDirectoryOrderTest {
         assertEquals(listOf("legacy", "page", "folder", "new-page"),
             knowledgeDirectoryOrderedIds(source, listOf("removed", "legacy", "legacy", "other-level", "page")))
         assertEquals(source.items.map { it.id }, knowledgeDirectoryOrderedIds(source, emptyList()))
+    }
+
+    @Test fun trivialMembershipCannotNeedOrderButGrowthRestoresDurablePreference() {
+        val full = scope()
+        val saved = listOf("legacy", "folder", "page")
+        val empty = full.copy(items = emptyList())
+        val single = full.copy(items = full.items.take(1))
+        assertFalse(empty.requiresStoredOrder)
+        assertFalse(single.requiresStoredOrder)
+        assertTrue(full.requiresStoredOrder)
+        assertTrue(full.copy(canReorder = false).requiresStoredOrder)
+        assertEquals(emptyList<String>(), knowledgeDirectoryOrderedIds(empty, saved))
+        assertEquals(listOf("page"), knowledgeDirectoryOrderedIds(single, saved))
+        assertEquals(saved, knowledgeDirectoryOrderedIds(full, saved))
+        assertNull(KnowledgeDirectoryDragSession.start(single, listOf("page"), "page"))
     }
 
     @Test fun sameLevelReleaseProducesOnePermutationAndConsumesTheSession() {

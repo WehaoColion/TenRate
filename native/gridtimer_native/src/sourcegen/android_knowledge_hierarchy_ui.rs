@@ -1,3 +1,4 @@
+// v3.0.2.109 - Do not read or render auxiliary sorting state for a directory with fewer than two children.
 // v3.0.2.108 - Keep directory action controls and archive chrome stationary; animate only the bounded identity row.
 // v3.0.2.97 - Remove per-inline-row animated render nodes from document navigation.
 // v3.0.2.69 - Eliminate nested material surfaces from ordinary archive rows.
@@ -1315,12 +1316,16 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val latestFreshScope by rememberUpdatedState(currentScope)
     val latestInteractive by rememberUpdatedState(active && !busy)
     val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }
-    var savedIds by remember(workspace, parentId) { mutableStateOf<List<String>>(emptyList()) }
-    var loaded by remember(workspace, parentId) { mutableStateOf(false) }
-    var loading by remember(workspace, parentId) { mutableStateOf(true) }
+    // Empty and singleton directories have exactly one possible visible order.
+    // A cardinality transition back to multiple children must acquire a fresh
+    // durable order before any drag or accessibility reorder can be admitted.
+    val needsStoredOrder = directoryScope.requiresStoredOrder
+    var savedIds by remember(workspace, parentId, needsStoredOrder) { mutableStateOf<List<String>>(emptyList()) }
+    var loaded by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(false) }
+    var loading by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(needsStoredOrder) }
     var saving by remember(workspace, parentId) { mutableStateOf(false) }
     var reload by remember(workspace, parentId) { mutableIntStateOf(0) }
-    var orderMessage by remember(workspace, parentId) { mutableStateOf("") }
+    var orderMessage by remember(workspace, parentId, needsStoredOrder) { mutableStateOf("") }
     var pendingIds by remember(workspace, parentId) { mutableStateOf<List<String>?>(null) }
     var previewIds by remember(workspace, parentId) { mutableStateOf<List<String>?>(null) }
     var dragging by remember(workspace, parentId) { mutableStateOf<KnowledgeDirectoryDragVisual?>(null) }
@@ -1494,7 +1499,8 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             handleBounds.clear()
         }
     }
-    LaunchedEffect(workspace, parentId, reload) {
+    LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {
+        if (!needsStoredOrder) return@LaunchedEffect
         loading = true
         try {
             val stored = KnowledgeDirectoryOrderStore.load(context, workspace, parentId)
