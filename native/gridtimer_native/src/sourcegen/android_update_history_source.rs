@@ -205,6 +205,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.2.104",
+        updatedAt = "",
+        summary = "跨端长图导出回执修复候选",
+        sections = listOf(AndroidUpdateSection("跨端兼容", listOf(
+            "Windows 长图渲染结果保留在隔离页面，IPC 丢失时通过独立回执通道读取，超限立即失败。",
+            "Android 保存与动效验收仍待通过；本次不改变 Android 保存逻辑和 Windows 同步服务身份。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.2.103",
         updatedAt = "",
         summary = "减少只读快照游标的写锁竞争",

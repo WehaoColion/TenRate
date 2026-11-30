@@ -1,3 +1,5 @@
+[Android 3.0.2.104 跨端长图导出回执修复候选](android/release_notes_v3.0.2.104.md)。
+
 [Android 3.0.2.103 减少只读快照游标的写锁竞争](android/release_notes_v3.0.2.103.md)。
 
 [Android 3.0.2.102 修复历史存储生成器耦合](android/release_notes_v3.0.2.102.md)。
