@@ -140,7 +140,7 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         || source.contains("navigationOffset: () -> Float")
         || source.contains("translationX = size.width * navigationOffset()")
     {
-        return Err("Knowledge directory motion must be owned by KnowledgeDirectoryMotion and applied only to the bounded archive card; never animate the full-screen LazyColumn".into());
+        return Err("Knowledge directory motion must be owned by KnowledgeDirectoryMotion and applied only to the bounded archive identity row; never animate the full-screen LazyColumn".into());
     }
     let marker = "pub const CONTENTS: &str = r####\"";
     let start = source.find(marker).map(|index| index + marker.len())
@@ -156,11 +156,17 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         "translation.animateTo(0f, spring(",
         "motionLayer: Modifier",
         "motionLayer = motion.layer",
-        "modifier = motionLayer",
+        "Row(modifier = motionLayer.fillMaxWidth(),",
     ] {
         if !contents.contains(required) {
-            return Err(format!("Knowledge directory motion contract missing {required}; use the single retained KnowledgeDirectoryMotion layer on the archive card without forced offscreen rendering"));
+            return Err(format!("Knowledge directory motion contract missing {required}; use the single retained KnowledgeDirectoryMotion layer on the archive identity row without forced offscreen rendering"));
         }
+    }
+    // The chrome and controls are stationary; only the identity row may
+    // own the animated layer. Reject a return to whole-card translation.
+    if contents.matches("modifier = motionLayer").count() != 1
+        || contents.contains("modifier = motionLayer.fillMaxWidth().drawWithCache") {
+        return Err("Apply motionLayer only to the archive identity Row; keep card chrome and action buttons stationary".into());
     }
     let viewport_clips = contents.matches(".clipToBounds()").count();
     if viewport_clips != 1 {
@@ -403,6 +409,14 @@ mod tests {
             "compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen");
         let error = require_knowledge_motion_architecture(&mutated).unwrap_err();
         assert!(error.contains("CompositingStrategy.Auto"));
+        // Restore the pre-3.0.2.108 whole-card motion attachment. The
+        // guard must reject it while leaving visual-only style changes valid.
+        let whole_card = HIERARCHY_UI_SOURCE.replace(
+            "Row(modifier = motionLayer.fillMaxWidth(),",
+            "Row(modifier = Modifier.fillMaxWidth(),")
+            .replace("modifier = Modifier.fillMaxWidth().drawWithCache {",
+                "modifier = motionLayer.fillMaxWidth().drawWithCache {");
+        assert!(require_knowledge_motion_architecture(&whole_card).unwrap_err().contains("identity row"));
     }
 
     #[test]

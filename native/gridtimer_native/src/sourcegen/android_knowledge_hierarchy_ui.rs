@@ -1,3 +1,4 @@
+// v3.0.2.108 - Keep directory action controls and archive chrome stationary; animate only the bounded identity row.
 // v3.0.2.97 - Remove per-inline-row animated render nodes from document navigation.
 // v3.0.2.69 - Eliminate nested material surfaces from ordinary archive rows.
 // v3.0.2.64 - Avoid forced offscreen target for translation-only archive card.
@@ -1230,7 +1231,7 @@ private class KnowledgeDirectoryMotion(initialOffset: Float) {
     private val translation = Animatable(initialOffset)
 
     // Translation alone does not require a separate offscreen framebuffer.
-    // Keep the bounded archive card in a retained RenderNode; let Compose
+    // Keep only the archive identity row in a retained RenderNode; let Compose
     // allocate an intermediate target only when compositing actually requires it.
     val layer: Modifier = Modifier.graphicsLayer {
         compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
@@ -1260,8 +1261,8 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
     val workspace = LocalNoteMediaWorkspaceKey.current
     val active = LocalDocumentTransitionActive.current
     // One live directory only. Keep the scroll viewport, rows and drag
-    // coordinate system stationary. Animate only the incoming archive card
-    // in its own draw layer, not the full-screen directory render node.
+    // coordinate system stationary. Animate only the incoming archive identity
+    // row, never the action buttons, card chrome or full-screen directory.
     // The animated fraction is never read by composition or measurement.
     // Navigation history is only sampled when the parent key changes. It is not
     // observable UI state; writing it after composition must not invalidate the
@@ -1578,11 +1579,11 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                     navigation { onBrowse(it) }
                 }
                 Spacer(Modifier.height(8.dp))
-                // This padded, opaque card does not need Surface's shape clip.
-                // Draw its chrome in the retained translation layer instead of
-                // nesting a second clipped surface around every action button.
+                // Keep the opaque archive chrome and interactive controls fixed.
+                // Only the small, noninteractive identity row participates in
+                // directional motion; the action hit targets never translate.
                 Box(
-                    modifier = motionLayer.fillMaxWidth().drawWithCache {
+                    modifier = Modifier.fillMaxWidth().drawWithCache {
                         val stroke = 1.dp.toPx()
                         val inset = stroke / 2f
                         val radius = 18.dp.toPx().coerceAtMost(size.minDimension / 2f)
@@ -1602,7 +1603,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                 ) {
                     Column(Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(Modifier.fillMaxWidth(),
+                        Row(modifier = motionLayer.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             KnowledgeObjectGlyph(node?.isFolder != false, Modifier.size(46.dp))
