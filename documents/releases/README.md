@@ -1,3 +1,5 @@
+[Android 3.0.2.101 取消密钥变化触发的历史全表更新](android/release_notes_v3.0.2.101.md)。
+
 [Android 3.0.2.100 修复历史压缩生成器冲突](android/release_notes_v3.0.2.100.md)。
 
 [Android 3.0.2.99 历史迁移单次工作量限制](android/release_notes_v3.0.2.99.md)。

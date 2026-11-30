@@ -1,3 +1,4 @@
+// v3.0.2.101 - Persist bounded per-workspace old-key resealing progress.
 // v3.0.2.100 - Single owner of verified deferred history packing.
 // v3.0.2.91 - Share pinned persisted-manifest recovery with the Android snapshot cursor.
 // v3.0.2.90 - Verify the persisted source payload in the pinned SQLite transaction before staging.
@@ -66,7 +67,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     replace(&mut source, "                database.execSQL(\"PRAGMA app_state_backup.user_version=$DATABASE_VERSION\")",
         "                database.execSQL(\"ALTER TABLE app_state_backup.snapshot_history ADD COLUMN storage_encoding INTEGER NOT NULL DEFAULT 0\")\n                database.execSQL(\"CREATE INDEX app_state_backup.history_encoding_queue ON snapshot_history(workspace_key, storage_encoding, id)\")\n                database.execSQL(\"CREATE TABLE app_state_backup.history_codec_key_state (id INTEGER PRIMARY KEY, key_id TEXT NOT NULL)\")\n                database.execSQL(\"PRAGMA app_state_backup.user_version=$DATABASE_VERSION\")")?;
     replace(&mut source, "    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()",
-        &format!("{MIGRATION}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()"))?;
+        &format!("{}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()", MIGRATION.replace("__REKEY_SCHEMA__", REKEY_SCHEMA).replace("__REKEY_LOAD__", REKEY_LOAD).replace("__REKEY_STORE__", REKEY_STORE).replace("__REKEY_NEXT__", REKEY_NEXT)))?;
     // Allocate the row identity without temporarily storing the entire raw
     // payload. The enclosing transaction must replace the placeholder with
     // the original bytes or their authenticated packed representation.
@@ -116,6 +117,11 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     Ok(source)
 }
 
+const REKEY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history_codec_workspace_progress (workspace_hash TEXT PRIMARY KEY NOT NULL, key_id TEXT NOT NULL, after_id INTEGER NOT NULL CHECK(after_id >= -1))";
+const REKEY_LOAD: &str = "SELECT after_id FROM history_codec_workspace_progress WHERE workspace_hash = ? AND key_id = ?";
+const REKEY_STORE: &str = "INSERT OR REPLACE INTO history_codec_workspace_progress(workspace_hash, key_id, after_id) VALUES(?, ?, ?)";
+const REKEY_NEXT: &str = "SELECT id FROM $HISTORY_TABLE INDEXED BY history_encoding_queue WHERE workspace_key = ? AND storage_encoding = 1 AND id > ? ORDER BY id LIMIT 1";
+
 const MIGRATION: &str = r####"
     private fun historyPrefix(id: String, owner: String, schema: Int, revision: Long, count: Int, time: Long): String =
         listOf("gridtimer-snapshot-envelope-v1", HISTORY_TABLE, id, owner, schema.toString(),
@@ -134,21 +140,39 @@ const MIGRATION: &str = r####"
         val database = writableDatabase
         check(database.inTransaction())
         val keyId = sha256(android.util.Base64.encodeToString(NativeSnapshotVerifier.key, android.util.Base64.NO_WRAP))
-        val previousKey = database.rawQuery("SELECT key_id FROM history_codec_key_state WHERE id = 1", null).use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
-        val reset = previousKey != keyId
-        if (reset) {
-            // Preserve the existing key-change recovery policy. A bounded
-            // replacement for this global queue reset is a separate change.
-            database.execSQL("UPDATE $HISTORY_TABLE SET storage_encoding = 0 WHERE storage_encoding != 0")
-            database.execSQL("INSERT OR REPLACE INTO history_codec_key_state(id, key_id) VALUES(1, ?)", arrayOf(keyId))
-        }
-        val after = if (reset) 0L else afterId
-        val id = database.rawQuery("SELECT id FROM $HISTORY_TABLE WHERE workspace_key = ? AND storage_encoding = 0 AND id > ? ORDER BY id LIMIT 1",
-            arrayOf(workspaceKey, after.toString())).use { cursor ->
+        // The encoding flag is a queue hint, not proof of key authenticity.
+        // Native verification falls back to the original digest/envelope checks
+        // for old-key packed rows. Never reset the entire history table.
+        database.execSQL("__REKEY_SCHEMA__")
+        val workspaceHash = sha256(workspaceKey)
+        val savedAfter = database.rawQuery("__REKEY_LOAD__",
+            arrayOf(workspaceHash, keyId)).use { cursor ->
             if (cursor.moveToFirst()) cursor.getLong(0) else null
-        } ?: return if (reset) 0L else null
+        }
+        // Upgrade from the legacy global queue: a matching key already
+        // admitted packed rows, so do not unnecessarily reseal them.
+        val legacyKey = if (savedAfter == null) database.rawQuery(
+            "SELECT key_id FROM history_codec_key_state WHERE id = 1", null
+        ).use { if (it.moveToFirst()) it.getString(0) else null } else null
+        val rekeyAfter = savedAfter ?: if (legacyKey == keyId) -1L else 0L
+        fun saveRekeyProgress(value: Long) {
+            database.execSQL("__REKEY_STORE__", arrayOf(workspaceHash, keyId, value))
+        }
+        // Prefer ordinary deferred raw rows. Once this queue is exhausted,
+        // visit one previously packed row with the persisted per-owner cursor.
+        val rawId = database.rawQuery("SELECT id FROM $HISTORY_TABLE INDEXED BY history_encoding_queue WHERE workspace_key = ? AND storage_encoding = 0 AND id > ? ORDER BY id LIMIT 1",
+            arrayOf(workspaceKey, afterId.toString())).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0) else null
+        }
+        val rekey = rawId == null && rekeyAfter >= 0L
+        val id = if (rekey) database.rawQuery("__REKEY_NEXT__",
+            arrayOf(workspaceKey, rekeyAfter.toString())).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0) else null
+        } else rawId
+        if (id == null) {
+            if (rekey || savedAfter == null) saveRekeyProgress(-1L)
+            return null
+        }
         database.query(HISTORY_TABLE, HISTORY_QUERY_COLUMNS, "id = ? AND workspace_key = ?",
             arrayOf(id.toString(), workspaceKey), null, null, null, "1").use { cursor ->
             if (cursor is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
@@ -180,6 +204,12 @@ const MIGRATION: &str = r####"
                 check(it.moveToFirst()); it.getString(0)
             }
             check(roundTrip == packed) { "Compressed history write did not round-trip" }
+        }
+        // Checkpoint and payload update share the caller's pinned transaction.
+        // Failed/unsupported rows remain unchanged and still require verification.
+        if (rekey) {
+            saveRekeyProgress(id)
+            return afterId
         }
         return id
     }
@@ -392,3 +422,49 @@ internal object SnapshotPayload {
     }
 }
 "####;
+
+
+#[cfg(test)]
+mod rekey_queue_tests {
+    use super::*;
+    use rusqlite::{params, Connection, OptionalExtension};
+
+    #[test]
+    fn old_key_reseal_seek_is_bounded_and_checkpoint_is_transactional() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY, workspace_key TEXT NOT NULL, storage_encoding INTEGER NOT NULL, payload TEXT NOT NULL);
+            CREATE INDEX history_encoding_queue ON snapshot_history(workspace_key, storage_encoding, id);
+            WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 500000)
+            INSERT INTO snapshot_history SELECT n, CASE WHEN n % 2 = 0 THEN 'a' ELSE 'b' END, 1, 'retained' FROM seq;").unwrap();
+        db.execute_batch(REKEY_SCHEMA).unwrap();
+        let sql = REKEY_NEXT.replace("$HISTORY_TABLE", "snapshot_history");
+        let plan: String = db.query_row(&format!("EXPLAIN QUERY PLAN {sql}"), params!["a", 0], |row| row.get(3)).unwrap();
+        assert!(plan.contains("SEARCH") && plan.contains("history_encoding_queue"), "{plan}");
+        let next = |db: &Connection, owner: &str, after: i64| db.query_row(&sql, params![owner, after], |row| row.get::<_, i64>(0)).optional().unwrap();
+        assert_eq!(next(&db, "a", 0), Some(2));
+        assert_eq!(next(&db, "b", 0), Some(1));
+        assert_eq!(next(&db, "a", 499998), Some(500000));
+        assert_eq!(next(&db, "a", 500000), None);
+        {
+            let tx = db.transaction().unwrap();
+            tx.execute("UPDATE snapshot_history SET payload = 'resealed' WHERE id = 2", []).unwrap();
+            tx.execute(REKEY_STORE, params!["a", "key2", 2]).unwrap();
+            tx.rollback().unwrap();
+        }
+        let progress = |db: &Connection, owner: &str, key: &str| db.query_row(REKEY_LOAD, params![owner, key], |row| row.get::<_, i64>(0)).optional().unwrap();
+        assert_eq!(progress(&db, "a", "key2"), None);
+        assert_eq!(db.query_row("SELECT payload FROM snapshot_history WHERE id=2", [], |r| r.get::<_, String>(0)).unwrap(), "retained");
+        {
+            let tx = db.transaction().unwrap();
+            tx.execute("UPDATE snapshot_history SET payload = 'resealed' WHERE id=2", []).unwrap();
+            tx.execute(REKEY_STORE, params!["a", "key2", 2]).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(progress(&db, "a", "key2"), Some(2));
+        assert_eq!(next(&db, "a", 2), Some(4));
+        assert_eq!(progress(&db, "b", "key2"), None);
+        assert_eq!(progress(&db, "a", "key3"), None);
+        assert_eq!(db.query_row("SELECT count(*) FROM snapshot_history WHERE storage_encoding=1", [], |r| r.get::<_, i64>(0)).unwrap(), 500000);
+        assert_eq!(db.query_row("SELECT count(*) FROM snapshot_history WHERE payload='resealed'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+}
