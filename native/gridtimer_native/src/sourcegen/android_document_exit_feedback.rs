@@ -1,3 +1,4 @@
+// v3.0.2.110 - Retain Markdown derivations across ordinary input; the calculation observes live draft state.
 // v3.0.2.15 - Preserve authored sticky TXT lines in share images; formatted sticky uses its own renderer.
 // v3.0.2.11 - Render knowledge share images from authored Markdown blocks.
 // v2.23.2.41 - Require a painted, nonblank body before accepting share-image raster output.
@@ -152,10 +153,10 @@ import com.ofairyo.gridtimer.data.presentationDocument
 
 const PREVIEW: &str = r####"    // Reading the snapshot map inside derivedStateOf tracks IME text changes.
     // Save-state and transition frames do not reparse the complete Markdown body.
-    val markdownPreviewAvailable by remember(initialDocument, blocks, textFieldStates) {
+    val markdownPreviewAvailable by remember(initialDocument, textFieldStates) {
         derivedStateOf { documentMarkdownPreviewAvailable(initialDocument, blocks, textFieldStates) }
     }
-    val markdownPreviewText by remember(initialDocument, blocks, textFieldStates, markdownPreview) {
+    val markdownPreviewText by remember(initialDocument, textFieldStates, markdownPreview) {
         derivedStateOf {
             if (markdownPreview) documentMarkdownPreviewText(initialDocument, blocks, textFieldStates) else null
         }

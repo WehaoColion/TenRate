@@ -1,3 +1,4 @@
+// v3.0.2.110 - Read the live field directly at the leaf editor and avoid rebuilding Markdown derivations on each key.
 // v3.0.2.85 - Authorize editor input and merge against live block identity and selection.
 // v3.0.2.65 - Invalidate stale save receipts in the text input event and verify live captured content.
 // v3.0.2.38 - Compose component-local hook and production source-generation regression.
@@ -177,6 +178,18 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
 }}
 
 {helper}"#))?;
+    // Read the snapshot-map value at the leaf, not the parent LazyColumn
+    // item invocation. A field invalidation can recompose the BasicTextField
+    // directly and cannot feed it a previously captured parent projection.
+    replace_once(source,
+        "                textFieldState = textFieldStates[block.id] ?: TextFieldValue(block.text),",
+        "                readTextFieldState = { textFieldStates[block.id] ?: TextFieldValue(block.text) },")?;
+    replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
+        "    textFieldState: TextFieldValue,",
+        "    readTextFieldState: () -> TextFieldValue,")?;
+    replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
+        "    val focusWorkspaceKey = LocalNoteMediaWorkspaceKey.current",
+        "    val textFieldState = readTextFieldState()\n    val focusWorkspaceKey = LocalNoteMediaWorkspaceKey.current")?;
     // Raw Markdown/source text is authoritative. Predictive autocorrection on
     // Enter previously changed the literal heading (StableHeading -> Stable heading).
     // Use the Compose 1.6 KeyboardOptions API from the pinned BOM.
