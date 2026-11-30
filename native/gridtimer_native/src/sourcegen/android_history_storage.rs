@@ -173,10 +173,8 @@ const MIGRATION: &str = r####"
             if (rekey || savedAfter == null) saveRekeyProgress(-1L)
             return null
         }
-        database.query(HISTORY_TABLE, HISTORY_QUERY_COLUMNS, "id = ? AND workspace_key = ?",
+        database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS, "id = ? AND workspace_key = ?",
             arrayOf(id.toString(), workspaceKey), null, null, null, "1").use { cursor ->
-            if (cursor is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
-                cursor.window = android.database.CursorWindow("history-pack", 16L * 1024 * 1024)
             if (!cursor.moveToFirst()) return@use
             val stored = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
             val raw = runCatching { SnapshotPayload.decode(stored) }.getOrElse {
@@ -198,9 +196,10 @@ const MIGRATION: &str = r####"
                 put("app_data_json", packed)
                 put("storage_encoding", 1)
             }, "id = ? AND workspace_key = ?", arrayOf(id.toString(), workspaceKey)) == 1)
-            val roundTrip = database.rawQuery("SELECT app_data_json FROM $HISTORY_TABLE WHERE id = ?", arrayOf(id.toString())).use {
-                if (it is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
-                    it.window = android.database.CursorWindow("history-pack-check", 16L * 1024 * 1024)
+            // Use the shared pinned payload reader directly; no later generator
+            // should rewrite this method based on indentation or SQL text.
+            val roundTrip = database.querySnapshotRows(HISTORY_TABLE, arrayOf("app_data_json"),
+                "id = ? AND workspace_key = ?", arrayOf(id.toString(), workspaceKey), null, null, null, "1").use {
                 check(it.moveToFirst()); it.getString(0)
             }
             check(roundTrip == packed) { "Compressed history write did not round-trip" }

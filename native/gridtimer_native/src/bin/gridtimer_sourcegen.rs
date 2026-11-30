@@ -1018,6 +1018,13 @@ mod tests {
             assert!(db.contains("snapshot_history_header_guard"));
             assert!(db.contains("storage_encoding ASC, id ASC"));
             assert!(db.contains("verifyNativeSnapshotRows(workspaceKey)"));
+            // The migration producer must use the pinned payload reader for
+            // both source and readback, even after its transaction shape changes.
+            let compaction = db.split_once("fun compactHistoryBatch(").unwrap().1
+                .split_once("\n    }\n").unwrap().0;
+            assert!(compaction.contains("database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS"));
+            assert!(compaction.contains("val roundTrip = database.querySnapshotRows(HISTORY_TABLE, arrayOf(\"app_data_json\")"));
+            assert!(!compaction.contains("val roundTrip = database.rawQuery("));
             let sticky = fs::read_to_string(root.join("com/ofairyo/gridtimer/ui/SmartisanNoteUi.kt"))?;
             assert!(sticky.contains("fun authoredBody(document: NoteDocument)"));
             Ok(())

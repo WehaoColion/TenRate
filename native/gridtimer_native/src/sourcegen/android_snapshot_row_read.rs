@@ -54,12 +54,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             null, null, "quarantined_at_epoch_millis DESC, id DESC"
         ).use { cursor ->"####,
     )?;
-    replace(
-        &mut source,
-        r####"                        val roundTrip = database.rawQuery("SELECT app_data_json FROM $HISTORY_TABLE WHERE id = ?", arrayOf(id.toString())).use {"####,
-        r####"                        val roundTrip = database.querySnapshotRows(HISTORY_TABLE, arrayOf("app_data_json"),
-                            "id = ?", arrayOf(id.toString()), null, null, null, "1").use {"####,
-    )?;
+    // History compaction owns its querySnapshotRows calls in its producer.
     let union_start = source
         .find("            backup.rawQuery(\n                \"\"\"\n                SELECT '$CURRENT_TABLE' AS source_table")
         .ok_or("missing backup envelope union")?;
