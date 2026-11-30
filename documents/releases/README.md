@@ -1,3 +1,5 @@
+[Android 3.0.2.107 极限退出保存失败证据补全](android/release_notes_v3.0.2.107.md)。
+
 [Android 3.0.2.106 降低重复旧历史载荷验证开销](android/release_notes_v3.0.2.106.md)。
 
 [Android 3.0.2.105 极限保存独立验收观察优化](android/release_notes_v3.0.2.105.md)。

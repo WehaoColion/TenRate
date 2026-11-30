@@ -345,6 +345,15 @@ fn nested_body_has(marker: &str) -> Result<bool, String> {
     let result = cmd(&["shell", &format!("sqlite3 -readonly -batch -cmd '.timeout 8000' {DATABASE} \"{statement}\"")])?;
     Ok(result.trim() == "1")
 }
+// Evidence only, invoked after a failed timed burst. Hex avoids ambiguity
+// from embedded separators, whitespace, or unexpected nonnumeric characters.
+// Limit the output to the synthetic page and bounded per-block evidence.
+fn nested_exit_body_diagnostic(expected: &str, exact: Result<bool, String>) -> String {
+    let expected_hex = expected.bytes().map(|b| format!("{b:02X}")).collect::<String>();
+    let statement = format!("SELECT json_array(json_extract(n.value,'$.id'), json_array_length(n.value,'$.document.blocks'), (SELECT json_group_array(json_array(length(CAST(json_extract(b.value,'$.text') AS BLOB)), hex(substr(CAST(json_extract(b.value,'$.text') AS BLOB),1,4096)))) FROM json_each(n.value,'$.document.blocks') b)) FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{NESTED_PAGE}' LIMIT 4;");
+    let observed = cmd(&["shell", &format!("sqlite3 -readonly -batch -cmd '.timeout 8000' {DATABASE} \"{statement}\"")]);
+    format!("expected_bytes={}\nexpected_hex={}\nexact_after_deadline={exact:?}\nobserved_note_id_block_count_and_body_bytes_hex={observed:?}\n", expected.len(), expected_hex)
+}
 fn exact_nested_body_visible(xml: &str, expected: &str) -> bool {
     let length = expected.encode_utf16().count();
     xml.split("<node ").skip(1).filter_map(|entry| entry.split('>').next()).any(|node| {
@@ -478,7 +487,7 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
     let mut exited = false;
     let mut back_sent = false;
     let exit_expected = format!("{}{}{EDIT_EXIT_MARKER}", expected, burst.concat());
-    let mut observations = String::from("elapsed_ms,parent,editor,back_sent,ui_read_ms,sqlite_read_ms\n");
+    let mut observations = String::from("elapsed_ms,parent,editor,back_sent,ui_read_ms,sqlite_read_ms,durable,saving\n");
     while started.elapsed().as_millis() < EDIT_BUDGET_MS {
         let ui_started = std::time::Instant::now();
         // Once the real second Back has been sent, observe both independent
@@ -506,7 +515,7 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
             // Send exactly one real editor exit, never replay on read failure.
             cmd(&["shell", "input", "keyevent", "4"])?;
             back_sent = true;
-            observations.push_str(&format!("{},{is_parent},{editor},{back_sent},{ui_read_ms},0\n", started.elapsed().as_millis()));
+            observations.push_str(&format!("{},{is_parent},{editor},{back_sent},{ui_read_ms},0,not_checked,{}\n", started.elapsed().as_millis(), has_save_state(&ui, "document_save_saving")));
             // Fresh UI and SQLite evidence can begin immediately.
             continue;
         }
@@ -518,8 +527,9 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
             }
             None => (false, 0),
         };
-        let verified = is_parent && !has_save_state(&ui, "document_save_saving") && durable;
-        observations.push_str(&format!("{},{is_parent},{editor},{back_sent},{ui_read_ms},{sql_read_ms}\n", started.elapsed().as_millis()));
+        let saving = has_save_state(&ui, "document_save_saving");
+        let verified = is_parent && !saving && durable;
+        observations.push_str(&format!("{},{is_parent},{editor},{back_sent},{ui_read_ms},{sql_read_ms},{durable},{saving}\n", started.elapsed().as_millis()));
         if verified {
             exited = true;
             break;
@@ -544,6 +554,13 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
         println!("Nested exit app evidence: {line}");
     }
     if !exited || elapsed > EDIT_BUDGET_MS {
+        // The measured deadline is already closed. Only inspect the uniquely
+        // named synthetic fixture; no additional input, wait or repair can pass.
+        let exact = nested_body_has(&exit_expected);
+        let comparison = nested_exit_body_diagnostic(&exit_expected, exact);
+        eprintln!("Nested exit failure comparison:\n{comparison}");
+        fs::write(root.join("body_exit_failure_comparison.txt"), comparison)
+            .map_err(|e| e.to_string())?;
         capture(root, "body_exit_save_timeout");
         return Err(format!("Immediate nested body exit not durable within {EDIT_BUDGET_MS}ms: {elapsed}ms"));
     }
