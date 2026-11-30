@@ -339,7 +339,11 @@ fn nested_body_query(marker: &str) -> Result<String, String> {
     ))
 }
 fn nested_body_has(marker: &str) -> Result<bool, String> {
-    Ok(live_sqlite(&nested_body_query(marker)?)?.trim() == "1")
+    // Evidence must not open a writable SQLite connection or run recovery as a writer.
+    // Preserve the exact full-body predicate and original acceptance deadline.
+    let statement = nested_body_query(marker)?;
+    let result = cmd(&["shell", &format!("sqlite3 -readonly -batch -cmd '.timeout 8000' {DATABASE} \"{statement}\"")])?;
+    Ok(result.trim() == "1")
 }
 fn exact_nested_body_visible(xml: &str, expected: &str) -> bool {
     let length = expected.encode_utf16().count();
@@ -524,7 +528,12 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
     }
     let elapsed = started.elapsed().as_millis();
     fs::write(root.join("body_exit_save_ms.txt"), format!("{elapsed}\n")).map_err(|e| e.to_string())?;
-    fs::write(root.join("body_exit_observations.csv"), observations).map_err(|e| e.to_string())?;
+    fs::write(root.join("body_exit_observations.csv"), &observations).map_err(|e| e.to_string())?;
+    // Emit the actual observer timing on failure, not just a final timeout.
+    // This is outside the measured interval and cannot change acceptance.
+    if !exited || elapsed > EDIT_BUDGET_MS {
+        eprintln!("Nested exit independent observations:\n{observations}");
+    }
     // Gather independent app-side timing AFTER the original wall-clock
     // measurement. Neither log retrieval nor diagnostics can turn failure
     // into success or extend the original 8-second deadline.
