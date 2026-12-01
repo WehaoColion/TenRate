@@ -1,3 +1,4 @@
+// v3.0.2.114 - Build a sparse schema rejection index for new migrations; retain existing full indexes.
 // v3.0.2.112 - Reject a known future history column before streaming payloads; never grant a receipt.
 // v3.0.2.78 - Keep late rejected-history evidence in a bounded restart preflight after burst saves.
 // v3.0.2.70 - Bounded recent-history rejection probe without optional header index.
@@ -16,7 +17,11 @@
 const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
 const DATABASE: &str = "com/ofairyo/gridtimer/data/AppStateDatabase.kt";
 // A positive match rejects native prepass only; a miss never grants a receipt.
-const FUTURE_HISTORY_QUERY: &str = "SELECT 1 FROM snapshot_history INDEXED BY snapshot_history_schema_v9 WHERE workspace_key = ? AND schema_version > ? LIMIT 1";
+// Immutable compatibility floor for the v10 sparse index. Never raise this
+// when the application schema increases; older rejected rows remain indexed.
+const HISTORY_SCHEMA_FLOOR: i32 = 15;
+const HISTORY_SCHEMA_PREDICATE: &str = "schema_version IS NULL OR schema_version > 15";
+const FUTURE_HISTORY_QUERY: &str = "SELECT 1 FROM snapshot_history INDEXED BY snapshot_history_schema_v9 WHERE workspace_key = ? AND schema_version > 15 AND schema_version > ? LIMIT 1";
 const RECENT_MISSING_DIGEST_QUERY: &str = "SELECT 1 FROM (SELECT sha256 FROM snapshot_history INDEXED BY snapshot_history_workspace_time WHERE workspace_key = ? ORDER BY created_at_epoch_millis DESC, id DESC LIMIT 256) WHERE sha256 IS NULL OR sha256 = '' LIMIT 1";
 
 fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
@@ -91,13 +96,13 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             // Full production generation has the v5 history codec already installed.
             if source.contains("const val DATABASE_VERSION = 5") {
             // Migrate existing v5 history storage in place, retaining all payloads.
-            replace(&mut source, "const val DATABASE_VERSION = 5", "const val DATABASE_VERSION = 9")?;
+            replace(&mut source, "const val DATABASE_VERSION = 5", "const val DATABASE_VERSION = 10")?;
             replace(&mut source, "        createHistoryEncodingSchema(database)\n    }\n\n    override fun onUpgrade",
                 "        createHistoryEncodingSchema(database)\n        createHistoryGuardIndexes(database)\n    }\n\n    override fun onUpgrade")?;
             replace(&mut source, "        if (oldVersion < 5) createHistoryEncodingSchema(database)",
                 "        if (oldVersion < 5) createHistoryEncodingSchema(database)\n        if (oldVersion < 9) {\n            createHistoryGuardIndexes(database)\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_schema_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_digest_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_envelope_guard\")\n        }")?;
             replace(&mut source, "    private fun createHistoryEncodingSchema(database: SQLiteDatabase) {",
-                &format!("{}\n    private fun createHistoryEncodingSchema(database: SQLiteDatabase) {{", HISTORY_GUARD_INDEXES.replace("__HISTORY_GUARD_FLAGS__", HISTORY_GUARD_FLAGS).replace("__HISTORY_SCHEMA_COLUMNS__", HISTORY_SCHEMA_COLUMNS)))?;
+                &format!("{}\n    private fun createHistoryEncodingSchema(database: SQLiteDatabase) {{", HISTORY_GUARD_INDEXES.replace("__HISTORY_GUARD_FLAGS__", HISTORY_GUARD_FLAGS).replace("__HISTORY_SCHEMA_COLUMNS__", HISTORY_SCHEMA_COLUMNS).replace("__HISTORY_SCHEMA_PREDICATE__", HISTORY_SCHEMA_PREDICATE).replace("__HISTORY_SCHEMA_FLOOR__", &HISTORY_SCHEMA_FLOOR.to_string())))?;
             // The attached export and the active database use one index definition.
             // Otherwise a restored v8 database could skip onUpgrade and fail INDEXED BY.
             replace(&mut source,
@@ -133,7 +138,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                         .onFailure { android.util.Log.w("StartupLatency", "snapshotStream fallback: ${it.javaClass.simpleName}", it) }
                         .getOrDefault(-1L)"####)?;
             replace(&mut source, "    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()",
-                &format!("{}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()", DATABASE_PREFLIGHT.replace("__RECENT_MISSING_DIGEST_QUERY__", RECENT_MISSING_DIGEST_QUERY).replace("__FUTURE_HISTORY_QUERY__", FUTURE_HISTORY_QUERY)))?;
+                &format!("{}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()", DATABASE_PREFLIGHT.replace("__RECENT_MISSING_DIGEST_QUERY__", RECENT_MISSING_DIGEST_QUERY).replace("__FUTURE_HISTORY_QUERY__", FUTURE_HISTORY_QUERY).replace("__HISTORY_SCHEMA_FLOOR__", &HISTORY_SCHEMA_FLOOR.to_string())))?;
             source.push_str(POLICY);
         }
         _ => {}
@@ -191,12 +196,15 @@ const HISTORY_GUARD_INDEXES: &str = r####"    // Bit 0: missing digest. Bit 1: u
         "CREATE INDEX IF NOT EXISTS ${schemaPrefix}snapshot_history_header_guard " +
             "ON $HISTORY_TABLE(workspace_key, $historyGuardFlags, schema_version)"
 
-    // Schema lives before the large JSON field in the legacy record.
-    // Local-write protection needs only this covering index; do not read
-    // overflow payload pages just to build a second digest/envelope index.
-    private fun historySchemaGuardIndexSql(schemaPrefix: String = ""): String =
-        "CREATE INDEX IF NOT EXISTS ${schemaPrefix}snapshot_history_schema_v9 " +
-            "ON $HISTORY_TABLE(__HISTORY_SCHEMA_COLUMNS__)"
+    // Only unknown and above-floor schema columns can block a write.
+    // Existing v9 full indexes remain valid and are not rebuilt. New v10
+    // databases and legacy upgrades omit normal rows from the sorter/index.
+    // Never move the historical floor when the supported schema advances.
+    private fun historySchemaGuardIndexSql(schemaPrefix: String = ""): String {
+        check(APP_DATA_SCHEMA_VERSION >= __HISTORY_SCHEMA_FLOOR__)
+        return "CREATE INDEX IF NOT EXISTS ${schemaPrefix}snapshot_history_schema_v9 " +
+            "ON $HISTORY_TABLE(__HISTORY_SCHEMA_COLUMNS__) WHERE __HISTORY_SCHEMA_PREDICATE__"
+    }
 
     private fun hasHistoryHeaderGuard(database: SQLiteDatabase): Boolean =
         database.rawQuery(
@@ -207,9 +215,9 @@ const HISTORY_GUARD_INDEXES: &str = r####"    // Bit 0: missing digest. Bit 1: u
     private fun createHistoryGuardIndexes(database: SQLiteDatabase) {
         val started = android.os.SystemClock.elapsedRealtime()
         android.util.Log.i("StartupLatency", "historyGuard phase=header begin")
-        // Every v9 database gets the cheap schema guard. Existing full guards
-        // remain intact; a fresh empty history can create one without a scan.
-        // Upgrading a nonempty legacy database must not build it synchronously.
+        // The mandatory schema guard still scans legacy rows once, but only
+        // sorts/inserts exceptional schema values. Existing full guards remain
+        // intact. The optional payload-header guard is built only when empty.
         database.execSQL(historySchemaGuardIndexSql())
         val empty = database.rawQuery("SELECT 1 FROM $HISTORY_TABLE LIMIT 1", null)
             .use { !it.moveToFirst() }
@@ -275,6 +283,7 @@ const DATABASE_PREFLIGHT: &str = r####"    // The flag domain is exactly 0..3. I
     private fun startupHasKnownFutureHistory(workspaceKey: String): Boolean {
         val database = writableDatabase
         check(database.inTransaction())
+        check(APP_DATA_SCHEMA_VERSION >= __HISTORY_SCHEMA_FLOOR__)
         return database.rawQuery("__FUTURE_HISTORY_QUERY__",
             arrayOf(workspaceKey, APP_DATA_SCHEMA_VERSION.toString())).use { it.moveToFirst() }
     }
@@ -283,6 +292,7 @@ const DATABASE_PREFLIGHT: &str = r####"    // The flag domain is exactly 0..3. I
     fun blockingHistorySchemaForLocalWrite(workspaceKey: String): Int? {
         val database = writableDatabase
         check(database.inTransaction())
+        check(APP_DATA_SCHEMA_VERSION >= __HISTORY_SCHEMA_FLOOR__)
         val unknownSchema = database.rawQuery(
             "SELECT 1 FROM $HISTORY_TABLE INDEXED BY snapshot_history_schema_v9 " +
                 "WHERE workspace_key = ? AND schema_version IS NULL LIMIT 1",
@@ -291,7 +301,7 @@ const DATABASE_PREFLIGHT: &str = r####"    // The flag domain is exactly 0..3. I
         if (unknownSchema) throw LocalSnapshotRecoveryException("A history snapshot has an unknown schema.")
         return database.rawQuery(
             "SELECT MAX(schema_version) FROM $HISTORY_TABLE INDEXED BY snapshot_history_schema_v9 " +
-                "WHERE workspace_key = ? AND schema_version > ?",
+                "WHERE workspace_key = ? AND schema_version > __HISTORY_SCHEMA_FLOOR__ AND schema_version > ?",
             arrayOf(workspaceKey, APP_DATA_SCHEMA_VERSION.toString())
         ).use { cursor ->
             if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else null
@@ -299,7 +309,9 @@ const DATABASE_PREFLIGHT: &str = r####"    // The flag domain is exactly 0..3. I
     }
 
     fun hasHistoryForLocalWrite(workspaceKey: String): Boolean = writableDatabase.rawQuery(
-        "SELECT 1 FROM $HISTORY_TABLE INDEXED BY snapshot_history_schema_v9 WHERE workspace_key = ? LIMIT 1",
+        // The rejection index is sparse: ordinary membership must use the
+        // existing complete workspace/encoding index, never the sparse guard.
+        "SELECT 1 FROM $HISTORY_TABLE INDEXED BY history_encoding_queue WHERE workspace_key = ? LIMIT 1",
         arrayOf(workspaceKey)
     ).use { it.moveToFirst() }
 
@@ -790,8 +802,8 @@ mod generated_preflight_diagnostics_tests {
     fn legacy_schema_guard_blocks_unknown_and_future_rows_without_digest_index() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE snapshot_history(workspace_key TEXT NOT NULL, schema_version INTEGER, app_data_json TEXT, sha256 TEXT, envelope_sha256 TEXT);").unwrap();
-        db.execute_batch(&format!("CREATE INDEX snapshot_history_schema_v9 ON snapshot_history({HISTORY_SCHEMA_COLUMNS});")).unwrap();
-        let highest = "SELECT MAX(schema_version) FROM snapshot_history INDEXED BY snapshot_history_schema_v9 WHERE workspace_key = ?1 AND schema_version > ?2";
+        db.execute_batch(&format!("CREATE INDEX snapshot_history_schema_v9 ON snapshot_history({HISTORY_SCHEMA_COLUMNS}) WHERE {HISTORY_SCHEMA_PREDICATE};")).unwrap();
+        let highest = "SELECT MAX(schema_version) FROM snapshot_history INDEXED BY snapshot_history_schema_v9 WHERE workspace_key = ?1 AND schema_version > 15 AND schema_version > ?2";
         let unknown = "SELECT 1 FROM snapshot_history INDEXED BY snapshot_history_schema_v9 WHERE workspace_key = ?1 AND schema_version IS NULL LIMIT 1";
         db.execute_batch("INSERT INTO snapshot_history VALUES ('guest',15,'large legacy payload','',''),('other',99,'future','','');").unwrap();
         let future = || db.query_row(highest, rusqlite::params!["guest",15], |r| r.get::<_, Option<i64>>(0)).unwrap();
@@ -802,10 +814,25 @@ mod generated_preflight_diagnostics_tests {
         assert_eq!(future(), Some(17));
         assert!(db.prepare(FUTURE_HISTORY_QUERY).unwrap().exists(rusqlite::params!["guest",15]).unwrap());
         assert!(db.prepare(unknown).unwrap().exists(["guest"]).unwrap());
+        // Advancing the supported schema must not hide still-future rows.
+        assert!(!db.prepare(FUTURE_HISTORY_QUERY).unwrap().exists(rusqlite::params!["guest",17]).unwrap());
+        db.execute_batch("INSERT INTO snapshot_history VALUES ('guest',4294967311,'wide schema','','');").unwrap();
+        assert!(db.prepare(FUTURE_HISTORY_QUERY).unwrap().exists(rusqlite::params!["guest",17]).unwrap());
+        assert_eq!(future(), Some(4294967311));
         // A future row with no digest is still a blocking schema, not an
         // unverified record that can be ignored during the local write.
         let plan: String = db.query_row(&format!("EXPLAIN QUERY PLAN {highest}"), rusqlite::params!["guest",15], |r| r.get(3)).unwrap();
         assert!(plan.contains("COVERING INDEX snapshot_history_schema_v9"), "{plan}");
+        // Replay the old all-history membership query: SQLite cannot use
+        // the sparse rejection guard for valid ordinary rows. The production
+        // membership check is deliberately bound to the complete encoding index.
+        assert!(db.prepare("SELECT 1 FROM snapshot_history INDEXED BY snapshot_history_schema_v9 WHERE workspace_key = ? LIMIT 1").is_err());
+        db.execute_batch("ALTER TABLE snapshot_history ADD COLUMN storage_encoding INTEGER NOT NULL DEFAULT 0; CREATE INDEX history_encoding_queue ON snapshot_history(workspace_key,storage_encoding); INSERT INTO snapshot_history VALUES ('ordinary',15,'body','digest','envelope',0);").unwrap();
+        assert!(db.prepare("SELECT 1 FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key = ? LIMIT 1").unwrap().exists(["ordinary"]).unwrap());
+        // The new queries also accept an existing v9 full index unchanged.
+        db.execute_batch(&format!("DROP INDEX snapshot_history_schema_v9; CREATE INDEX snapshot_history_schema_v9 ON snapshot_history({HISTORY_SCHEMA_COLUMNS});")).unwrap();
+        assert_eq!(future(), Some(4294967311));
+        assert!(db.prepare(unknown).unwrap().exists(["guest"]).unwrap());
         // Dropping the mandatory index must fail closed instead of scanning
         // or granting a current-only write proof.
         db.execute_batch("DROP INDEX snapshot_history_schema_v9").unwrap();

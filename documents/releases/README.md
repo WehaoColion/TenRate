@@ -1,3 +1,5 @@
+[Android 3.0.2.114 历史架构保护索引稀疏化](android/release_notes_v3.0.2.114.md)。
+
 [Android 3.0.2.113 连续输入物理按键路径对照验收](android/release_notes_v3.0.2.113.md)。
 
 [Android 3.0.2.112 历史架构异常预检与整数完整性](android/release_notes_v3.0.2.112.md)。

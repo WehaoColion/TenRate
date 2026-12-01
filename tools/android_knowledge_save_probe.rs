@@ -636,7 +636,7 @@ fn persisted_after_restart(root: &Path, page_name: &str) -> Result<(usize, usize
     let schema_index = stopped_sqlite("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='snapshot_history_schema_v9';")?;
     let header_index = stopped_sqlite("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='snapshot_history_header_guard';")?;
     let obsolete = stopped_sqlite("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('snapshot_history_schema_guard','snapshot_history_digest_guard','snapshot_history_envelope_guard');")?;
-    if version != "9" || schema_index != "1" || header_index != "0" || obsolete != "0" {
+    if version != "10" || schema_index != "1" || header_index != "0" || obsolete != "0" {
         return Err(format!("Legacy upgrade must install the schema guard without an eager payload header index: version={version}, schema={schema_index}, header={header_index}, obsolete={obsolete}"));
     }
     let packed = packed_legacy_rows()?;

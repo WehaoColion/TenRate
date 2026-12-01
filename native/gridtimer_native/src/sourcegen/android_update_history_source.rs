@@ -205,6 +205,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.2.114",
+        updatedAt = "",
+        summary = "历史架构保护索引稀疏化",
+        sections = listOf(AndroidUpdateSection("存储恢复", listOf(
+            "新迁移仅将未知和高于固定兼容下限的历史架构加入保护索引，既有全量索引保持不变。",
+            "数据库版本提升至10；正常历史存在性仍走完整编码索引，原恢复、未来架构保护及验收门槛不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.2.113",
         updatedAt = "",
         summary = "连续输入物理按键路径对照验收",
