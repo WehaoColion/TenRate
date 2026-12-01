@@ -1,3 +1,4 @@
+// v3.0.2.111 - Measure emulator input at the physical-key boundary and preserve pre-edit undo content.
 // v3.0.2.110 - Read the live field directly at the leaf editor and avoid rebuilding Markdown derivations on each key.
 // v3.0.2.85 - Authorize editor input and merge against live block identity and selection.
 // v3.0.2.65 - Invalidate stale save receipts in the text input event and verify live captured content.
@@ -216,6 +217,24 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         "    onFocused: () -> Unit,\n    onCompositionCommit: () -> Unit,\n")?;
     replace_once(source, "                                    } else if (textFieldState.composition != null) {\n                                        onTextChanged(textFieldState.copy(composition = null))\n                                    }",
         "                                    } else {\n                                        onCompositionCommit()\n                                    }")?;
+    // Observe the physical input boundary without consuming or replaying keys.
+    replace_once(source, "                onFocused = { activeTextBlockId = block.id },",
+        "                onFocused = { activeTextBlockId = block.id },\n                onNumericKeyDown = { if (auditPhysicalKeys) editorPhysicalKeyDowns[0]++ },")?;
+    replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
+        "    onCompositionCommit: () -> Unit,",
+        "    onCompositionCommit: () -> Unit,\n    onNumericKeyDown: () -> Unit,")?;
+    replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
+        "                                .onPreviewKeyEvent { event ->",
+        r#"                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown &&
+                                        event.nativeKeyEvent.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {
+                                        onNumericKeyDown()
+                                    }"#)?;
+    replace_once(source,
+        r#"        android.util.Log.i("NoteSaveLatency", "phase=document_exit_requested")"#,
+        r#"        android.util.Log.i("NoteSaveLatency", "phase=document_exit_requested")
+        if (auditPhysicalKeys) android.util.Log.i("NoteSaveLatency",
+            "phase=document_exit_input_boundary numericKeyDowns=${editorPhysicalKeyDowns[0]}")"#)?;
     // Hardware Backspace must be authorized by the live editor field, not
     // the block's last composed selection. Reject events from removed blocks.
     replace_once(source, "                onMergeBackward = { mergeTextBlockBackward(block.id) },",
@@ -246,6 +265,9 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
     replace_once(source, "    fun ensureTextStates(currentBlocks: List<NoteBlock>) {",
         r#"    val reconciledBlocks = remember(editorSession) { java.util.concurrent.atomic.AtomicReference<List<NoteBlock>?>() }
     val lastTextIndex = remember(editorSession) { intArrayOf(-1) }
+    // Emulator-only aggregate: no key values, text, IDs or per-key logging.
+    val auditPhysicalKeys = remember { android.os.Build.HARDWARE == "ranchu" || android.os.Build.HARDWARE == "goldfish" }
+    val editorPhysicalKeyDowns = remember(editorSession) { longArrayOf(0L) }
 
     fun ensureTextStates(currentBlocks: List<NoteBlock>) {"#)?;
     replace_once(source, "    LaunchedEffect(blocks) {\n        ensureTextStates(blocks)\n    }",
@@ -260,6 +282,22 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         r#"        val cached = lastTextIndex[0]
         val index = if (blocks.getOrNull(cached)?.let { it.id == blockId && it.type == NoteBlockType.TEXT } == true) cached
             else blocks.indexOfFirst { it.id == blockId && it.type == NoteBlockType.TEXT }.also { lastTextIndex[0] = it }"#)?;
+    // The live field is already updated when the text-block callback runs.
+    // Reconstruct the previous committed text for the undo batch; never store
+    // the just-entered text as the state that Undo is supposed to restore.
+    replace_between(source, "    fun updateTextBlock(", "    fun insertBlockAfterActive(",
+        "            pushUndoState()",
+        r#"            val prior = currentDraftState()
+            val committed = blocks[index]
+            val selection = prior.selections[blockId]
+            val previousSelection = TextRange(
+                (selection?.start ?: committed.text.length).coerceIn(0, committed.text.length),
+                (selection?.end ?: committed.text.length).coerceIn(0, committed.text.length)
+            )
+            pushUndoState(prior.copy(
+                blocks = prior.blocks.map { if (it.id == blockId) committed else it },
+                selections = prior.selections + (blockId to previousSelection)
+            ))"#)?;
     // An IME edit and a previous asynchronous save callback can arrive
     // before the next composition/effect. Invalidate the old receipt in the
     // input event itself, not only when the debounce effect starts.
