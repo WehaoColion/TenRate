@@ -1,3 +1,4 @@
+// v3.0.2.115 - Draw ordinary archive row chrome in the row draw scope, without a separate Surface clip layer.
 // v3.0.2.109 - Do not read or render auxiliary sorting state for a directory with fewer than two children.
 // v3.0.2.108 - Keep directory action controls and archive chrome stationary; animate only the bounded identity row.
 // v3.0.2.97 - Remove per-inline-row animated render nodes from document navigation.
@@ -689,6 +690,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -809,21 +811,40 @@ private fun KnowledgeBreadcrumbs(index: KnowledgeHierarchy, id: String?, onBrows
     }
 }
 
+// Keep the original rounded silhouette and bounded ripple. The cached path
+// clips the actual content draw, not a separate composited RenderNode.
+private fun Modifier.archiveRowChrome(fill: Color, edge: Color): Modifier = drawWithCache {
+    val radius = 13.dp.toPx().coerceAtMost(size.minDimension / 2f)
+    val corners = CornerRadius(radius, radius)
+    val outline = Path().apply {
+        addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(Offset.Zero, size), corners))
+    }
+    val stroke = 1.dp.toPx()
+    val inset = stroke / 2f
+    val borderRadius = (radius - inset).coerceAtLeast(0f)
+    onDrawWithContent {
+        drawRoundRect(color = fill, cornerRadius = corners)
+        clipPath(outline) { this@onDrawWithContent.drawContent() }
+        if (size.width > stroke && size.height > stroke) {
+            drawRoundRect(color = edge,
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - stroke, size.height - stroke),
+                cornerRadius = CornerRadius(borderRadius, borderRadius),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+        }
+    }
+}
+
 @Composable
 private fun KnowledgeHierarchyRow(node: KnowledgeHierarchyNode, index: KnowledgeHierarchy,
     modifier: Modifier = Modifier, enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null, onOpen: () -> Unit) {
     val archive = knowledgeArchivePalette()
-    // The entire directory already has a navigation layer. Ordinary rows
-    // need ripple feedback, not a second animated RenderNode per item.
-    Surface(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp),
-        color = if (node.isFolder) archive.folder else archive.paper,
-        border = BorderStroke(1.dp, archive.edge),
-        tonalElevation = 0.dp, shadowElevation = 0.dp) {
-        // One material surface per ordinary archive row. ListItem would add
-        // another Surface with transparent paint, clipping and layout work.
-        // Keep the original two-line minimum height and independent actions.
-        Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(
+    // The row owns opaque chrome, content and ripple clipping in a single
+    // cached draw scope. No per-row Surface graphics layer or elevation.
+    Row(modifier.fillMaxWidth()
+        .archiveRowChrome(if (node.isFolder) archive.folder else archive.paper, archive.edge)
+        .heightIn(min = 72.dp).clickable(
                 enabled = enabled && index.issues[node.id] != KnowledgeHierarchyIssue.IDENTITY_CONFLICT,
                 onClick = onOpen).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -846,7 +867,6 @@ private fun KnowledgeHierarchyRow(node: KnowledgeHierarchyNode, index: Knowledge
                 if (trailing != null) trailing() else Text("›")
             }
         }
-    }
 }
 
 // The inline list belongs to the document's own scroll surface. Keep entries

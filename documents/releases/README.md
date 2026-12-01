@@ -1,3 +1,5 @@
+[Android 3.0.2.115 知识目录行绘制层合并](android/release_notes_v3.0.2.115.md)。
+
 [Android 3.0.2.114 历史架构保护索引稀疏化](android/release_notes_v3.0.2.114.md)。
 
 [Android 3.0.2.113 连续输入物理按键路径对照验收](android/release_notes_v3.0.2.113.md)。

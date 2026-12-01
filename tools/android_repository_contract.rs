@@ -179,9 +179,19 @@ fn require_single_archive_row_surface(source: &str) -> Result<(), String> {
     let row = source.split_once("private fun KnowledgeHierarchyRow(")
         .and_then(|(_, tail)| tail.split_once("private fun KnowledgeHierarchyInlineRow("))
         .map(|(body, _)| body)
-        .ok_or("Missing ordinary archive row; preserve the single-surface row architecture")?;
-    if row.contains("ListItem(") || row.matches("Surface(").count() != 1 {
-        return Err("Ordinary knowledge rows must use one Surface and a direct Row; remove the nested ListItem or Surface".into());
+        .ok_or("Missing ordinary archive row; preserve the direct cached-draw row architecture")?;
+    if row.contains("ListItem(") || row.contains("Surface(") || row.contains(".graphicsLayer") {
+        return Err("Ordinary knowledge rows must use a direct Row with cached chrome; remove the nested ListItem, Surface or graphics layer".into());
+    }
+    if !row.contains(".archiveRowChrome(") || !row.contains(".clickable(") {
+        return Err("Ordinary knowledge rows must retain cached chrome and the native clickable boundary".into());
+    }
+    let chrome = source.split_once("private fun Modifier.archiveRowChrome(")
+        .and_then(|(_, tail)| tail.split_once("private fun KnowledgeHierarchyRow("))
+        .map(|(body, _)| body)
+        .ok_or("Missing cached archive chrome")?;
+    if !chrome.contains("drawWithCache") || !chrome.contains("clipPath(outline)") || chrome.contains(".graphicsLayer") {
+        return Err("Archive chrome must clip ripple/content in the cached draw scope, not a separate graphics layer".into());
     }
     Ok(())
 }
@@ -423,9 +433,11 @@ mod tests {
     fn nested_archive_list_surface_regression_is_rejected() {
         assert!(require_single_archive_row_surface(HIERARCHY_UI_SOURCE).is_ok());
         let historical = HIERARCHY_UI_SOURCE.replace(
-            "Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(",
-            "ListItem(Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(");
-        assert!(require_single_archive_row_surface(&historical).unwrap_err().contains("nested ListItem"));
+            "Row(modifier.fillMaxWidth()\n        .archiveRowChrome(",
+            "Surface(modifier.fillMaxWidth()\n        .archiveRowChrome(");
+        assert!(require_single_archive_row_surface(&historical).unwrap_err().contains("Surface"));
+        let unclipped = HIERARCHY_UI_SOURCE.replace("clipPath(outline) { this@onDrawWithContent.drawContent() }", "drawContent()");
+        assert!(require_single_archive_row_surface(&unclipped).unwrap_err().contains("clip ripple/content"));
         let styled = HIERARCHY_UI_SOURCE.replace("min = 72.dp", "min = 76.dp");
         assert!(require_single_archive_row_surface(&styled).is_ok());
     }
