@@ -1,3 +1,5 @@
+[Android 3.0.2.118 实时文档草稿统一捕获](android/release_notes_v3.0.2.118.md)。
+
 [Android 3.0.2.117 Word 正文一键转 PDF](android/release_notes_v3.0.2.117.md)。
 
 [Android 3.0.2.116 知识目录 Word 纯文字副本编辑](android/release_notes_v3.0.2.116.md)。

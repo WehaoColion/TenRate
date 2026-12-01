@@ -1,3 +1,4 @@
+// v3.0.2.118 - One live draft snapshot for autosave and explicit document actions.
 // v3.0.2.111 - Measure emulator input at the physical-key boundary and preserve pre-edit undo content.
 // v3.0.2.110 - Read the live field directly at the leaf editor and avoid rebuilding Markdown derivations on each key.
 // v3.0.2.85 - Authorize editor input and merge against live block identity and selection.
@@ -167,6 +168,11 @@ pub fn project_after_debounce(path: &str, source: &mut String) -> Result<(), Str
     let end = source[start..].find("    val lastDurableExitDraft = editorSession.lastDurableExitDraft")
         .map(|index| start + index).ok_or("missing document autosave boundary")?;
     source.replace_range(start..end, AUTOSAVE_AND_PREVIEW);
+    // Declare the single live capture before its first caller. Use the
+    // current draft fields, not the last published NoteEntry properties.
+    let effect = source[..start].rfind("    LaunchedEffect(")
+        .ok_or("missing autosave effect for live draft capture")?;
+    source.insert_str(effect, LIVE_DOCUMENT_DRAFT);
     replace_once(source, "import androidx.compose.ui.semantics.semantics\n",
         "import androidx.compose.ui.semantics.semantics\nimport androidx.compose.ui.semantics.testTag\nimport androidx.compose.ui.semantics.testTagsAsResourceId\n")?;
     replace_once(source, "modifier = Modifier.weight(1f).onSizeChanged { editorViewportHeightPx = it.height },",
@@ -310,6 +316,15 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
     Ok(())
 }
 
+const LIVE_DOCUMENT_DRAFT: &str = r#"    fun captureLiveDocumentDraft(): NoteEntry {
+        val base = latestNote
+        val document = base.document.copy(markdownEnabled = markdownEnabled, blocks = materializedTextBlocks().ifEmpty { listOf(NoteBlock(type = NoteBlockType.TEXT)) })
+        return base.copy(title = titleText, document = document, accentSeed = accentSeed,
+            pinned = pinned, folderId = folderId)
+    }
+
+"#;
+
 const AUTOSAVE_AND_PREVIEW: &str = r#"        val entry = editorSession.initialContentSnapshot
         if (saveRequestGeneration == 0L && editorSession.canLeaveUnmodified(
                 current = entry.copy(title = titleText, accentSeed = accentSeed, pinned = pinned,
@@ -323,17 +338,15 @@ const AUTOSAVE_AND_PREVIEW: &str = r#"        val entry = editorSession.initialC
         delay(520L)
         if (hierarchyHandedOff || isSavingDraft || pendingRevisionRestore != null ||
             generation != saveRequestGeneration || viewModel.currentWorkspaceKey() != editorWorkspaceKey) return@LaunchedEffect
-        val base = latestNote
-        val document = base.document.copy(markdownEnabled = markdownEnabled, blocks = materializedTextBlocks().ifEmpty { listOf(NoteBlock(type = NoteBlockType.TEXT)) })
-        val draft = base.copy(title = titleText, document = document, accentSeed = accentSeed, pinned = pinned)
+        val draft = captureLiveDocumentDraft()
         // A generation alone cannot prove the live draft still matches the
         // captured entry (e.g. another UI mutation before its effect runs).
         fun capturedContentStillCurrent(): Boolean =
             titleText == draft.title && accentSeed == draft.accentSeed &&
-                pinned == draft.pinned && markdownEnabled == document.markdownEnabled &&
-                folderId == base.folderId && materializedTextBlocks() == document.blocks
+                pinned == draft.pinned && markdownEnabled == draft.document.markdownEnabled &&
+                folderId == draft.folderId && materializedTextBlocks() == draft.document.blocks
         val nextNote = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            draft.copy(content = document.toStorageContent())
+            draft.copy(content = draft.document.toStorageContent())
         }
         if (hierarchyHandedOff || isSavingDraft || pendingRevisionRestore != null ||
             generation != saveRequestGeneration || viewModel.currentWorkspaceKey() != editorWorkspaceKey) return@LaunchedEffect
@@ -358,10 +371,8 @@ const AUTOSAVE_AND_PREVIEW: &str = r#"        val entry = editorSession.initialC
     val editorAccent = accentFor(accentSeed)
     val previewNote by remember(editorSession) {
         derivedStateOf {
-            val base = latestNote
-            val document = base.document.copy(markdownEnabled = markdownEnabled, blocks = blocks)
-            base.copy(title = titleText, content = document.toStorageContent(), document = document,
-                accentSeed = accentSeed, pinned = pinned)
+            val draft = captureLiveDocumentDraft()
+            draft.copy(content = draft.document.toStorageContent())
         }
     }
 "#;
@@ -413,6 +424,13 @@ mod tests {
         assert!(output.contains(".heightIn(min = 36.dp)"));
         assert!(output.contains("height = if (block.type == NoteBlockType.TEXT) 30.dp else 44.dp"));
         assert!(!output.contains(".animateItemPlacement()"));
+        let capture = output.find("fun captureLiveDocumentDraft(): NoteEntry").unwrap();
+        let autosave = output.find("val draft = captureLiveDocumentDraft()").unwrap();
+        assert!(capture < autosave);
+        assert!(LIVE_DOCUMENT_DRAFT.contains("pinned = pinned, folderId = folderId"));
+        assert!(LIVE_DOCUMENT_DRAFT.contains("blocks = materializedTextBlocks()"));
+        assert!(AUTOSAVE_AND_PREVIEW.contains("folderId == draft.folderId"));
+        assert!(!AUTOSAVE_AND_PREVIEW.contains("folderId == base.folderId"));
         assert_eq!(render("other.kt", &output).unwrap(), output);
         assert!(render(SCREEN, &output).is_err());
     }
