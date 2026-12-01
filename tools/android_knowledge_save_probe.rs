@@ -1,3 +1,4 @@
+// v3.0.2.113 - Compare fresh physical-key timestamps under the unchanged exact burst acceptance.
 // v3.0.2.87 - Observe exit UI and independent exact SQLite receipt concurrently, with the original deadline.
 // v3.0.2.81 - Share exact body query across live save and stopped-process restart.
 // v3.0.2.68 - Verify each title chunk in the focused field before confirmation.
@@ -475,10 +476,18 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
     // Preserve the immediate final edit/Back sequence: clear the diagnostic
     // buffer BEFORE the burst, never between the final key and Back.
     cmd(&["logcat", "-c"])?;
-    let mut script = burst.iter().map(|marker| format!("input text {marker}")).collect::<Vec<_>>();
-    script.push(format!("input text {EDIT_EXIT_MARKER}"));
+    // Keep all original burst rounds, but build each numeric down/up pair
+    // through the platform keyevent path instead of a pre-timestamped text
+    // batch. No intermediate UI poll, pause, paste, replay or retry.
+    let script = burst.iter().map(String::as_str)
+        .chain(std::iter::once(EDIT_EXIT_MARKER))
+        .map(|marker| ImeStableText::new(marker)
+            .map(|text| text.fresh_keyevent_command()).map_err(str::to_owned))
+        .collect::<Result<Vec<_>, _>>()?;
+    let burst_started = std::time::Instant::now();
     cmd(&["shell", &script.join(" && ")])?;
     let started = std::time::Instant::now();
+    let injection_ms = burst_started.elapsed().as_millis();
     // The toolbar is hidden while the IME is visible. Back first dismisses
     // the keyboard; never reuse a coordinate captured before the long edit.
     cmd(&["shell", "input", "keyevent", "4"])?;
@@ -538,6 +547,11 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
     }
     let elapsed = started.elapsed().as_millis();
     fs::write(root.join("body_exit_save_ms.txt"), format!("{elapsed}\n")).map_err(|e| e.to_string())?;
+    let injection_evidence = format!("mode=physical_keyevent\nrounds={}\nattempted_burst_digits={}\nfinal_marker_digits={}\ninjection_ms={}\nexpected_total_digits={}\n",
+        BURST_ROUNDS, burst.iter().map(String::len).sum::<usize>(), EDIT_EXIT_MARKER.len(),
+        injection_ms, exit_expected.len());
+    println!("Nested exit injection evidence:\n{injection_evidence}");
+    fs::write(root.join("body_exit_injection.txt"), injection_evidence).map_err(|e| e.to_string())?;
     fs::write(root.join("body_exit_observations.csv"), &observations).map_err(|e| e.to_string())?;
     // Emit the actual observer timing on failure, not just a final timeout.
     // This is outside the measured interval and cannot change acceptance.
@@ -556,6 +570,11 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
     if !exited || elapsed > EDIT_BUDGET_MS {
         // The measured deadline is already closed. Only inspect the uniquely
         // named synthetic fixture; no additional input, wait or repair can pass.
+        // Read system dispatch evidence after the deadline. Neither this
+        // log nor a successful shell exit constitutes an input receipt.
+        let dispatch = cmd(&["logcat", "-d", "-s", "InputDispatcher:W", "InputManager:W", "InputManagerService:W"])
+            .unwrap_or_else(|error| format!("Input dispatch diagnostic unavailable: {error}"));
+        fs::write(root.join("body_exit_input_dispatch.txt"), &dispatch).map_err(|e| e.to_string())?;
         let exact = nested_body_has(&exit_expected);
         let comparison = nested_exit_body_diagnostic(&exit_expected, exact);
         eprintln!("Nested exit failure comparison:\n{comparison}");
