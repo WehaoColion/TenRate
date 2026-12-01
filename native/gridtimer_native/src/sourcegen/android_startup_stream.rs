@@ -1,3 +1,4 @@
+// v3.0.2.112 - Preserve full SQLite schema integer width across both native verification cursors.
 // v3.0.2.92 - Authenticate chunk markers on the pinned startup scan before dispatching verification workers.
 // v3.0.2.36 - Bounded index migration cache and forward history verification.
 // v3.0.2.24 - Identify database open, header probe and payload scan latency without changing verification.
@@ -199,7 +200,7 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
                         else "created_at_epoch_millis"
                     val prefix = listOf(
                         "gridtimer-snapshot-envelope-v1", table, rowId, owner,
-                        cursor.getInt(cursor.getColumnIndexOrThrow("schema_version")).toString(),
+                        cursor.getLong(cursor.getColumnIndexOrThrow("schema_version")).toString(),
                         cursor.getLong(cursor.getColumnIndexOrThrow("revision")).toString(),
                         cursor.getInt(cursor.getColumnIndexOrThrow("item_count")).toString(),
                         cursor.getLong(cursor.getColumnIndexOrThrow(timestamp)).toString()
@@ -260,7 +261,7 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
                 check(owner == workspaceKey) { "Snapshot workspace changed during its read" }
                 val rowId = if (table == CURRENT_TABLE) owner else row.getColumnLong(0).toString()
                 val prefix = listOf("gridtimer-snapshot-envelope-v1", table, rowId, owner,
-                    row.getColumnInt(2).toString(), row.getColumnLong(3).toString(),
+                    row.getColumnLong(2).toString(), row.getColumnLong(3).toString(),
                     row.getColumnInt(4).toString(), row.getColumnLong(5).toString())
                     .joinToString(separator = "\u0000", postfix = "\u0000")
                 val digest = row.getColumnText(7)

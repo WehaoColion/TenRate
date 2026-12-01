@@ -191,7 +191,7 @@ mod tests {
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
-    fn seal(raw: &[u8], schema: i32) -> (String, String, String) {
+    fn seal(raw: &[u8], schema: i64) -> (String, String, String) {
         let prefix = format!(
             "gridtimer-snapshot-envelope-v1\0snapshot_history\x001\0a\0{schema}\x007\x002\x0099\0"
         );
@@ -320,6 +320,8 @@ mod tests {
         for (schema, raw) in [
             (15, r#"{"notes":[{"schemaVersion":15}],"schemaVersion":16}"#),
             (16, r#"{"schemaVersion":15}"#),
+            // A 32-bit cursor would truncate this column to supported 15.
+            (4_294_967_311, r#"{"schemaVersion":15}"#),
             (15, r#"{"schemaVersion":9223372036854775807}"#),
             (15, r#"{"schemaVersion":15,"schemaVersion":16}"#),
             (15, "malformed"),

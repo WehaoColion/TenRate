@@ -1,3 +1,4 @@
+// v3.0.2.112 - Reject a known future history column before streaming payloads; never grant a receipt.
 // v3.0.2.78 - Keep late rejected-history evidence in a bounded restart preflight after burst saves.
 // v3.0.2.70 - Bounded recent-history rejection probe without optional header index.
 // v3.0.2.67 - Avoid a doomed complete native prepass when an indexed missing digest is already known.
@@ -15,6 +16,7 @@
 const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
 const DATABASE: &str = "com/ofairyo/gridtimer/data/AppStateDatabase.kt";
 // A positive match rejects native prepass only; a miss never grants a receipt.
+const FUTURE_HISTORY_QUERY: &str = "SELECT 1 FROM snapshot_history INDEXED BY snapshot_history_schema_v9 WHERE workspace_key = ? AND schema_version > ? LIMIT 1";
 const RECENT_MISSING_DIGEST_QUERY: &str = "SELECT 1 FROM (SELECT sha256 FROM snapshot_history INDEXED BY snapshot_history_workspace_time WHERE workspace_key = ? ORDER BY created_at_epoch_millis DESC, id DESC LIMIT 256) WHERE sha256 IS NULL OR sha256 = '' LIMIT 1";
 
 fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
@@ -124,11 +126,14 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 r####"verifiedRows = if (runCatching { database.inTransaction() && startupHasKnownMissingDigest(workspaceKey) }.getOrDefault(false)) {
                         android.util.Log.i("StartupLatency", "snapshotStream native_prepass_skipped reason=missing_history_digest; full_recovery_required")
                         -1L
+                    } else if (runCatching { database.inTransaction() && startupHasKnownFutureHistory(workspaceKey) }.getOrDefault(false)) {
+                        android.util.Log.i("StartupLatency", "snapshotStream native_prepass_skipped reason=future_history_schema; full_recovery_required")
+                        -1L
                     } else runCatching { verifyNativeSnapshotRows(workspaceKey) }
                         .onFailure { android.util.Log.w("StartupLatency", "snapshotStream fallback: ${it.javaClass.simpleName}", it) }
                         .getOrDefault(-1L)"####)?;
             replace(&mut source, "    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()",
-                &format!("{}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()", DATABASE_PREFLIGHT.replace("__RECENT_MISSING_DIGEST_QUERY__", RECENT_MISSING_DIGEST_QUERY)))?;
+                &format!("{}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()", DATABASE_PREFLIGHT.replace("__RECENT_MISSING_DIGEST_QUERY__", RECENT_MISSING_DIGEST_QUERY).replace("__FUTURE_HISTORY_QUERY__", FUTURE_HISTORY_QUERY)))?;
             source.push_str(POLICY);
         }
         _ => {}
@@ -262,6 +267,16 @@ const DATABASE_PREFLIGHT: &str = r####"    // The flag domain is exactly 0..3. I
         if (historyHasKnownMissingDigest(workspaceKey)) return true
         return database.rawQuery("__RECENT_MISSING_DIGEST_QUERY__",
             arrayOf(workspaceKey)).use { it.moveToFirst() }
+    }
+
+    // A positive indexed hit proves the full native pass cannot succeed.
+    // Missing index, SQL failure or no hit grants no proof. Keep the complete
+    // recovery visitor and all quarantine/schema protections unchanged.
+    private fun startupHasKnownFutureHistory(workspaceKey: String): Boolean {
+        val database = writableDatabase
+        check(database.inTransaction())
+        return database.rawQuery("__FUTURE_HISTORY_QUERY__",
+            arrayOf(workspaceKey, APP_DATA_SCHEMA_VERSION.toString())).use { it.moveToFirst() }
     }
 
     // Never overwrite a future or unknown schema even if its digest is unusable.
@@ -781,9 +796,11 @@ mod generated_preflight_diagnostics_tests {
         db.execute_batch("INSERT INTO snapshot_history VALUES ('guest',15,'large legacy payload','',''),('other',99,'future','','');").unwrap();
         let future = || db.query_row(highest, rusqlite::params!["guest",15], |r| r.get::<_, Option<i64>>(0)).unwrap();
         assert_eq!(future(), None);
+        assert!(!db.prepare(FUTURE_HISTORY_QUERY).unwrap().exists(rusqlite::params!["guest",15]).unwrap());
         assert!(!db.prepare(unknown).unwrap().exists(["guest"]).unwrap());
         db.execute_batch("INSERT INTO snapshot_history VALUES ('guest',17,'future','',''),('guest',NULL,'unknown','','');").unwrap();
         assert_eq!(future(), Some(17));
+        assert!(db.prepare(FUTURE_HISTORY_QUERY).unwrap().exists(rusqlite::params!["guest",15]).unwrap());
         assert!(db.prepare(unknown).unwrap().exists(["guest"]).unwrap());
         // A future row with no digest is still a blocking schema, not an
         // unverified record that can be ignored during the local write.
@@ -793,6 +810,7 @@ mod generated_preflight_diagnostics_tests {
         // or granting a current-only write proof.
         db.execute_batch("DROP INDEX snapshot_history_schema_v9").unwrap();
         assert!(db.prepare(highest).is_err());
+        assert!(db.prepare(FUTURE_HISTORY_QUERY).is_err());
     }
 
     #[test]

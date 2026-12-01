@@ -1,3 +1,5 @@
+[Android 3.0.2.112 历史架构异常预检与整数完整性](android/release_notes_v3.0.2.112.md)。
+
 [Android 3.0.2.111 编辑输入边界取证与撤销快照修正](android/release_notes_v3.0.2.111.md)。
 
 [Android 3.0.2.110 快速正文输入状态读取优化](android/release_notes_v3.0.2.110.md)。
