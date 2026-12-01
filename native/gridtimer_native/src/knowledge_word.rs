@@ -1,7 +1,8 @@
-//! Bounded, offline Word body preview. This is NOT a round-trip editor.
+//! Bounded, offline Word body preview and explicit text-only copy export.
+//! This is NOT a layout-preserving round-trip editor.
 //! Never extract ZIP entries to disk or resolve external relationships.
 //! Keep the original package as the authoritative attachment.
-use std::{collections::HashSet, io::{Cursor, Read}};
+use std::{collections::HashSet, io::{Cursor, Read, Write}};
 use serde::Serialize;
 use xml::reader::{EventReader, XmlEvent};
 
@@ -207,6 +208,72 @@ fn parse_body(raw: &[u8]) -> Result<WordPreview, WordError> {
     Ok(WordPreview { paragraphs, text_only: true })
 }
 
+const MAX_EDIT_BYTES: usize = 512 * 1024;
+const MAX_EDIT_PARAGRAPHS: usize = 4_000;
+
+// Export a NEW package, never rewrite any part or relationship from the input.
+// This intentionally represents plain text, not the original Word layout.
+pub fn create_text_docx(text: &str) -> Result<Vec<u8>, WordError> {
+    if text.len() > MAX_EDIT_BYTES || text.split('\n').count() > MAX_EDIT_PARAGRAPHS {
+        return Err(WordError::Bounds);
+    }
+    if text.chars().any(|c| !matches!(c, '\t' | '\n' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')) {
+        return Err(WordError::Xml);
+    }
+    let mut xml = String::from(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#);
+    for line in text.split('\n') {
+        xml.push_str("<w:p><w:r>");
+        for (index, segment) in line.split('\t').enumerate() {
+            if index != 0 { xml.push_str("<w:tab/>"); }
+            xml.push_str(r#"<w:t xml:space="preserve">"#);
+            for ch in segment.chars() {
+                match ch {
+                    '&' => xml.push_str("&amp;"),
+                    '<' => xml.push_str("&lt;"),
+                    '>' => xml.push_str("&gt;"),
+                    _ => xml.push(ch),
+                }
+            }
+            xml.push_str("</w:t>");
+            if xml.len() > MAX_XML { return Err(WordError::Bounds); }
+        }
+        xml.push_str("</w:r></w:p>");
+    }
+    xml.push_str("</w:body></w:document>");
+    if xml.len() > MAX_XML { return Err(WordError::Bounds); }
+    let types = r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, body) in [("[Content_Types].xml", types), ("_rels/.rels", rels), ("word/document.xml", xml.as_str())] {
+        zip.start_file(name, options).map_err(|_| WordError::Package)?;
+        zip.write_all(body.as_bytes()).map_err(|_| WordError::Package)?;
+    }
+    let bytes = zip.finish().map_err(|_| WordError::Package)?.into_inner();
+    // Independent package reopening is mandatory before returning a copy.
+    let preview = preview_docx(&bytes)?;
+    if !preview.paragraphs.iter().map(String::as_str).eq(text.split('\n')) {
+        return Err(WordError::Xml);
+    }
+    Ok(bytes)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_ofairyo_gridtimer_ui_KnowledgeWordPreviewBridge_nativeCreateTextCopy(
+    env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    input: jni::objects::JByteArray,
+) -> jni::sys::jbyteArray {
+    let Ok(length) = env.get_array_length(&input) else { return std::ptr::null_mut() };
+    if length < 0 || length as usize > MAX_EDIT_BYTES { return std::ptr::null_mut(); }
+    let Ok(bytes) = env.convert_byte_array(&input) else { return std::ptr::null_mut() };
+    let result = std::panic::catch_unwind(|| {
+        create_text_docx(std::str::from_utf8(&bytes).ok()?).ok()
+    }).ok().flatten();
+    result.and_then(|bytes| env.byte_array_from_slice(&bytes).ok())
+        .map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
 // The Android UI accepts only a bounded preview result. The original
 // file remains with its provider; this does not import or edit an attachment.
 #[no_mangle]
@@ -233,7 +300,6 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_ui_KnowledgeWordPreviewBridge_
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     fn package(body: &str, extra: Option<&str>) -> Vec<u8> {
         package_with_extra(body, extra.map(|name| (name, "x")))
     }
@@ -288,6 +354,20 @@ mod tests {
         assert_eq!(preview_docx(&package_with_extra(body, Some(("word/_rels/document.xml.rels", &missing_target)))), Err(WordError::UnsafePart));
         let malformed = external.replace("External", "external");
         assert_eq!(preview_docx(&package_with_extra(body, Some(("word/_rels/document.xml.rels", &malformed)))), Err(WordError::UnsafePart));
+    }
+
+    #[test]
+    fn edited_text_copy_preserves_all_authored_text_and_rejects_invalid_input() {
+        let authored = " 中文 & <A> \tB\n\n末尾😀\n";
+        let copy = create_text_docx(authored).unwrap();
+        let readback = preview_docx(&copy).unwrap();
+        assert_eq!(readback.paragraphs.join("\n"), authored);
+        let archive = zip::ZipArchive::new(Cursor::new(&copy)).unwrap();
+        assert_eq!(archive.len(), 3);
+        assert_eq!(preview_docx(&create_text_docx("").unwrap()).unwrap().paragraphs, vec![""]);
+        assert_eq!(create_text_docx("bad\u{0}"), Err(WordError::Xml));
+        assert_eq!(create_text_docx(&"\n".repeat(MAX_EDIT_PARAGRAPHS)), Err(WordError::Bounds));
+        assert_eq!(create_text_docx(&"a".repeat(MAX_EDIT_BYTES + 1)), Err(WordError::Bounds));
     }
 
     #[test]

@@ -922,15 +922,18 @@ private fun KnowledgeHierarchyInlineRow(
     }
 }
 
-// A read-only local preview, scoped to this directory's composition.
-// No retained URI permission, attachment writes or external relationship access.
+// A local preview and explicit new text-only copy, scoped to this directory.
+// No retained URI permission, in-place editing or external relationships.
 private object KnowledgeWordPreviewBridge {
     private val available by lazy {
         runCatching { System.loadLibrary("gridtimer_native") }.isSuccess
     }
     @JvmStatic private external fun nativePreview(input: ByteArray): String?
+    @JvmStatic private external fun nativeCreateTextCopy(input: ByteArray): ByteArray?
     fun preview(input: ByteArray): String? =
         if (available) nativePreview(input) else null
+    fun createTextCopy(input: ByteArray): ByteArray? =
+        if (available) nativeCreateTextCopy(input) else null
 }
 
 @Composable
@@ -941,6 +944,10 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
     var paragraphs by remember { mutableStateOf<List<String>?>(null) }
+    var draft by remember { mutableStateOf<String?>(null) }
+    var sourceUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingCopy by remember { mutableStateOf<ByteArray?>(null) }
+    var exportStatus by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(enabled, active) {
@@ -949,7 +956,54 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
             job = null
             loading = false
             paragraphs = null
+            draft = null
+            sourceUri = null
+            pendingCopy = null
+            exportStatus = ""
             error = false
+        }
+    }
+    val saveCopy = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    ) { uri ->
+        val bytes = pendingCopy
+        pendingCopy = null
+        if (uri == null || bytes == null || !latestEnabled || uri == sourceUri) {
+            loading = false
+            if (latestEnabled && uri != null) exportStatus = "未保存：请选择新的文件。"
+        } else {
+            job = scope.launch {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { stream ->
+                            stream.write(bytes)
+                            stream.flush()
+                        }
+                        // Verify the actual provider bytes, not merely close success.
+                        checkNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
+                            val buffer = ByteArray(64 * 1024)
+                            var offset = 0
+                            while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val count = stream.read(buffer)
+                                if (count < 0) break
+                                check(count > 0 && count <= bytes.size - offset)
+                                for (i in 0 until count) check(buffer[i] == bytes[offset + i])
+                                offset += count
+                            }
+                            check(offset == bytes.size)
+                        }
+                    }
+                    if (latestEnabled) exportStatus = "新 Word 副本已保存并校验。"
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (latestEnabled) exportStatus = "副本写入或校验失败，请检查目标文件。"
+                } finally {
+                    loading = false
+                }
+            }
         }
     }
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -959,6 +1013,9 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
             loading = true
             error = false
             paragraphs = null
+            draft = null
+            exportStatus = ""
+            sourceUri = uri
             job = scope.launch {
                 try {
                     val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -994,30 +1051,77 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
     OutlinedButton(enabled = enabled && active && !loading, onClick = {
         launcher.launch(arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
     }, modifier = Modifier.heightIn(min = 48.dp)) {
-        Text(if (loading) "读取 Word…" else "预览 Word")
+        Text(if (loading) "处理中…" else "打开 Word")
     }
     if (active && enabled && (paragraphs != null || error)) {
         AlertDialog(
-            onDismissRequest = { paragraphs = null; error = false },
-            title = { Text("Word 正文预览") },
+            onDismissRequest = {
+                if (!loading && draft == null) { paragraphs = null; error = false; sourceUri = null }
+            },
+            title = { Text(if (draft == null) "Word 正文预览" else "编辑纯文字副本") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (error) Text("无法安全预览此文档。文件可能损坏、超出限制或包含不支持的内容。原文件未修改。")
                     else {
-                        Text("只读文字预览，不保留分页、图片与表格布局，原文件未修改。",
+                        Text("仅支持纯文字副本；不保留原分页、图片、表格和样式。原文件不修改。",
                             style = MaterialTheme.typography.bodySmall)
-                        val content = paragraphs.orEmpty()
-                        if (content.isEmpty()) Text("没有可显示的正文")
-                        else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(content.size) { i ->
-                                Text(content[i].ifEmpty { " " }, style = MaterialTheme.typography.bodyMedium)
+                        val text = draft
+                        if (text != null) {
+                            OutlinedTextField(value = text, onValueChange = { draft = it; exportStatus = "" },
+                                enabled = !loading, modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp),
+                                label = { Text("正文") })
+                        } else {
+                            val content = paragraphs.orEmpty()
+                            if (content.isEmpty()) Text("没有可显示的正文")
+                            else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(content.size) { i ->
+                                    Text(content[i].ifEmpty { " " }, style = MaterialTheme.typography.bodyMedium)
+                                }
                             }
                         }
+                        if (exportStatus.isNotBlank()) Text(exportStatus, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { paragraphs = null; error = false }) { Text("关闭") } }
+            confirmButton = {
+                if (!error && draft == null) {
+                    TextButton(enabled = !loading, onClick = { draft = paragraphs.orEmpty().joinToString("\n") }) {
+                        Text("编辑纯文字副本")
+                    }
+                } else if (!error) {
+                    TextButton(enabled = !loading, onClick = {
+                        val text = draft ?: return@TextButton
+                        loading = true
+                        exportStatus = ""
+                        job = scope.launch {
+                            try {
+                                val copy = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    check(text.length <= 512 * 1024)
+                                    val input = text.toByteArray(Charsets.UTF_8)
+                                    check(input.toString(Charsets.UTF_8) == text)
+                                    checkNotNull(KnowledgeWordPreviewBridge.createTextCopy(input))
+                                }
+                                if (latestEnabled) {
+                                    pendingCopy = copy
+                                    saveCopy.launch("Word_文字副本.docx")
+                                } else loading = false
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                pendingCopy = null
+                                loading = false
+                                if (latestEnabled) exportStatus = "无法生成副本：正文超出限制或包含无效字符。"
+                            }
+                        }
+                    }) { Text("另存为 Word") }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !loading, onClick = {
+                    paragraphs = null; draft = null; sourceUri = null; error = false; exportStatus = ""
+                }) { Text(if (draft == null) "关闭" else "放弃本次编辑") }
+            }
         )
     }
 }
