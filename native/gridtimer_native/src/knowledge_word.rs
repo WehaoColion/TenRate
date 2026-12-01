@@ -211,15 +211,20 @@ fn parse_body(raw: &[u8]) -> Result<WordPreview, WordError> {
 const MAX_EDIT_BYTES: usize = 512 * 1024;
 const MAX_EDIT_PARAGRAPHS: usize = 4_000;
 
-// Export a NEW package, never rewrite any part or relationship from the input.
-// This intentionally represents plain text, not the original Word layout.
-pub fn create_text_docx(text: &str) -> Result<Vec<u8>, WordError> {
+fn validate_edit_text(text: &str) -> Result<(), WordError> {
     if text.len() > MAX_EDIT_BYTES || text.split('\n').count() > MAX_EDIT_PARAGRAPHS {
         return Err(WordError::Bounds);
     }
     if text.chars().any(|c| !matches!(c, '\t' | '\n' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')) {
         return Err(WordError::Xml);
     }
+    Ok(())
+}
+
+// Export a NEW package, never rewrite any part or relationship from the input.
+// This intentionally represents plain text, not the original Word layout.
+pub fn create_text_docx(text: &str) -> Result<Vec<u8>, WordError> {
+    validate_edit_text(text)?;
     let mut xml = String::from(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#);
     for line in text.split('\n') {
         xml.push_str("<w:p><w:r>");
@@ -270,6 +275,128 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_ui_KnowledgeWordPreviewBridge_
     let result = std::panic::catch_unwind(|| {
         create_text_docx(std::str::from_utf8(&bytes).ok()?).ok()
     }).ok().flatten();
+    result.and_then(|bytes| env.byte_array_from_slice(&bytes).ok())
+        .map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+// Complete line boundaries are shared by the native Android drawing adapter
+// and the host regression. Never split a glyph line across two pages.
+#[cfg(any(target_os = "android", test))]
+fn pdf_page_spans(tops: &[i32], height: i32, maximum_pages: usize) -> Option<Vec<(i32, i32)>> {
+    if height <= 0 || tops.len() < 2 || tops[0] != 0 ||
+        tops.windows(2).any(|pair| pair[0] >= pair[1]) { return None; }
+    let mut pages = Vec::new();
+    let mut first = 0;
+    while first + 1 < tops.len() {
+        let mut end = first + 1;
+        if tops[end] - tops[first] > height { return None; }
+        while end + 1 < tops.len() && tops[end + 1] - tops[first] <= height {
+            end += 1;
+        }
+        if pages.len() >= maximum_pages { return None; }
+        pages.push((tops[first], tops[end]));
+        first = end;
+    }
+    Some(pages)
+}
+
+#[cfg(target_os = "android")]
+fn create_text_pdf(env: &mut jni::JNIEnv, text: &str) -> Option<Vec<u8>> {
+    use jni::objects::{JObject, JValue};
+    validate_edit_text(text).ok()?;
+    const WIDTH: i32 = 595;
+    const HEIGHT: i32 = 842;
+    const MARGIN: i32 = 48;
+    const BODY_WIDTH: i32 = WIDTH - 2 * MARGIN;
+    const BODY_HEIGHT: i32 = HEIGHT - 2 * MARGIN;
+    const MAX_PDF: usize = 32 * 1024 * 1024;
+    let jtext = JObject::from(env.new_string(text).ok()?);
+    let paint = env.new_object("android/text/TextPaint", "(I)V", &[JValue::Int(3)]).ok()?;
+    env.call_method(&paint, "setTextSize", "(F)V", &[JValue::Float(12.0)]).ok()?;
+    env.call_method(&paint, "setColor", "(I)V", &[JValue::Int(0xff000000u32 as i32)]).ok()?;
+    let builder = env.call_static_method("android/text/StaticLayout$Builder", "obtain",
+        "(Ljava/lang/CharSequence;IILandroid/text/TextPaint;I)Landroid/text/StaticLayout$Builder;",
+        &[JValue::Object(&jtext), JValue::Int(0), JValue::Int(text.encode_utf16().count() as i32),
+          JValue::Object(&paint), JValue::Int(BODY_WIDTH)]).ok()?.l().ok()?;
+    env.call_method(&builder, "setLineSpacing", "(FF)Landroid/text/StaticLayout$Builder;",
+        &[JValue::Float(3.0), JValue::Float(1.0)]).ok()?;
+    // API 28+: fallback font metrics avoid clipping CJK/other scripts.
+    let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I").ok()?.i().ok()?;
+    if sdk >= 28 {
+        env.call_method(&builder, "setUseLineSpacingFromFallbacks", "(Z)Landroid/text/StaticLayout$Builder;",
+            &[JValue::Bool(1)]).ok()?;
+    }
+    let layout = env.call_method(&builder, "build", "()Landroid/text/StaticLayout;", &[]).ok()?.l().ok()?;
+    let count = env.call_method(&layout, "getLineCount", "()I", &[]).ok()?.i().ok()?;
+    if !(1..=100_000).contains(&count) { return None; }
+    let mut tops = Vec::with_capacity(count as usize + 1);
+    for line in 0..=count {
+        tops.push(env.call_method(&layout, "getLineTop", "(I)I", &[JValue::Int(line)]).ok()?.i().ok()?);
+    }
+    let pages = pdf_page_spans(&tops, BODY_HEIGHT, 512)?;
+    let document = env.new_object("android/graphics/pdf/PdfDocument", "()V", &[]).ok()?;
+    let output = (|| -> Option<Vec<u8>> {
+        for (number, (top, bottom)) in pages.into_iter().enumerate() {
+            // One local JNI frame per page; a long document does not retain
+            // every Canvas, PageInfo or Page object until the native return.
+            let drawn: jni::errors::Result<bool> = env.with_local_frame(16, |env| {
+                let info_builder = env.new_object("android/graphics/pdf/PdfDocument$PageInfo$Builder",
+                    "(III)V", &[JValue::Int(WIDTH), JValue::Int(HEIGHT), JValue::Int(number as i32 + 1)])?;
+                let info = env.call_method(&info_builder, "create", "()Landroid/graphics/pdf/PdfDocument$PageInfo;", &[])?.l()?;
+                let page = env.call_method(&document, "startPage",
+                    "(Landroid/graphics/pdf/PdfDocument$PageInfo;)Landroid/graphics/pdf/PdfDocument$Page;", &[JValue::Object(&info)])?.l()?;
+                let draw = (|| -> jni::errors::Result<bool> {
+                    let canvas = env.call_method(&page, "getCanvas", "()Landroid/graphics/Canvas;", &[])?.l()?;
+                    env.call_method(&canvas, "translate", "(FF)V",
+                        &[JValue::Float(MARGIN as f32), JValue::Float((MARGIN - top) as f32)])?;
+                    let visible = env.call_method(&canvas, "clipRect", "(FFFF)Z",
+                        &[JValue::Float(0.0), JValue::Float(top as f32),
+                          JValue::Float(BODY_WIDTH as f32), JValue::Float(bottom as f32)])?.z()?;
+                    if visible {
+                        env.call_method(&layout, "draw", "(Landroid/graphics/Canvas;)V", &[JValue::Object(&canvas)])?;
+                    }
+                    Ok(visible)
+                })();
+                // A failed draw still needs its page closed, before the document.
+                if env.exception_check()? { env.exception_clear()?; }
+                let finished = env.call_method(&document, "finishPage",
+                    "(Landroid/graphics/pdf/PdfDocument$Page;)V", &[JValue::Object(&page)]);
+                finished?;
+                draw
+            });
+            if !drawn.ok()? { return None; }
+        }
+        let stream = env.new_object("java/io/ByteArrayOutputStream", "()V", &[]).ok()?;
+        env.call_method(&document, "writeTo", "(Ljava/io/OutputStream;)V", &[JValue::Object(&stream)]).ok()?;
+        let size = env.call_method(&stream, "size", "()I", &[]).ok()?.i().ok()?;
+        if size <= 0 || size as usize > MAX_PDF { return None; }
+        let array = env.call_method(&stream, "toByteArray", "()[B", &[]).ok()?.l().ok()?;
+        let bytes = env.convert_byte_array(jni::objects::JByteArray::from(array)).ok()?;
+        if bytes.len() != size as usize || !bytes.starts_with(b"%PDF-") ||
+            !bytes[bytes.len().saturating_sub(32)..].windows(5).any(|w| w == b"%%EOF") {
+            return None;
+        }
+        Some(bytes)
+    })();
+    if env.exception_check().unwrap_or(false) { let _ = env.exception_clear(); }
+    let closed = env.call_method(&document, "close", "()V", &[]).is_ok();
+    if closed { output } else { None }
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_ofairyo_gridtimer_ui_KnowledgeWordPreviewBridge_nativeCreateTextPdf(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    input: jni::objects::JByteArray,
+) -> jni::sys::jbyteArray {
+    let Ok(length) = env.get_array_length(&input) else { return std::ptr::null_mut() };
+    if length < 0 || length as usize > MAX_EDIT_BYTES { return std::ptr::null_mut(); }
+    let Ok(bytes) = env.convert_byte_array(&input) else { return std::ptr::null_mut() };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        create_text_pdf(&mut env, std::str::from_utf8(&bytes).ok()?)
+    })).ok().flatten();
+    if env.exception_check().unwrap_or(false) { let _ = env.exception_clear(); }
     result.and_then(|bytes| env.byte_array_from_slice(&bytes).ok())
         .map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
 }
@@ -354,6 +481,16 @@ mod tests {
         assert_eq!(preview_docx(&package_with_extra(body, Some(("word/_rels/document.xml.rels", &missing_target)))), Err(WordError::UnsafePart));
         let malformed = external.replace("External", "external");
         assert_eq!(preview_docx(&package_with_extra(body, Some(("word/_rels/document.xml.rels", &malformed)))), Err(WordError::UnsafePart));
+    }
+
+    #[test]
+    fn pdf_pagination_never_drops_or_splits_lines_and_bounds_output() {
+        let tops = [0, 18, 36, 59, 83, 105];
+        assert_eq!(pdf_page_spans(&tops, 42, 3), None);
+        assert_eq!(pdf_page_spans(&tops, 42, 4), Some(vec![(0,36),(36,59),(59,83),(83,105)]));
+        assert_eq!(pdf_page_spans(&[0, 42, 84], 42, 2), Some(vec![(0,42),(42,84)]));
+        assert_eq!(pdf_page_spans(&[0,43],42,2), None);
+        assert_eq!(pdf_page_spans(&[0,18,18],42,2), None);
     }
 
     #[test]

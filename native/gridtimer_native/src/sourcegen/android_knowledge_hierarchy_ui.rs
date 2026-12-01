@@ -930,10 +930,13 @@ private object KnowledgeWordPreviewBridge {
     }
     @JvmStatic private external fun nativePreview(input: ByteArray): String?
     @JvmStatic private external fun nativeCreateTextCopy(input: ByteArray): ByteArray?
+    @JvmStatic private external fun nativeCreateTextPdf(input: ByteArray): ByteArray?
     fun preview(input: ByteArray): String? =
         if (available) nativePreview(input) else null
     fun createTextCopy(input: ByteArray): ByteArray? =
         if (available) nativeCreateTextCopy(input) else null
+    fun createTextPdf(input: ByteArray): ByteArray? =
+        if (available) nativeCreateTextPdf(input) else null
 }
 
 @Composable
@@ -946,7 +949,7 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
     var paragraphs by remember { mutableStateOf<List<String>?>(null) }
     var draft by remember { mutableStateOf<String?>(null) }
     var sourceUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var pendingCopy by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingCopy by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
     var exportStatus by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -963,13 +966,14 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
             error = false
         }
     }
-    val saveCopy = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.CreateDocument(
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-    ) { uri ->
-        val bytes = pendingCopy
+    // One verified provider write path for both formats. A stale callback for
+    // the other picker must never consume or publish the pending bytes.
+    fun completeExport(uri: android.net.Uri?, format: String) {
+        val pending = pendingCopy ?: return
+        if (pending.first != format) return
+        val bytes = pending.second
         pendingCopy = null
-        if (uri == null || bytes == null || !latestEnabled || uri == sourceUri) {
+        if (uri == null || !latestEnabled || uri == sourceUri) {
             loading = false
             if (latestEnabled && uri != null) exportStatus = "未保存：请选择新的文件。"
         } else {
@@ -995,7 +999,7 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                             check(offset == bytes.size)
                         }
                     }
-                    if (latestEnabled) exportStatus = "新 Word 副本已保存并校验。"
+                    if (latestEnabled) exportStatus = if (format == "pdf") "正文 PDF 已保存并校验。" else "新 Word 副本已保存并校验。"
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -1003,6 +1007,40 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                 } finally {
                     loading = false
                 }
+            }
+        }
+    }
+    val saveCopy = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    ) { uri -> completeExport(uri, "docx") }
+    val savePdf = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri -> completeExport(uri, "pdf") }
+    fun startExport(text: String, format: String) {
+        if (!latestEnabled || loading) return
+        loading = true
+        exportStatus = ""
+        job = scope.launch {
+            try {
+                val copy = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    check(text.length <= 512 * 1024)
+                    val input = text.toByteArray(Charsets.UTF_8)
+                    check(input.toString(Charsets.UTF_8) == text)
+                    checkNotNull(if (format == "pdf") KnowledgeWordPreviewBridge.createTextPdf(input)
+                        else KnowledgeWordPreviewBridge.createTextCopy(input))
+                }
+                if (latestEnabled) {
+                    pendingCopy = format to copy
+                    if (format == "pdf") savePdf.launch("Word_正文.pdf")
+                    else saveCopy.launch("Word_文字副本.docx")
+                } else loading = false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                pendingCopy = null
+                loading = false
+                if (latestEnabled) exportStatus = "无法生成副本：正文超出限制、包含无效字符或系统排版失败。"
             }
         }
     }
@@ -1085,36 +1123,19 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                 }
             },
             confirmButton = {
-                if (!error && draft == null) {
-                    TextButton(enabled = !loading, onClick = { draft = paragraphs.orEmpty().joinToString("\n") }) {
-                        Text("编辑纯文字副本")
-                    }
-                } else if (!error) {
-                    TextButton(enabled = !loading, onClick = {
-                        val text = draft ?: return@TextButton
-                        loading = true
-                        exportStatus = ""
-                        job = scope.launch {
-                            try {
-                                val copy = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    check(text.length <= 512 * 1024)
-                                    val input = text.toByteArray(Charsets.UTF_8)
-                                    check(input.toString(Charsets.UTF_8) == text)
-                                    checkNotNull(KnowledgeWordPreviewBridge.createTextCopy(input))
-                                }
-                                if (latestEnabled) {
-                                    pendingCopy = copy
-                                    saveCopy.launch("Word_文字副本.docx")
-                                } else loading = false
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                pendingCopy = null
-                                loading = false
-                                if (latestEnabled) exportStatus = "无法生成副本：正文超出限制或包含无效字符。"
-                            }
+                if (!error) Column(horizontalAlignment = Alignment.End) {
+                    if (draft == null) {
+                        TextButton(enabled = !loading, onClick = { draft = paragraphs.orEmpty().joinToString("\n") }) {
+                            Text("编辑纯文字副本")
                         }
-                    }) { Text("另存为 Word") }
+                    } else {
+                        TextButton(enabled = !loading, onClick = {
+                            draft?.let { startExport(it, "docx") }
+                        }) { Text("另存为 Word") }
+                    }
+                    TextButton(enabled = !loading, onClick = {
+                        startExport(draft ?: paragraphs.orEmpty().joinToString("\n"), "pdf")
+                    }) { Text("正文转 PDF") }
                 }
             },
             dismissButton = {
