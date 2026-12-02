@@ -1,3 +1,4 @@
+// v3.0.2.121 - Translate the directory title during drawing and retain the outer viewport across navigation.
 // v3.0.2.115 - Draw ordinary archive row chrome in the row draw scope, without a separate Surface clip layer.
 // v3.0.2.109 - Do not read or render auxiliary sorting state for a directory with fewer than two children.
 // v3.0.2.108 - Keep directory action controls and archive chrome stationary; animate only the bounded identity row.
@@ -680,6 +681,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -691,6 +693,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1376,18 +1380,23 @@ private data class KnowledgeDirectoryDragVisual(
 private class KnowledgeDirectoryMotion(initialOffset: Float) {
     private val translation = Animatable(initialOffset)
 
-    // Translation alone does not require a separate offscreen framebuffer.
-    // Keep only the archive identity row in a retained RenderNode; let Compose
-    // allocate an intermediate target only when compositing actually requires it.
-    val layer: Modifier = Modifier.graphicsLayer {
-        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
-        translationX = size.width * translation.value
+    // Sample the spring in drawing so neither the directory composition nor
+    // its measurement runs on every frame. The title needs no separate layer.
+    val titleDraw: Modifier = Modifier.drawWithContent {
+        val offset = size.width * translation.value
+        if (offset == 0f) {
+            drawContent()
+        } else {
+            clipRect {
+                translate(left = offset) { this@drawWithContent.drawContent() }
+            }
+        }
     }
 
     suspend fun settle(active: Boolean) {
         if (!active) translation.snapTo(0f)
         else if (translation.value != 0f) {
-            // Wait for the new list to complete its first layout before moving the cached card.
+            // Wait for the incoming directory's first layout before moving its title.
             withFrameNanos { }
             translation.animateTo(0f, spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1423,19 +1432,16 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
         }
     }
     SideEffect { previousParent.set(parentId) }
-    key(workspace, parentId) {
-        val motion = remember(initialOffset) { KnowledgeDirectoryMotion(initialOffset) }
-        LaunchedEffect(motion, active) { motion.settle(active) }
-        Box(Modifier.fillMaxSize().clipToBounds().knowledgeNavigationSurface()) {
-            CompositionLocalProvider(LocalDocumentTransitionActive provides active) {
-                Box(if (active) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
-                    KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,
-                        motionLayer = motion.layer,
-                        onBack = onBack, onBrowse = onBrowse, onOpen = onOpen, onRequest = onRequest)
-                    if (!active) DocumentEditorInputBarrier()
-                }
-            }
+    val viewport = Modifier.fillMaxSize().clipToBounds().knowledgeNavigationSurface()
+    Box(if (active) viewport else viewport.clearAndSetSemantics {}) {
+        key(workspace, parentId) {
+            val motion = remember(initialOffset) { KnowledgeDirectoryMotion(initialOffset) }
+            LaunchedEffect(motion, active) { motion.settle(active) }
+            KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,
+                titleMotion = motion.titleDraw,
+                onBack = onBack, onBrowse = onBrowse, onOpen = onOpen, onRequest = onRequest)
         }
+        if (!active) DocumentEditorInputBarrier()
     }
 }
 
@@ -1443,7 +1449,7 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
 @Composable
 private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: String?, busy: Boolean,
     message: String, currentScope: () -> KnowledgeDirectoryOrderScope?,
-    motionLayer: Modifier,
+    titleMotion: Modifier,
     onBack: () -> Unit, onBrowse: (String?) -> Unit,
     onOpen: (KnowledgeHierarchyNode) -> Unit, onRequest: (KnowledgeHierarchyRequest) -> Unit) {
     val workspace = LocalNoteMediaWorkspaceKey.current
@@ -1754,7 +1760,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                 ) {
                     Column(Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(modifier = motionLayer.fillMaxWidth(),
+                        Row(modifier = titleMotion.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             KnowledgeObjectGlyph(node?.isFolder != false, Modifier.size(46.dp))

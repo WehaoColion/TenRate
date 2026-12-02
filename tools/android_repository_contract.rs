@@ -149,24 +149,25 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         .map(|index| start + index)
         .ok_or("Knowledge hierarchy CONTENTS terminator is missing")?;
     let contents = &source[start..end];
+    let motion = contents.split_once("private class KnowledgeDirectoryMotion(")
+        .and_then(|(_, tail)| tail.split_once("suspend fun settle("))
+        .map(|(drawing, _)| drawing)
+        .ok_or("Keep the knowledge title drawing in KnowledgeDirectoryMotion")?;
+    if motion.contains(".graphicsLayer") || !motion.contains("Modifier.drawWithContent") {
+        return Err("Draw the title offset in KnowledgeDirectoryMotion.titleDraw; remove the retained graphics layer".into());
+    }
     for required in [
-        "private class KnowledgeDirectoryMotion(",
-        "val layer: Modifier = Modifier.graphicsLayer",
-        "compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto",
+        "size.width * translation.value",
         "translation.animateTo(0f, spring(",
-        "motionLayer: Modifier",
-        "motionLayer = motion.layer",
-        "Row(modifier = motionLayer.fillMaxWidth(),",
+        "titleMotion = motion.titleDraw",
+        "Row(modifier = titleMotion.fillMaxWidth(),",
     ] {
         if !contents.contains(required) {
-            return Err(format!("Knowledge directory motion contract missing {required}; use the single retained KnowledgeDirectoryMotion layer on the archive identity row without forced offscreen rendering"));
+            return Err(format!("Knowledge directory motion contract missing {required}; draw the spring offset only on the archive identity row"));
         }
     }
-    // The chrome and controls are stationary; only the identity row may
-    // own the animated layer. Reject a return to whole-card translation.
-    if contents.matches("modifier = motionLayer").count() != 1
-        || contents.contains("modifier = motionLayer.fillMaxWidth().drawWithCache") {
-        return Err("Apply motionLayer only to the archive identity Row; keep card chrome and action buttons stationary".into());
+    if contents.matches("modifier = titleMotion").count() != 1 {
+        return Err("Apply titleMotion only to the archive identity row; keep card chrome and action buttons stationary".into());
     }
     let viewport_clips = contents.matches(".clipToBounds()").count();
     if viewport_clips != 1 {
@@ -413,19 +414,27 @@ mod tests {
     }
 
     #[test]
-    fn forced_offscreen_translation_regression_is_rejected_before_signing() {
-        let mutated = HIERARCHY_UI_SOURCE.replace(
-            "compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto",
-            "compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen");
-        let error = require_knowledge_motion_architecture(&mutated).unwrap_err();
-        assert!(error.contains("CompositingStrategy.Auto"));
+    fn retained_title_layer_and_whole_card_motion_are_rejected_before_signing() {
+        // 3.0.2.119 retained the translation layer and reported slow draw
+        // command submission on 78 of 114 frames on the API 35 emulator.
+        let start = HIERARCHY_UI_SOURCE.find("    val titleDraw:").unwrap();
+        let end = start + HIERARCHY_UI_SOURCE[start..].find("    suspend fun settle(").unwrap();
+        let mut historical = HIERARCHY_UI_SOURCE.to_owned();
+        historical.replace_range(start..end, r#"    val layer: Modifier = Modifier.graphicsLayer {
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
+        translationX = size.width * translation.value
+    }
+
+"#);
+        let error = require_knowledge_motion_architecture(&historical).unwrap_err();
+        assert!(error.contains("remove the retained graphics layer"));
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(
-            "Row(modifier = motionLayer.fillMaxWidth(),",
+            "Row(modifier = titleMotion.fillMaxWidth(),",
             "Row(modifier = Modifier.fillMaxWidth(),")
             .replace("modifier = Modifier.fillMaxWidth().drawWithCache {",
-                "modifier = motionLayer.fillMaxWidth().drawWithCache {");
+                "modifier = titleMotion.fillMaxWidth().drawWithCache {");
         assert!(require_knowledge_motion_architecture(&whole_card).unwrap_err().contains("identity row"));
     }
 
