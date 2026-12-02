@@ -136,6 +136,29 @@ fn require_stress_profiles(yaml: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn require_emulator_command_syntax(yaml: &str) -> Result<(), String> {
+    let mut script_indent = None;
+    for (index, line) in yaml.lines().enumerate() {
+        let command = line.trim();
+        if command.is_empty() || command.starts_with('#') { continue; }
+        let indent = indentation(line);
+        if script_indent.is_some_and(|parent| indent > parent) {
+            // The emulator action invokes a fresh /usr/bin/sh for every line.
+            // Parse exactly one line, without running it or expanding any inputs.
+            let checked = std::process::Command::new("sh").args(["-n", "-c", command]).output()
+                .map_err(|error| format!("Could not check Android emulator commands with sh -n ({error})"))?;
+            if !checked.status.success() || command.ends_with('\\') {
+                let detail = String::from_utf8_lossy(&checked.stderr);
+                return Err(format!("Write one complete shell command per Android emulator script line. Fix workflow line {} ({})", index + 1, detail.trim()));
+            }
+        } else {
+            script_indent = command.starts_with("script: |").then_some(indent);
+        }
+    }
+    Ok(())
+}
+
 fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     if source.contains("AnimatedContent(")
         || source.contains("navigationOffset: () -> Float")
@@ -274,6 +297,8 @@ fn check_repository() -> Result<(), String> {
     require_core_job(WORKFLOW, "ai-conversation-emulator", true)?;
     require_core_job(WORKFLOW, "localization-emulator", true)?;
     require_stress_profiles(WORKFLOW)?;
+    #[cfg(unix)]
+    require_emulator_command_syntax(WORKFLOW)?;
     require_knowledge_motion_architecture(HIERARCHY_UI_SOURCE)?;
     require_single_archive_row_surface(HIERARCHY_UI_SOURCE)?;
     require_knowledge_render_profile(PERFORMANCE_OVERRIDE_SOURCE)?;
@@ -554,6 +579,16 @@ mod tests {
         let previous = "  knowledge-save-emulator:\n    needs: release\n    strategy:\n      matrix:\n        api: [35, 36]\n";
         assert!(require_stress_profiles(previous).unwrap_err().contains("baseline and extreme"));
         assert!(require_stress_profiles(WORKFLOW).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn historical_multiline_word_gate_fails_in_the_android_emulator_runner() {
+        // Actual failing 3.0.2.123 command block. The APK installed, but the
+        // runner sent the first if line alone to /usr/bin/sh and never launched it.
+        let previous = "          script: |\n            if [ \"${{ matrix.history }}\" = baseline ]; then\n              adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true\n              ./knowledge_save_probe word_evidence --word || touch word_failed\n              adb shell pm clear com.ofairyo.gridtimer\n            fi\n";
+        assert!(require_emulator_command_syntax(previous).unwrap_err().contains("one complete shell command"));
+        assert!(require_emulator_command_syntax(WORKFLOW).is_ok());
     }
 
     #[test]

@@ -49,6 +49,7 @@ APK 交付保持项目根目录、`APK/` 和 `app/build/outputs/apk/release/`；
 | --- | --- | --- |
 | APK版本从 PR 标题、分支名或合并状态推断 | app/build.gradle 是唯一版本源；android_release_identity.rs 解析同一配置；android_repository_contract.rs 验证候选发布器使用 GITHUB_SHA 和 ANDROID_RELEASE.candidate_tag，并验证更新索引首项与版本同步 | PR #112 的分支名和标题仍为 3.0.2.15，但同一提交 0cbb8089c76df2431b504f5af063a101af273bdd 的 Gradle versionName 已是 3.0.2.49，实际候选 APK 也为 3.0.2.49 |
 | 模拟器探针跨功能或语言硬编码造成假失败 | 动效探针只验证目录与帧耗时；AI 与多语言探针分别使用 android_ai_probe_text.rs 和 android_locale_probe_text.rs；android_repository_contract.rs 在签名前回放旧失败 | 3.0.2.49 的真实 API 35 证据中，动效探针被法律设置阻断；AI 截图显示 Enter a question 与 + Image；日文截图显示知識，而旧探针只接受目录词条ナレッジ |
+| GitHub 模拟器把跨行条件拆开执行 | Android 签名工作流的模拟器脚本每行必须是完整命令，签名前用 sh -n 分行检查 | 3.0.2.123 的 API 35 极限用例已安装 APK，随后跨行 Word 条件报缺少 fi，应用没有启动 |
 | 文件夹切换重建目录界面或逐帧重新记录标题绘制 | KnowledgeHierarchyBrowserFrame 跨文件夹保留，KnowledgeDirectoryMotion.titleLayer 更新标题图层位移，存储操作和 Word 状态按工作区、文件夹隔离，android_repository_contract.rs 回放旧实现 | 3.0.2.121 的 API 35 模拟器在 95 帧中记录 87 帧绘制命令提交缓慢，P90 为 113 毫秒 |
 | 外部 SQLite 写锁短暂阻断后台保存 | android_timer_latency.rs 仅在进入事务前重试一次数据库锁异常，仓库检查禁止在界面线程、已有事务或写入后重试 | 3.0.2.120 的 API 36 模拟器在释放真实写锁后，编辑器仍显示 Could not save |
 | 子页退出保存验收必须发送真实系统返回键 | android_save_exit_policy.rs 明确判定第二次 KEYCODE_BACK；android_repository_contract.rs 回放历史状态并验证探针调用 | 3.0.2.49 的 API 35/36 证据显示 back_sent=false，编辑器仍在屏幕上，8984ms 超时并未触发真正的退出保存 |

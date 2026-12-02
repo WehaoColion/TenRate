@@ -359,14 +359,11 @@ jobs:
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: |
-            set -eu
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             adb install -r signed_apk/tenfold_v*.apk
-            if [ "${{ matrix.history }}" = baseline ]; then
-              adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
-              ./knowledge_save_probe word_evidence --word || touch word_failed
-              adb shell pm clear com.ofairyo.gridtimer
-            fi
+            test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
+            test "${{ matrix.history }}" != baseline || ./knowledge_save_probe word_evidence --word || touch word_failed
+            test "${{ matrix.history }}" != baseline || adb shell pm clear com.ofairyo.gridtimer
             ./document_typing_probe document_typing_evidence || touch document_typing_failed
             adb shell pm clear com.ofairyo.gridtimer
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
