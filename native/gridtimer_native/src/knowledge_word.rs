@@ -1,9 +1,7 @@
-//! Bounded, offline Word body preview and explicit text-only copy export.
-//! This is NOT a layout-preserving round-trip editor.
-//! Never extract ZIP entries to disk or resolve external relationships.
-//! Keep the original package as the authoritative attachment.
-use std::{collections::HashSet, io::{Cursor, Read, Write}};
-use serde::Serialize;
+//! Bounded offline Word preview and copy export. The source package is immutable.
+use std::{collections::HashSet, io::{Cursor, Read, Write}, ops::Range};
+use quick_xml::{events::Event, name::ResolveResult, reader::NsReader};
+use serde::{Deserialize, Serialize};
 use xml::reader::{EventReader, XmlEvent};
 
 const MAX_PACKAGE: usize = 32 * 1024 * 1024;
@@ -26,15 +24,38 @@ pub struct WordPreview {
     pub paragraphs: Vec<String>,
     // The preview intentionally makes no layout or fidelity promise.
     pub text_only: bool,
+    pub editable_paragraphs: Vec<usize>,
 }
 
 pub fn preview_docx(bytes: &[u8]) -> Result<WordPreview, WordError> {
+    let source = open_docx(bytes)?;
+    let mut preview = parse_body(&source.document)?;
+    if !source.signed && preview.paragraphs.len() <= MAX_EDIT_PARAGRAPHS {
+        if let Ok(spans) = simple_paragraph_spans(&source.document) {
+            if spans.len() == preview.paragraphs.len() {
+                preview.editable_paragraphs.extend(spans.iter().enumerate().filter_map(|(index, span)| {
+                    span.as_ref().map(|_| index)
+                }));
+            }
+        }
+    }
+    Ok(preview)
+}
+
+struct WordPackage<'a> {
+    archive: zip::ZipArchive<Cursor<&'a [u8]>>,
+    document: Vec<u8>,
+    signed: bool,
+}
+
+fn open_docx(bytes: &[u8]) -> Result<WordPackage<'_>, WordError> {
     if bytes.is_empty() || bytes.len() > MAX_PACKAGE { return Err(WordError::Bounds); }
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| WordError::Package)?;
     if archive.len() > MAX_PARTS { return Err(WordError::Bounds); }
     let mut names = HashSet::new();
     let mut total = 0u64;
     let mut document = None;
+    let mut signed = false;
     let mut relationship_bytes = 0usize;
     for i in 0..archive.len() {
         let mut part = archive.by_index(i).map_err(|_| WordError::Package)?;
@@ -46,6 +67,7 @@ pub fn preview_docx(bytes: &[u8]) -> Result<WordPreview, WordError> {
             return Err(WordError::UnsafePart);
         }
         let lower = clean.to_ascii_lowercase();
+        signed |= lower == "_xmlsignatures" || lower.starts_with("_xmlsignatures/");
         if lower.contains("vbaproject") || lower.starts_with("word/embeddings/")
             || lower.starts_with("word/activex/") { return Err(WordError::UnsafePart); }
         total = total.checked_add(part.size()).ok_or(WordError::Bounds)?;
@@ -69,8 +91,7 @@ pub fn preview_docx(bytes: &[u8]) -> Result<WordPreview, WordError> {
     if !names.contains("[content_types].xml") || !names.contains("_rels/.rels") {
         return Err(WordError::Package);
     }
-    let raw = document.ok_or(WordError::Package)?;
-    parse_body(&raw)
+    Ok(WordPackage { archive, document: document.ok_or(WordError::Package)?, signed })
 }
 
 // Reject external relationships, including linked images and attached
@@ -205,11 +226,172 @@ fn parse_body(raw: &[u8]) -> Result<WordPreview, WordError> {
         }
     }
     if !seen_document || !seen_body || depth != 0 || paragraph.is_some() { return Err(WordError::Xml); }
-    Ok(WordPreview { paragraphs, text_only: true })
+    Ok(WordPreview { paragraphs, text_only: true, editable_paragraphs: Vec::new() })
 }
 
 const MAX_EDIT_BYTES: usize = 512 * 1024;
 const MAX_EDIT_PARAGRAPHS: usize = 4_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordElement { Body, Paragraph, ParagraphProperties, Run, RunProperties, Text, Other }
+
+#[derive(Default)]
+struct PendingParagraph {
+    simple: bool,
+    run_seen: bool,
+    text: Option<TextSpan>,
+}
+
+struct TextSpan {
+    bytes: Range<usize>,
+    preserve_spaces: bool,
+}
+
+fn simple_paragraph_spans(document: &[u8]) -> Result<Vec<Option<TextSpan>>, WordError> {
+    let mut reader = NsReader::from_reader(document);
+    let mut stack = Vec::new();
+    let mut paragraphs = Vec::new();
+    let mut pending = None::<PendingParagraph>;
+    loop {
+        let before = reader.buffer_position() as usize;
+        let event = reader.read_event().map_err(|_| WordError::Xml)?;
+        let empty = matches!(&event, Event::Empty(_));
+        match event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                let (namespace, name) = reader.resolver().resolve_element(tag.name());
+                let word = matches!(namespace, ResolveResult::Bound(ns)
+                    if ns.as_ref() == WORD_NS.as_bytes() || ns.as_ref() == STRICT_WORD_NS.as_bytes());
+                let element = if word {
+                    match name.as_ref() {
+                        b"body" => WordElement::Body,
+                        b"p" => WordElement::Paragraph,
+                        b"pPr" => WordElement::ParagraphProperties,
+                        b"r" => WordElement::Run,
+                        b"rPr" => WordElement::RunProperties,
+                        b"t" => WordElement::Text,
+                        _ => WordElement::Other,
+                    }
+                } else { WordElement::Other };
+                if element == WordElement::Paragraph && stack.get(1) == Some(&WordElement::Body) {
+                    if empty { paragraphs.push(None); }
+                    else { pending = Some(PendingParagraph { simple: stack.len() == 2, ..Default::default() }); }
+                } else if let Some(p) = pending.as_mut().filter(|p| p.simple) {
+                    match (stack.as_slice(), element) {
+                        ([_, _, WordElement::Paragraph], WordElement::ParagraphProperties)
+                        | ([_, _, WordElement::Paragraph, WordElement::Run], WordElement::RunProperties) => {}
+                        ([_, _, WordElement::Paragraph], WordElement::Run) if !p.run_seen && !empty => {
+                            p.run_seen = true;
+                        }
+                        ([_, _, WordElement::Paragraph, WordElement::Run], WordElement::Text)
+                            if p.text.is_none() && !empty => {
+                            let space = tag.try_get_attribute("xml:space").map_err(|_| WordError::Xml)?;
+                            let preserve_spaces = space.is_some_and(|value| value.value.as_ref() == b"preserve");
+                            let start = reader.buffer_position() as usize;
+                            p.text = Some(TextSpan { bytes: start..start, preserve_spaces });
+                        }
+                        ([_, _, WordElement::Paragraph], _)
+                        | ([_, _, WordElement::Paragraph, WordElement::Run], _)
+                        | ([_, _, WordElement::Paragraph, WordElement::Run, WordElement::Text], _) => p.simple = false,
+                        _ => {}
+                    }
+                }
+                if !empty { stack.push(element); }
+            }
+            Event::End(_) => match stack.pop().ok_or(WordError::Xml)? {
+                WordElement::Text if stack.as_slice().ends_with(&[WordElement::Paragraph, WordElement::Run]) => {
+                    if let Some(span) = pending.as_mut().filter(|p| p.simple).and_then(|p| p.text.as_mut()) {
+                        span.bytes.end = before;
+                    }
+                }
+                WordElement::Paragraph if stack.get(1) == Some(&WordElement::Body) => {
+                    let p = pending.take().ok_or(WordError::Xml)?;
+                    paragraphs.push(p.text.filter(|_| p.simple));
+                }
+                _ => {}
+            },
+            Event::Comment(_) | Event::PI(_) if stack.last() == Some(&WordElement::Text) => {
+                if let Some(p) = pending.as_mut() { p.simple = false; }
+            }
+            Event::DocType(_) => return Err(WordError::UnsafePart),
+            Event::Eof => return Ok(paragraphs),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParagraphEdit {
+    index: usize,
+    text: String,
+}
+
+fn create_formatted_copy(bytes: &[u8], edits: &[ParagraphEdit]) -> Result<Vec<u8>, WordError> {
+    if edits.is_empty() || edits.len() > MAX_EDIT_PARAGRAPHS { return Err(WordError::Bounds); }
+    let mut source = open_docx(bytes)?;
+    if source.signed { return Err(WordError::Unsupported); }
+    let mut expected = parse_body(&source.document)?.paragraphs;
+    if expected.len() > MAX_EDIT_PARAGRAPHS { return Err(WordError::Bounds); }
+    let spans = simple_paragraph_spans(&source.document)?;
+    if spans.len() != expected.len() { return Err(WordError::Xml); }
+
+    let mut indices = edits.iter().collect::<Vec<_>>();
+    indices.sort_unstable_by_key(|edit| edit.index);
+    let mut previous = None;
+    let mut copied_through = 0;
+    let mut document = Vec::with_capacity(source.document.len());
+    for edit in indices {
+        validate_edit_text(&edit.text)?;
+        let span = spans.get(edit.index).and_then(Option::as_ref).ok_or(WordError::Unsupported)?;
+        if previous == Some(edit.index) || edit.text.contains(['\n', '\t']) ||
+            (!span.preserve_spaces && edit.text.trim_matches(' ') != edit.text) {
+            return Err(WordError::Unsupported);
+        }
+        previous = Some(edit.index);
+        document.extend_from_slice(source.document.get(copied_through..span.bytes.start).ok_or(WordError::Xml)?);
+        document.extend_from_slice(quick_xml::escape::escape(&edit.text).as_bytes());
+        copied_through = span.bytes.end;
+        if document.len() > MAX_XML { return Err(WordError::Bounds); }
+        expected[edit.index].clone_from(&edit.text);
+    }
+    document.extend_from_slice(source.document.get(copied_through..).ok_or(WordError::Xml)?);
+    if document.len() > MAX_XML { return Err(WordError::Bounds); }
+
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..source.archive.len() {
+        let part = source.archive.by_index(index).map_err(|_| WordError::Package)?;
+        if part.name() == "word/document.xml" {
+            let options = zip::write::SimpleFileOptions::default().compression_method(part.compression());
+            output.start_file(part.name(), options).map_err(|_| WordError::Package)?;
+            output.write_all(&document).map_err(|_| WordError::Package)?;
+        } else {
+            output.raw_copy_file(part).map_err(|_| WordError::Package)?;
+        }
+    }
+    let copy = output.finish().map_err(|_| WordError::Package)?.into_inner();
+    if preview_docx(&copy)?.paragraphs != expected { return Err(WordError::Xml); }
+    Ok(copy)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_ofairyo_gridtimer_ui_KnowledgeWordPreviewBridge_nativeCreateFormattedCopy(
+    env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    source: jni::objects::JByteArray,
+    changes: jni::objects::JByteArray,
+) -> jni::sys::jbyteArray {
+    let result = std::panic::catch_unwind(|| {
+        let source_len = env.get_array_length(&source).ok()? as usize;
+        let changes_len = env.get_array_length(&changes).ok()? as usize;
+        if source_len > MAX_PACKAGE || changes_len > MAX_EDIT_BYTES { return None; }
+        let source = env.convert_byte_array(&source).ok()?;
+        let changes = env.convert_byte_array(&changes).ok()?;
+        let edits: Vec<ParagraphEdit> = serde_json::from_slice(&changes).ok()?;
+        create_formatted_copy(&source, &edits).ok()
+    }).ok().flatten();
+    result.and_then(|bytes| env.byte_array_from_slice(&bytes).ok())
+        .map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
+}
 
 fn validate_edit_text(text: &str) -> Result<(), WordError> {
     if text.len() > MAX_EDIT_BYTES || text.split('\n').count() > MAX_EDIT_PARAGRAPHS {
@@ -401,11 +583,10 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_ui_KnowledgeWordPreviewBridge_
         .map(|value| value.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
-// The Android UI accepts only a bounded preview result. The original
-// file remains with its provider; this does not import or edit an attachment.
+// The Android preview returns bounded text and the eligible paragraph indices.
 #[no_mangle]
 pub extern "system" fn Java_com_ofairyo_gridtimer_ui_KnowledgeWordPreviewBridge_nativePreview(
-    mut env: jni::JNIEnv,
+    env: jni::JNIEnv,
     _class: jni::objects::JClass,
     input: jni::objects::JByteArray,
 ) -> jni::sys::jstring {
@@ -505,6 +686,53 @@ mod tests {
         assert_eq!(create_text_docx("bad\u{0}"), Err(WordError::Xml));
         assert_eq!(create_text_docx(&"\n".repeat(MAX_EDIT_PARAGRAPHS)), Err(WordError::Bounds));
         assert_eq!(create_text_docx(&"a".repeat(MAX_EDIT_BYTES + 1)), Err(WordError::Bounds));
+    }
+
+    #[test]
+    fn formatted_copy_replaces_only_eligible_runs_and_keeps_all_other_package_parts() {
+        let body = format!(concat!(
+            r#"<x:document xmlns:x="{}"><x:body>"#,
+            r#"<x:p><x:pPr><x:pStyle x:val="Heading1"/></x:pPr><x:r><x:rPr><x:b/></x:rPr><x:t>Title</x:t></x:r></x:p>"#,
+            r#"<x:p/><x:tbl><x:tr><x:tc><x:p><x:r><x:t>表格</x:t></x:r></x:p></x:tc></x:tr></x:tbl>"#,
+            r#"<x:p><x:r><x:t xml:space="preserve"> 保留 </x:t></x:r></x:p>"#,
+            r#"<x:p><x:r><x:t>多</x:t></x:r><x:r><x:t>样式</x:t></x:r></x:p><x:sectPr/></x:body></x:document>"#
+        ), WORD_NS);
+        let source = package_with_extra(&body, Some(("word/styles.xml", "kept-styles")));
+        assert_eq!(preview_docx(&source).unwrap().editable_paragraphs, [0, 3]);
+        let copy = create_formatted_copy(&source, &[
+            ParagraphEdit { index: 3, text: "  留白  ".into() },
+            ParagraphEdit { index: 0, text: "新标题 & <A> 😀".into() },
+        ]).unwrap();
+        let expected_doc = body.replace(">Title<", ">新标题 &amp; &lt;A&gt; 😀<").replace("> 保留 <", ">  留白  <");
+        let mut original = zip::ZipArchive::new(Cursor::new(source)).unwrap();
+        let mut updated = zip::ZipArchive::new(Cursor::new(copy)).unwrap();
+        assert_eq!(updated.len(), original.len());
+        for index in 0..original.len() {
+            let mut old = original.by_index(index).unwrap();
+            let mut new = updated.by_name(old.name()).unwrap();
+            let mut old_bytes = Vec::new();
+            let mut new_bytes = Vec::new();
+            old.read_to_end(&mut old_bytes).unwrap();
+            new.read_to_end(&mut new_bytes).unwrap();
+            assert_eq!(new_bytes, if old.name() == "word/document.xml" { expected_doc.as_bytes() } else { &old_bytes });
+        }
+    }
+
+    #[test]
+    fn formatted_copy_rejects_ambiguous_edits_and_signed_packages() {
+        let body = format!(r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:r><w:t>x</w:t></w:r></w:p></w:body></w:document>"#);
+        let source = package(&body, None);
+        for text in ["leading\tseparator", "line\nbreak", " leading space"] {
+            let edit = ParagraphEdit { index: 0, text: text.into() };
+            assert_eq!(create_formatted_copy(&source, &[edit]), Err(WordError::Unsupported));
+        }
+        assert_eq!(create_formatted_copy(&source, &[
+            ParagraphEdit { index: 0, text: "first".into() },
+            ParagraphEdit { index: 0, text: "second".into() },
+        ]), Err(WordError::Unsupported));
+        let signed = package_with_extra(&body, Some(("_xmlsignatures/sig1.xml", "signature")));
+        assert!(preview_docx(&signed).unwrap().editable_paragraphs.is_empty());
+        assert_eq!(create_formatted_copy(&signed, &[ParagraphEdit { index: 0, text: "new".into() }]), Err(WordError::Unsupported));
     }
 
     #[test]

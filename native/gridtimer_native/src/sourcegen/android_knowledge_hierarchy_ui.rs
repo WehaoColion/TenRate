@@ -1,3 +1,4 @@
+// v3.0.2.122 - Edit supported Word paragraphs in a new copy of the source package.
 // v3.0.2.121 - Translate the directory title during drawing and retain the outer viewport across navigation.
 // v3.0.2.115 - Draw ordinary archive row chrome in the row draw scope, without a separate Surface clip layer.
 // v3.0.2.109 - Do not read or render auxiliary sorting state for a directory with fewer than two children.
@@ -926,8 +927,7 @@ private fun KnowledgeHierarchyInlineRow(
     }
 }
 
-// A local preview and explicit new text-only copy, scoped to this directory.
-// No retained URI permission, in-place editing or external relationships.
+// Offline Word work scoped to the current directory.
 private object KnowledgeWordPreviewBridge {
     private val available by lazy {
         runCatching { System.loadLibrary("gridtimer_native") }.isSuccess
@@ -935,39 +935,55 @@ private object KnowledgeWordPreviewBridge {
     @JvmStatic private external fun nativePreview(input: ByteArray): String?
     @JvmStatic private external fun nativeCreateTextCopy(input: ByteArray): ByteArray?
     @JvmStatic private external fun nativeCreateTextPdf(input: ByteArray): ByteArray?
+    @JvmStatic private external fun nativeCreateFormattedCopy(source: ByteArray, changes: ByteArray): ByteArray?
     fun preview(input: ByteArray): String? =
         if (available) nativePreview(input) else null
     fun createTextCopy(input: ByteArray): ByteArray? =
         if (available) nativeCreateTextCopy(input) else null
     fun createTextPdf(input: ByteArray): ByteArray? =
         if (available) nativeCreateTextPdf(input) else null
+    fun createFormattedCopy(source: ByteArray, changes: ByteArray): ByteArray? =
+        if (available) nativeCreateFormattedCopy(source, changes) else null
 }
+
+private data class KnowledgeWordDocument(
+    val uri: android.net.Uri,
+    val paragraphs: List<String>,
+    val editable: Set<Int>,
+    val packageBytes: ByteArray
+)
 
 @Composable
 private fun KnowledgeWordPreviewAction(enabled: Boolean) {
     val context = LocalContext.current
     val active = LocalDocumentTransitionActive.current
     val latestEnabled by rememberUpdatedState(enabled && active)
+    val latestActive by rememberUpdatedState(active)
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
-    var paragraphs by remember { mutableStateOf<List<String>?>(null) }
+    var document by remember { mutableStateOf<KnowledgeWordDocument?>(null) }
     var draft by remember { mutableStateOf<String?>(null) }
-    var sourceUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var paragraphDraft by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var edits by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var pendingCopy by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
     var exportStatus by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
-    LaunchedEffect(enabled, active) {
-        if (!enabled || !active) {
+    fun closeDocument() {
+        document = null
+        draft = null
+        paragraphDraft = null
+        edits = emptyMap()
+        pendingCopy = null
+        exportStatus = ""
+        error = false
+    }
+    LaunchedEffect(active) {
+        if (!active) {
             job?.cancel()
             job = null
             loading = false
-            paragraphs = null
-            draft = null
-            sourceUri = null
-            pendingCopy = null
-            exportStatus = ""
-            error = false
+            closeDocument()
         }
     }
     // One verified provider write path for both formats. A stale callback for
@@ -977,9 +993,15 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
         if (pending.first != format) return
         val bytes = pending.second
         pendingCopy = null
-        if (uri == null || !latestEnabled || uri == sourceUri) {
+        val sourceUri = document?.uri
+        val sameDocument = uri != null && sourceUri != null && (uri == sourceUri ||
+            (uri.authority == sourceUri.authority && runCatching {
+                android.provider.DocumentsContract.getDocumentId(uri) ==
+                    android.provider.DocumentsContract.getDocumentId(sourceUri)
+            }.getOrDefault(false)))
+        if (uri == null || !latestActive || sameDocument) {
             loading = false
-            if (latestEnabled && uri != null) exportStatus = "未保存：请选择新的文件。"
+            if (latestActive && sameDocument) exportStatus = "请选择新的文件名。"
         } else {
             job = scope.launch {
                 try {
@@ -1003,11 +1025,11 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                             check(offset == bytes.size)
                         }
                     }
-                    if (latestEnabled) exportStatus = if (format == "pdf") "正文 PDF 已保存并校验。" else "新 Word 副本已保存并校验。"
+                    if (latestActive) exportStatus = if (format == "pdf") "正文 PDF 已保存。" else "Word 副本已保存。"
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    if (latestEnabled) exportStatus = "副本写入或校验失败，请检查目标文件。"
+                    if (latestActive) exportStatus = "副本保存失败，请检查目标文件。"
                 } finally {
                     loading = false
                 }
@@ -1021,30 +1043,44 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
     val savePdf = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri -> completeExport(uri, "pdf") }
-    fun startExport(text: String, format: String) {
+    fun startExport(text: String, format: String, preserveFormatting: Boolean = false) {
         if (!latestEnabled || loading) return
+        val source = document ?: return
+        val changes = edits
         loading = true
         exportStatus = ""
         job = scope.launch {
             try {
                 val copy = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    check(text.length <= 512 * 1024)
-                    val input = text.toByteArray(Charsets.UTF_8)
-                    check(input.toString(Charsets.UTF_8) == text)
-                    checkNotNull(if (format == "pdf") KnowledgeWordPreviewBridge.createTextPdf(input)
-                        else KnowledgeWordPreviewBridge.createTextCopy(input))
+                    if (preserveFormatting) {
+                        val editsJson = kotlinx.serialization.json.JsonArray(changes.map { (index, value) ->
+                            check(value.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) == value)
+                            kotlinx.serialization.json.JsonObject(mapOf(
+                                "index" to kotlinx.serialization.json.JsonPrimitive(index),
+                                "text" to kotlinx.serialization.json.JsonPrimitive(value)
+                            ))
+                        }).toString().toByteArray(Charsets.UTF_8)
+                        checkNotNull(KnowledgeWordPreviewBridge.createFormattedCopy(source.packageBytes, editsJson))
+                    } else {
+                        check(text.length <= 512 * 1024)
+                        val input = text.toByteArray(Charsets.UTF_8)
+                        check(input.toString(Charsets.UTF_8) == text)
+                        checkNotNull(if (format == "pdf") KnowledgeWordPreviewBridge.createTextPdf(input)
+                            else KnowledgeWordPreviewBridge.createTextCopy(input))
+                    }
                 }
-                if (latestEnabled) {
+                if (latestActive) {
                     pendingCopy = format to copy
                     if (format == "pdf") savePdf.launch("Word_正文.pdf")
-                    else saveCopy.launch("Word_文字副本.docx")
+                    else saveCopy.launch(if (preserveFormatting) "Word_编辑副本.docx" else "Word_文字副本.docx")
                 } else loading = false
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 pendingCopy = null
                 loading = false
-                if (latestEnabled) exportStatus = "无法生成副本：正文超出限制、包含无效字符或系统排版失败。"
+                if (latestActive) exportStatus = if (preserveFormatting) "无法保留格式另存，请检查段落文字。"
+                    else "无法生成副本，请检查正文格式和长度。"
             }
         }
     }
@@ -1052,12 +1088,8 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null && latestEnabled && !loading) {
+            closeDocument()
             loading = true
-            error = false
-            paragraphs = null
-            draft = null
-            exportStatus = ""
-            sourceUri = uri
             job = scope.launch {
                 try {
                     val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1077,13 +1109,17 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                         val raw = checkNotNull(KnowledgeWordPreviewBridge.preview(input))
                         val root = kotlinx.serialization.json.Json.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
                         val items = root["paragraphs"] as kotlinx.serialization.json.JsonArray
-                        items.map { (it as kotlinx.serialization.json.JsonPrimitive).content }
+                        val eligible = root["editable_paragraphs"] as kotlinx.serialization.json.JsonArray
+                        val editable = eligible.map { (it as kotlinx.serialization.json.JsonPrimitive).content.toInt() }.toSet()
+                        KnowledgeWordDocument(uri,
+                            items.map { (it as kotlinx.serialization.json.JsonPrimitive).content },
+                            editable, if (editable.isEmpty()) ByteArray(0) else input)
                     }
-                    if (latestEnabled) paragraphs = result
+                    if (latestActive) document = result
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    if (latestEnabled) error = true
+                    if (latestActive) error = true
                 } finally {
                     loading = false
                 }
@@ -1095,30 +1131,52 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
     }, modifier = Modifier.heightIn(min = 48.dp)) {
         Text(if (loading) "处理中…" else "打开 Word")
     }
-    if (active && enabled && (paragraphs != null || error)) {
+    val openedDocument = document
+    val currentParagraph = paragraphDraft
+    if (active && (openedDocument != null || error)) {
+        val contents = remember(openedDocument, edits) {
+            openedDocument?.paragraphs.orEmpty().mapIndexed { index, text -> edits[index] ?: text }
+        }
+        val canAct = enabled && !loading
         AlertDialog(
             onDismissRequest = {
-                if (!loading && draft == null) { paragraphs = null; error = false; sourceUri = null }
+                if (!loading && draft == null && currentParagraph == null && edits.isEmpty()) closeDocument()
             },
-            title = { Text(if (draft == null) "Word 正文预览" else "编辑纯文字副本") },
+            title = { Text(when {
+                currentParagraph != null -> "修改段落"
+                draft != null -> "编辑文字副本"
+                else -> "Word 正文"
+            }) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (error) Text("无法安全预览此文档。文件可能损坏、超出限制或包含不支持的内容。原文件未修改。")
+                    if (error) Text("无法打开此 Word。请检查文件格式和大小。")
                     else {
-                        Text("仅支持纯文字副本；不保留原分页、图片、表格和样式。原文件不修改。",
-                            style = MaterialTheme.typography.bodySmall)
                         val text = draft
-                        if (text != null) {
+                        if (currentParagraph != null) {
+                            OutlinedTextField(value = currentParagraph.second,
+                                onValueChange = { paragraphDraft = currentParagraph.first to it; exportStatus = "" },
+                                enabled = canAct, modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 250.dp),
+                                label = { Text("段落文字") })
+                        } else if (text != null) {
+                            Text("文字副本仅包含正文。", style = MaterialTheme.typography.bodySmall)
                             OutlinedTextField(value = text, onValueChange = { draft = it; exportStatus = "" },
-                                enabled = !loading, modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp),
+                                enabled = canAct, modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp),
                                 label = { Text("正文") })
                         } else {
-                            val content = paragraphs.orEmpty()
-                            if (content.isEmpty()) Text("没有可显示的正文")
+                            if (contents.isEmpty()) Text("没有可显示的正文")
                             else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(content.size) { i ->
-                                    Text(content[i].ifEmpty { " " }, style = MaterialTheme.typography.bodyMedium)
+                                items(contents.size) { i ->
+                                    Column {
+                                        Text(contents[i].ifEmpty { " " }, style = MaterialTheme.typography.bodyMedium)
+                                        if (openedDocument != null && i in openedDocument.editable) {
+                                            TextButton(enabled = canAct, onClick = {
+                                                paragraphDraft = i to contents[i]; exportStatus = ""
+                                            }, modifier = Modifier.semantics {
+                                                contentDescription = "修改第 ${i + 1} 段"
+                                            }) { Text("修改文字") }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1128,24 +1186,46 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
             },
             confirmButton = {
                 if (!error) Column(horizontalAlignment = Alignment.End) {
-                    if (draft == null) {
-                        TextButton(enabled = !loading, onClick = { draft = paragraphs.orEmpty().joinToString("\n") }) {
-                            Text("编辑纯文字副本")
-                        }
+                    if (currentParagraph != null) {
+                        val (index, text) = currentParagraph
+                        TextButton(enabled = canAct && '\n' !in text && '\t' !in text, onClick = {
+                            edits = if (text == openedDocument?.paragraphs?.get(index)) edits - index
+                                else edits + (index to text)
+                            paragraphDraft = null
+                        }) { Text("完成修改") }
                     } else {
-                        TextButton(enabled = !loading, onClick = {
-                            draft?.let { startExport(it, "docx") }
-                        }) { Text("另存为 Word") }
+                        if (draft == null) {
+                            if (edits.isNotEmpty()) {
+                                TextButton(enabled = canAct, onClick = {
+                                    startExport("", "docx", preserveFormatting = true)
+                                }) { Text("保留格式另存") }
+                            }
+                            TextButton(enabled = canAct, onClick = { draft = contents.joinToString("\n") }) {
+                                Text("编辑文字副本")
+                            }
+                        } else {
+                            TextButton(enabled = canAct, onClick = {
+                                draft?.let { startExport(it, "docx") }
+                            }) { Text("另存为 Word") }
+                        }
+                        TextButton(enabled = canAct, onClick = {
+                            startExport(draft ?: contents.joinToString("\n"), "pdf")
+                        }) { Text("正文转 PDF") }
                     }
-                    TextButton(enabled = !loading, onClick = {
-                        startExport(draft ?: paragraphs.orEmpty().joinToString("\n"), "pdf")
-                    }) { Text("正文转 PDF") }
                 }
             },
             dismissButton = {
                 TextButton(enabled = !loading, onClick = {
-                    paragraphs = null; draft = null; sourceUri = null; error = false; exportStatus = ""
-                }) { Text(if (draft == null) "关闭" else "放弃本次编辑") }
+                    when {
+                        currentParagraph != null -> paragraphDraft = null
+                        draft != null -> draft = null
+                        else -> closeDocument()
+                    }
+                }) { Text(when {
+                    currentParagraph != null || draft != null -> "取消"
+                    edits.isNotEmpty() -> "放弃本次编辑"
+                    else -> "关闭"
+                }) }
             }
         )
     }

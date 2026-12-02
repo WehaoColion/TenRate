@@ -1886,6 +1886,7 @@ dependencies = [
  "jni",
  "pdf-extract",
  "pulldown-cmark",
+ "quick-xml",
  "rand 0.8.6",
  "ring",
  "rusqlite",
