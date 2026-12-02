@@ -1,3 +1,4 @@
+// v3.0.2.125 - Send the full physical-key burst in one synchronous Android input command.
 // v3.0.2.113 - Compare fresh physical-key timestamps under the unchanged exact burst acceptance.
 // v3.0.2.87 - Observe exit UI and independent exact SQLite receipt concurrently, with the original deadline.
 // v3.0.2.81 - Share exact body query across live save and stopped-process restart.
@@ -475,22 +476,19 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
         }
     }
     ensure_append_caret(root, &expected, "burst")?;
-    // Burst of real key injections without waiting for autosave between edits.
-    // One adb shell command preserves the input order, but no app state is mocked.
-    let burst = (0..BURST_ROUNDS).map(|i| format!("943{i:02}")).collect::<Vec<_>>();
+    // Send all authored markers as one key burst, without restarting Android's
+    // input command for each row. There is no autosave wait between markers.
+    let mut burst = (0..BURST_ROUNDS).map(|i| format!("943{i:02}")).collect::<String>();
+    let burst_digits = burst.len();
+    burst.push_str(EDIT_EXIT_MARKER);
     // Preserve the immediate final edit/Back sequence: clear the diagnostic
     // buffer BEFORE the burst, never between the final key and Back.
     cmd(&["logcat", "-c"])?;
-    // Keep all original burst rounds, but build each numeric down/up pair
-    // through the platform keyevent path instead of a pre-timestamped text
-    // batch. No intermediate UI poll, pause, paste, replay or retry.
-    let script = burst.iter().map(String::as_str)
-        .chain(std::iter::once(EDIT_EXIT_MARKER))
-        .map(|marker| ImeStableText::new(marker)
-            .map(|text| text.fresh_keyevent_command()).map_err(str::to_owned))
-        .collect::<Result<Vec<_>, _>>()?;
+    let command = ImeStableText::new(&burst)
+        .map_err(str::to_owned)?
+        .physical_keyevent_command();
     let burst_started = std::time::Instant::now();
-    cmd(&["shell", &script.join(" && ")])?;
+    cmd(&["shell", &command])?;
     let started = std::time::Instant::now();
     let injection_ms = burst_started.elapsed().as_millis();
     // The toolbar is hidden while the IME is visible. Back first dismisses
@@ -500,7 +498,7 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
     sleep(Duration::from_millis(250));
     let mut exited = false;
     let mut back_sent = false;
-    let exit_expected = format!("{}{}{EDIT_EXIT_MARKER}", expected, burst.concat());
+    let exit_expected = format!("{expected}{burst}");
     let mut observations = String::from("elapsed_ms,parent,editor,back_sent,ui_read_ms,sqlite_read_ms,durable,saving\n");
     while started.elapsed().as_millis() < EDIT_BUDGET_MS {
         let ui_started = std::time::Instant::now();
@@ -552,8 +550,8 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
     }
     let elapsed = started.elapsed().as_millis();
     fs::write(root.join("body_exit_save_ms.txt"), format!("{elapsed}\n")).map_err(|e| e.to_string())?;
-    let injection_evidence = format!("mode=physical_keyevent\nrounds={}\nattempted_burst_digits={}\nfinal_marker_digits={}\ninjection_ms={}\nexpected_total_digits={}\n",
-        BURST_ROUNDS, burst.iter().map(String::len).sum::<usize>(), EDIT_EXIT_MARKER.len(),
+    let injection_evidence = format!("mode=single_physical_keyevent_batch\nrounds={}\nattempted_burst_digits={}\nfinal_marker_digits={}\ninjection_ms={}\nexpected_total_digits={}\n",
+        BURST_ROUNDS, burst_digits, EDIT_EXIT_MARKER.len(),
         injection_ms, exit_expected.len());
     println!("Nested exit injection evidence:\n{injection_evidence}");
     fs::write(root.join("body_exit_injection.txt"), injection_evidence).map_err(|e| e.to_string())?;

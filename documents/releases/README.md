@@ -1,3 +1,5 @@
+[Android 3.0.2.125 提高连续按键压测密度](android/release_notes_v3.0.2.125.md)。
+
 [Android 3.0.2.124 整理知识目录操作区](android/release_notes_v3.0.2.124.md)。
 
 [Android 3.0.2.123 验收 Word 文件的实际编辑和导出](android/release_notes_v3.0.2.123.md)。

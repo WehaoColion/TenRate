@@ -205,6 +205,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.2.125",
+        updatedAt = "",
+        summary = "提高连续按键压测密度",
+        sections = listOf(AndroidUpdateSection("输入验收", listOf(
+            "模拟器用一条同步输入命令发送全部连续按键，每个键短按一毫秒后释放。",
+            "按键次数、正文逐字核对、八秒门槛和强停重启验收照常执行。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.2.124",
         updatedAt = "",
         summary = "整理知识目录操作区",

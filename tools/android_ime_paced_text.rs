@@ -18,12 +18,11 @@ impl<'a> ImeStableText<'a> {
         }
     }
 
-    /// Each digit becomes an explicit Android KEYCODE_0..KEYCODE_9.
-    /// AOSP input keyevent creates the down/up pair for each argument at
-    /// dispatch time, unlike input text's prebuilt KeyCharacterMap batch.
-    /// No asynchronous flag, artificial delay, or retry is introduced.
-    pub fn fresh_keyevent_command(&self) -> String {
-        let mut command = String::from("input keyevent");
+    /// Use one synchronous Android input command for the complete key burst.
+    /// A 1 ms hold lets the next key get a fresh uptime tick, even when the
+    /// same digit repeats. Each KEYCODE still takes the physical input path.
+    pub fn physical_keyevent_command(&self) -> String {
+        let mut command = String::from("input keyevent --duration 1");
         for digit in self.0.bytes() {
             command.push_str(" KEYCODE_");
             command.push(char::from(digit));
@@ -61,8 +60,8 @@ mod tests {
     #[test]
     fn physical_digit_command_preserves_repeated_keys_and_order() {
         let text = ImeStableText::new("0098776543210").unwrap();
-        let command = text.fresh_keyevent_command();
-        assert_eq!(command, "input keyevent KEYCODE_0 KEYCODE_0 KEYCODE_9 KEYCODE_8 KEYCODE_7 KEYCODE_7 KEYCODE_6 KEYCODE_5 KEYCODE_4 KEYCODE_3 KEYCODE_2 KEYCODE_1 KEYCODE_0");
+        let command = text.physical_keyevent_command();
+        assert_eq!(command, "input keyevent --duration 1 KEYCODE_0 KEYCODE_0 KEYCODE_9 KEYCODE_8 KEYCODE_7 KEYCODE_7 KEYCODE_6 KEYCODE_5 KEYCODE_4 KEYCODE_3 KEYCODE_2 KEYCODE_1 KEYCODE_0");
         assert!(ImeStableText::new("1; input keyevent 4").is_err());
     }
 
