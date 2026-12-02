@@ -21,6 +21,7 @@ const RELEASE_INDEX: &str = include_str!("../documents/releases/README.md");
 const CANDIDATE_PUBLISHER: &str = include_str!("android_candidate_publish.rs");
 const HIERARCHY_UI_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_knowledge_hierarchy_ui.rs");
 const PERFORMANCE_OVERRIDE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_performance_override.rs");
+const SNAPSHOT_WRITE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_timer_latency.rs");
 #[cfg(test)]
 #[path = "android_ai_probe_text.rs"]
 mod android_ai_probe_text;
@@ -244,6 +245,25 @@ fn require_history_reclaim_gate(yaml: &str, source: &str) -> Result<(), String> 
     Ok(())
 }
 
+fn require_snapshot_write_retry(source: &str) -> Result<(), String> {
+    let acquire = source.split_once("private fun beginSnapshotWriteTransaction(")
+        .and_then(|(_, rest)| rest.split_once("fun <T> withSnapshotWriteTransaction("))
+        .map(|(acquire, _)| acquire)
+        .ok_or("Use beginSnapshotWriteTransaction for a transient external SQLite writer")?;
+    if acquire.matches("database.beginTransactionNonExclusive()").count() != 2
+        || !acquire.contains("catch (locked: android.database.sqlite.SQLiteDatabaseLockedException)")
+        || !acquire.contains("database.inTransaction() || android.os.Looper.myLooper() == android.os.Looper.getMainLooper()") {
+        return Err("Retry one database lock failure at transaction acquisition on the worker; never retry the mutation or a nested transaction".into());
+    }
+    let owner = source.split_once("private fun <T> withSnapshotWriteTransactionLocked(")
+        .map(|(_, owner)| owner).ok_or("Keep the serialized snapshot transaction owner")?;
+    if !matches!((owner.find("beginSnapshotWriteTransaction(database)"), owner.find("val result = action()")),
+        (Some(acquire), Some(action)) if acquire < action) {
+        return Err("Acquire the SQLite transaction before running the snapshot mutation".into());
+    }
+    Ok(())
+}
+
 fn check_repository() -> Result<(), String> {
     require_history_reclaim_gate(WORKFLOW, HISTORY_MIGRATION_SOURCE)?;
     ANDROID_RELEASE.require_history_head(HISTORY)?;
@@ -257,6 +277,7 @@ fn check_repository() -> Result<(), String> {
     require_knowledge_motion_architecture(HIERARCHY_UI_SOURCE)?;
     require_single_archive_row_surface(HIERARCHY_UI_SOURCE)?;
     require_knowledge_render_profile(PERFORMANCE_OVERRIDE_SOURCE)?;
+    require_snapshot_write_retry(SNAPSHOT_WRITE_SOURCE)?;
     let _ = job_lines(WORKFLOW, "publish-signed-test-candidate")?;
     for old in ["publish-build37-download", "publish-signed-motion-test-candidate", "publish-knowledge-save-candidate", "publish-candidate"] {
         if job_lines(WORKFLOW, old).is_ok() {
@@ -429,6 +450,21 @@ mod tests {
     fn visual_style_changes_do_not_break_motion_architecture() {
         let styled = HIERARCHY_UI_SOURCE.replace("archive.paper", "archive.inline");
         assert!(require_knowledge_motion_architecture(&styled).is_ok());
+    }
+
+    #[test]
+    fn busy_writer_recovery_is_scoped_to_transaction_acquisition() {
+        assert!(require_snapshot_write_retry(SNAPSHOT_WRITE_SOURCE).is_ok());
+        // 3.0.2.120 attempted BEGIN once, then the API 36 editor showed
+        // Could not save after the external SQLite writer was released.
+        let historical = SNAPSHOT_WRITE_SOURCE.replace(
+            "        beginSnapshotWriteTransaction(database)\n        snapshotWriteOwner",
+            "        database.beginTransactionNonExclusive()\n        snapshotWriteOwner");
+        assert!(require_snapshot_write_retry(&historical).unwrap_err().contains("before running"));
+        let main_thread_retry = SNAPSHOT_WRITE_SOURCE.replace(
+            "database.inTransaction() || android.os.Looper.myLooper() == android.os.Looper.getMainLooper()",
+            "database.inTransaction()");
+        assert!(require_snapshot_write_retry(&main_thread_retry).unwrap_err().contains("worker"));
     }
 
     #[test]

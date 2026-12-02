@@ -1,3 +1,4 @@
+// v3.0.2.127 - Retry a busy SQLite writer once before admitting a snapshot transaction.
 // v3.0.2.25 - Trace database transaction ownership and wait stages.
 // v2.22.49.2 - Keep history rows visible during same-workspace filter refreshes.
 // All Android implementation remains authored in Rust source templates.
@@ -159,6 +160,20 @@ const DATABASE_WRITE_GUARD: &str = r####"    data class SnapshotWriteStamp(
     private val snapshotDiagnosticContext = context.applicationContext
     @Volatile private var snapshotWriteOwner: String? = null
 
+    private fun beginSnapshotWriteTransaction(database: SQLiteDatabase) {
+        try {
+            database.beginTransactionNonExclusive()
+        } catch (locked: android.database.sqlite.SQLiteDatabaseLockedException) {
+            // A busy external writer can outlast SQLite's first lock wait.
+            // Only retry acquisition before a transaction or mutation exists.
+            if (database.inTransaction() || android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                throw locked
+            }
+            android.util.Log.i("NoteSaveLatency", "database_begin_retry reason=writer_locked")
+            database.beginTransactionNonExclusive()
+        }
+    }
+
     fun <T> withSnapshotWriteTransaction(action: () -> T): T =
         withSnapshotWriteTransactionTracked({}, {}, action)
 
@@ -218,7 +233,7 @@ const DATABASE_WRITE_GUARD: &str = r####"    data class SnapshotWriteStamp(
         try {
         val beginAt = System.nanoTime()
         val database = writableDatabase
-        database.beginTransactionNonExclusive()
+        beginSnapshotWriteTransaction(database)
         snapshotWriteOwner = "$owner:transaction"
         val beginWaitMs = (System.nanoTime() - beginAt).coerceAtLeast(0L) / 1_000_000L
         if (beginWaitMs >= 1_000L) {

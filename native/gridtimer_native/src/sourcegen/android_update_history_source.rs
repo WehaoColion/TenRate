@@ -205,6 +205,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.2.127",
+        updatedAt = "",
+        summary = "短暂写锁竞争时恢复保存",
+        sections = listOf(AndroidUpdateSection("本地保存", listOf(
+            "后台打开写事务遇到短暂的 SQLite 外部写锁时，重新尝试进入事务一次。",
+            "写入和确认由同一个事务完成，模拟器会记录争用结束后的保存结果。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.2.126",
         updatedAt = "",
         summary = "复用知识目录界面",

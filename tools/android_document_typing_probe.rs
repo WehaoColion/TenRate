@@ -271,7 +271,16 @@ fn run(out:&Path)->Result<String,String>{
         if has_state(&tree()?, "document_save_local_saved") { committed = true; break; }
         sleep(Duration::from_millis(250));
     }
-    if !committed { return Err("No durable receipt after SQLite writer release".into()); }
+    if !committed {
+        // Evidence is collected after the existing observation deadline.
+        if let Ok(trace) = command(&["logcat", "-d", "-s", "NoteSaveLatency:I", "SQLiteLog:W"]) {
+            fs::write(out.join("contended_save_logcat.txt"), &trace).map_err(|e| e.to_string())?;
+            for line in trace.lines().filter(|line| line.contains("database_begin_") || line.contains("locked")) {
+                eprintln!("{line}");
+            }
+        }
+        return Err("No durable receipt after SQLite writer release".into());
+    }
     // Measure an actual unblocked body edit, not only a new page or a locked writer.
     // UIAutomator dumps have their own latency; the wall-clock budget includes that.
     let hot_start = std::time::Instant::now();
