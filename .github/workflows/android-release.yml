@@ -151,6 +151,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Product identity tests failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib note_documents::tests
           if ($LASTEXITCODE -ne 0) { throw 'Document storage compatibility failed' }
+          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib knowledge_word::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Word interoperability and attachment integrity failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_canvas::tests
           if ($LASTEXITCODE -ne 0) { throw 'Rust customer canvas and graph tests failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_ai_conversation::tests

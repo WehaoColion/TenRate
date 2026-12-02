@@ -1,5 +1,5 @@
-//! Exercise a signed APK through the knowledge directory and DocumentsUI.
-use super::{capture, cmd, directory, dump, elements, find, installed_version, tap, Node, ACTIVITY, PACKAGE};
+//! Exercise a signed APK through the knowledge directory, page attachments and DocumentsUI.
+use super::{capture, cmd, create_page, directory, dump, elements, find, installed_version, tap, Node, ACTIVITY, PACKAGE};
 use std::{fs, path::{Path, PathBuf}, process::Command, thread::sleep, time::{Duration, Instant}};
 
 const INPUT: &str = "tenrate_word_fixture.docx";
@@ -7,6 +7,7 @@ const EXPORT: &str = "Word_编辑副本.docx";
 const PDF: &str = "Word_正文.pdf";
 const TITLE: &str = "2894061935";
 const APPEND: &str = "7062108";
+const ATTACHMENT_PAGE: &str = "6147082539";
 const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
 fn wait_for(description: &str, mut lookup: impl FnMut() -> Result<Option<Node>, String>) -> Result<Node, String> {
@@ -94,6 +95,39 @@ fn zip_part(path: &Path, name: &str) -> Result<Vec<u8>, String> {
     host(Command::new("unzip").arg("-p").arg(path).arg(name))
 }
 
+fn open_page_attachment(evidence: &Path, screenshot: &str) -> Result<(), String> {
+    tap(&wait_for("Word file card on the knowledge page", || find(&[INPUT]))?)?;
+    tap_target("word_open_attachment")?;
+    wait_for("original heading from the stored attachment", || find(&[TITLE]))?;
+    word_target("word_edit_paragraph_0")?;
+    capture(evidence, screenshot);
+    Ok(())
+}
+
+fn verify_persisted_attachment(evidence: &Path) -> Result<(), String> {
+    tap_target("word_close")?;
+    create_page(evidence, ATTACHMENT_PAGE, || Ok(()))?;
+    tap(&wait_for("knowledge page insert command", || find(&["插入", "Insert", "＋"]))?)?;
+    let search = wait_for("insert command search", || Ok(elements(&dump()?).into_iter().find(|node| {
+        node.class_name.ends_with("EditText") && node.bounds[2] - node.bounds[0] > 60
+    })))?;
+    tap(&search)?;
+    // The UI command matches its English search keywords, including Word.
+    cmd(&["shell", "input", "text", "Word"])?;
+    tap(&wait_for("upload file command", || find(&["上传文件", "Upload file"]))?)?;
+    select_download(INPUT)?;
+    open_page_attachment(evidence, "05_word_attachment_opened")?;
+
+    // Remove the test fixture from the external picker so only the persisted
+    // private attachment can be opened when the process and page are recreated.
+    cmd(&["shell", "am", "force-stop", PACKAGE])?;
+    cmd(&["shell", "rm", &format!("/sdcard/Download/{INPUT}")])?;
+    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
+    directory(evidence)?;
+    tap(&wait_for("persisted knowledge page", || find(&[ATTACHMENT_PAGE]))?)?;
+    open_page_attachment(evidence, "06_word_attachment_after_restart")
+}
+
 pub(super) fn run(root: &Path) -> Result<String, String> {
     let evidence = fs::canonicalize(root).map_err(|e| e.to_string())?;
     let input = make_fixture(&evidence)?;
@@ -149,5 +183,6 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
         return Err(format!("An independent PDF reader did not recover all expected text across multiple pages ({pages} pages)"));
     }
     capture(&evidence, "04_word_pdf_saved");
-    Ok(format!("Android {version} opened the fixture through DocumentsUI, changed a styled heading, saved and reopened a verified DOCX copy, and exported a PDF that an independent reader opened."))
+    verify_persisted_attachment(&evidence)?;
+    Ok(format!("Android {version} opened the fixture through DocumentsUI, changed a styled heading, verified the DOCX copy and PDF, and reopened the private page attachment offline after process death and removal of the picker source."))
 }

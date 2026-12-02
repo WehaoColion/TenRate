@@ -1,3 +1,4 @@
+// v3.0.2.128 - Use offline Word reading for DOCX attachments in a knowledge page.
 // v3.0.2.73 - Connect ordinary knowledge blocks to typed file import and verified external open.
 // v3.0.2.72 - Add a bounded, journaled generic knowledge file storage primitive.
 // v2.23.2.52 - Coalesce image-import snapshot writes and hash streamed bytes.
@@ -337,7 +338,7 @@ internal fun NoteEntry.withImportedImageAttachment(
                                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text(attachment.displayName, style = MaterialTheme.typography.titleMedium)
                                 Text(attachment.mimeType)
-                                Text("使用下方打开文件按钮")
+                                if (!attachment.isKnowledgeWordDocument()) Text("使用下方打开文件按钮")
                             }
                         } else if (bitmap != null) {
                             Image(
@@ -351,7 +352,13 @@ internal fun NoteEntry.withImportedImageAttachment(
                         }"####)?;
             replace_once(&mut source, r####"                    PhysicalButton(
                         label = "保存",
-                        icon = Icons.Rounded.SaveAlt,"####, r####"                    if (currentAttachment.kind != NoteAttachmentKind.IMAGE) {
+                        icon = Icons.Rounded.SaveAlt,"####, r####"                    if (currentAttachment.isKnowledgeWordDocument()) {
+                        if (note != null && note.encryption == null) {
+                            androidx.compose.runtime.key(workspaceKey, note.id, currentAttachment) {
+                                KnowledgeWordPreviewAction(enabled = true, attachment = currentAttachment)
+                            }
+                        }
+                    } else if (currentAttachment.kind != NoteAttachmentKind.IMAGE) {
                         PhysicalButton(
                             label = "打开文件",
                             icon = Icons.Rounded.Collections,

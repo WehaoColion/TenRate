@@ -2,6 +2,7 @@
 use std::{collections::HashSet, io::{Cursor, Read, Write}, ops::Range};
 use quick_xml::{events::Event, name::ResolveResult, reader::NsReader};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use xml::reader::{EventReader, XmlEvent};
 
 const MAX_PACKAGE: usize = 32 * 1024 * 1024;
@@ -17,7 +18,7 @@ const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/m
 const STRICT_WORD_NS: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum WordError { Bounds, Package, UnsafePart, Xml, Unsupported }
+pub enum WordError { Bounds, Package, Integrity, UnsafePart, Xml, Unsupported }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct WordPreview {
@@ -40,6 +41,14 @@ pub fn preview_docx(bytes: &[u8]) -> Result<WordPreview, WordError> {
         }
     }
     Ok(preview)
+}
+
+fn preview_verified_docx(bytes: &[u8], expected_sha256: &str) -> Result<WordPreview, WordError> {
+    if bytes.is_empty() || bytes.len() > MAX_PACKAGE { return Err(WordError::Bounds); }
+    if expected_sha256.len() != 64 || !expected_sha256.eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(bytes))) {
+        return Err(WordError::Integrity);
+    }
+    preview_docx(bytes)
 }
 
 struct WordPackage<'a> {
@@ -586,15 +595,23 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_ui_KnowledgeWordPreviewBridge_
 // The Android preview returns bounded text and the eligible paragraph indices.
 #[no_mangle]
 pub extern "system" fn Java_com_ofairyo_gridtimer_ui_KnowledgeWordPreviewBridge_nativePreview(
-    env: jni::JNIEnv,
+    mut env: jni::JNIEnv,
     _class: jni::objects::JClass,
     input: jni::objects::JByteArray,
+    attachment_sha256: jni::objects::JString,
 ) -> jni::sys::jstring {
     let Ok(length) = env.get_array_length(&input) else { return std::ptr::null_mut() };
     if length <= 0 || length as usize > MAX_PACKAGE { return std::ptr::null_mut(); }
     let Ok(bytes) = env.convert_byte_array(&input) else { return std::ptr::null_mut() };
+    let expected = if attachment_sha256.is_null() { None } else {
+        let Ok(value) = env.get_string(&attachment_sha256) else { return std::ptr::null_mut() };
+        Some(String::from(value))
+    };
     let result = std::panic::catch_unwind(|| {
-        let preview = preview_docx(&bytes).ok()?;
+        let preview = match expected.as_deref() {
+            Some(expected) => preview_verified_docx(&bytes, expected),
+            None => preview_docx(&bytes),
+        }.ok()?;
         if preview.paragraphs.len() > 4_000 ||
             preview.paragraphs.iter().map(String::len).sum::<usize>() > 512 * 1024 {
             return None;
@@ -632,6 +649,17 @@ mod tests {
         let preview = preview_docx(&package(xml, None)).unwrap();
         assert_eq!(preview.paragraphs, vec![" 中文 & A \tB\n下一行", ""]);
         assert!(preview.text_only);
+    }
+
+    #[test]
+    fn attachment_preview_rejects_replaced_bytes_and_missing_media_digest() {
+        let body = |text: &str| format!(r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>"#);
+        let original = package(&body("Original"), None);
+        let replaced = package(&body("Replaced"), None);
+        let digest = format!("{:x}", Sha256::digest(&original));
+        assert_eq!(preview_verified_docx(&original, &digest).unwrap().paragraphs, vec!["Original"]);
+        assert_eq!(preview_verified_docx(&replaced, &digest), Err(WordError::Integrity));
+        assert_eq!(preview_verified_docx(&original, ""), Err(WordError::Integrity));
     }
 
     #[test]

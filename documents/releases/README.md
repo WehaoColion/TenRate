@@ -1,3 +1,5 @@
+[Android 3.0.2.128 知识页内打开 Word 附件](android/release_notes_v3.0.2.128.md)。
+
 [Android 3.0.2.127 短暂写锁竞争时恢复保存](android/release_notes_v3.0.2.127.md)。
 
 [Android 3.0.2.126 复用知识目录界面](android/release_notes_v3.0.2.126.md)。

@@ -1,3 +1,4 @@
+// v3.0.2.128 - Open verified Word attachments from the owning knowledge page.
 // v3.0.2.126 - Retain the directory surface and title layer across folder changes.
 // v3.0.2.124 - Group the archive actions by priority and localize the utility row.
 // v3.0.2.123 - Expose stable Word action targets for the signed APK acceptance probe.
@@ -939,12 +940,12 @@ private object KnowledgeWordPreviewBridge {
     private val available by lazy {
         runCatching { System.loadLibrary("gridtimer_native") }.isSuccess
     }
-    @JvmStatic private external fun nativePreview(input: ByteArray): String?
+    @JvmStatic private external fun nativePreview(input: ByteArray, attachmentSha256: String?): String?
     @JvmStatic private external fun nativeCreateTextCopy(input: ByteArray): ByteArray?
     @JvmStatic private external fun nativeCreateTextPdf(input: ByteArray): ByteArray?
     @JvmStatic private external fun nativeCreateFormattedCopy(source: ByteArray, changes: ByteArray): ByteArray?
-    fun preview(input: ByteArray): String? =
-        if (available) nativePreview(input) else null
+    fun preview(input: ByteArray, attachmentSha256: String?): String? =
+        if (available) nativePreview(input, attachmentSha256) else null
     fun createTextCopy(input: ByteArray): ByteArray? =
         if (available) nativeCreateTextCopy(input) else null
     fun createTextPdf(input: ByteArray): ByteArray? =
@@ -953,8 +954,14 @@ private object KnowledgeWordPreviewBridge {
         if (available) nativeCreateFormattedCopy(source, changes) else null
 }
 
+private const val KNOWLEDGE_WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+internal fun NoteAttachment.isKnowledgeWordDocument(): Boolean =
+    kind == NoteAttachmentKind.FILE && (mimeType.equals(KNOWLEDGE_WORD_MIME, ignoreCase = true) ||
+        displayName.endsWith(".docx", ignoreCase = true))
+
 private data class KnowledgeWordDocument(
-    val uri: android.net.Uri,
+    val uri: android.net.Uri?,
     val paragraphs: List<String>,
     val editable: Set<Int>,
     val packageBytes: ByteArray
@@ -967,8 +974,9 @@ private fun Modifier.wordDocumentTarget(id: String): Modifier = semantics {
 }
 
 @Composable
-private fun KnowledgeWordPreviewAction(enabled: Boolean) {
+internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttachment? = null) {
     val context = LocalContext.current
+    val workspaceKey = LocalNoteMediaWorkspaceKey.current
     val active = LocalDocumentTransitionActive.current
     val latestEnabled by rememberUpdatedState(enabled && active)
     val latestActive by rememberUpdatedState(active)
@@ -1051,7 +1059,7 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
     }
     val saveCopy = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument(
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            KNOWLEDGE_WORD_MIME)
     ) { uri -> completeExport(uri, "docx") }
     val savePdf = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/pdf")
@@ -1097,52 +1105,59 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
             }
         }
     }
-    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null && latestEnabled && !loading) {
-            closeDocument()
-            loading = true
-            job = scope.launch {
-                try {
-                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        val maximum = 32 * 1024 * 1024
-                        val input = checkNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
-                            val out = java.io.ByteArrayOutputStream()
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                val count = stream.read(buffer)
-                                if (count < 0) break
-                                check(count > 0 && count <= maximum - out.size())
-                                out.write(buffer, 0, count)
-                            }
-                            out.toByteArray()
-                        }
-                        val raw = checkNotNull(KnowledgeWordPreviewBridge.preview(input))
-                        val root = kotlinx.serialization.json.Json.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
-                        val items = root["paragraphs"] as kotlinx.serialization.json.JsonArray
-                        val eligible = root["editable_paragraphs"] as kotlinx.serialization.json.JsonArray
-                        val editable = eligible.map { (it as kotlinx.serialization.json.JsonPrimitive).content.toInt() }.toSet()
-                        KnowledgeWordDocument(uri,
-                            items.map { (it as kotlinx.serialization.json.JsonPrimitive).content },
-                            editable, if (editable.isEmpty()) ByteArray(0) else input)
+    fun openDocument(uri: android.net.Uri?) {
+        if (!latestEnabled || loading) return
+        closeDocument()
+        loading = true
+        job = scope.launch {
+            try {
+                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val stream = if (attachment != null) {
+                        checkNotNull(NoteMediaStore.verifiedAttachmentFile(context, workspaceKey, attachment)).inputStream()
+                    } else {
+                        checkNotNull(context.contentResolver.openInputStream(checkNotNull(uri)))
                     }
-                    if (latestActive) document = result
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    if (latestActive) error = true
-                } finally {
-                    loading = false
+                    val maximum = 32 * 1024 * 1024
+                    val input = stream.use { source ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            check(count > 0 && count <= maximum - out.size())
+                            out.write(buffer, 0, count)
+                        }
+                        out.toByteArray()
+                    }
+                    // The native parser authenticates the exact bytes against the attachment's digest.
+                    val raw = checkNotNull(KnowledgeWordPreviewBridge.preview(input, attachment?.sha256))
+                    val root = kotlinx.serialization.json.Json.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
+                    val items = root["paragraphs"] as kotlinx.serialization.json.JsonArray
+                    val eligible = root["editable_paragraphs"] as kotlinx.serialization.json.JsonArray
+                    val editable = eligible.map { (it as kotlinx.serialization.json.JsonPrimitive).content.toInt() }.toSet()
+                    KnowledgeWordDocument(uri,
+                        items.map { (it as kotlinx.serialization.json.JsonPrimitive).content },
+                        editable, if (editable.isEmpty()) ByteArray(0) else input)
                 }
+                if (latestEnabled) document = result
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (latestEnabled) error = true
+            } finally {
+                loading = false
             }
         }
     }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (attachment == null && uri != null) openDocument(uri) }
     TextButton(enabled = enabled && active && !loading, onClick = {
-        launcher.launch(arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+        if (attachment == null) launcher.launch(arrayOf(KNOWLEDGE_WORD_MIME))
+        else openDocument(null)
     }, colors = ButtonDefaults.textButtonColors(contentColor = knowledgeArchivePalette().ink),
-        modifier = Modifier.heightIn(min = 48.dp).wordDocumentTarget("word_open")) {
+        modifier = Modifier.heightIn(min = 48.dp).wordDocumentTarget(if (attachment == null) "word_open" else "word_open_attachment")) {
         Text(if (loading) "处理中…" else "打开 Word")
     }
     val openedDocument = document
