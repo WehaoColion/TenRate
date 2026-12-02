@@ -1,3 +1,4 @@
+// v3.0.2.126 - Retain the directory surface and title layer across folder changes.
 // v3.0.2.124 - Group the archive actions by priority and localize the utility row.
 // v3.0.2.123 - Expose stable Word action targets for the signed APK acceptance probe.
 // v3.0.2.122 - Edit supported Word paragraphs in a new copy of the source package.
@@ -685,7 +686,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -697,8 +697,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -815,7 +813,9 @@ internal fun KnowledgeObjectGlyph(isFolder: Boolean, modifier: Modifier = Modifi
 }
 @Composable
 private fun KnowledgeBreadcrumbs(index: KnowledgeHierarchy, id: String, onBrowse: (String?) -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    val workspace = LocalNoteMediaWorkspaceKey.current
+    val scroll = key(workspace, id) { rememberScrollState() }
+    Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         TextButton(onClick = { onBrowse(null) }) { Text("全部资料") }
         index.breadcrumbs(id).filterNot { it.id == id }.forEach { node ->
             TextButton(onClick = { onBrowse(node.id) }) { Text("› " + node.title.ifBlank { "无标题" }) }
@@ -1263,7 +1263,7 @@ private fun KnowledgeHierarchyActions(index: KnowledgeHierarchy, parentId: Strin
     } != true
     val canOpenBody = !busy && node?.note != null && onOpenBody != null &&
         index.issues[node.id] != KnowledgeHierarchyIssue.IDENTITY_CONFLICT
-    var managementOpen by remember(parentId) { mutableStateOf(false) }
+    var managementOpen by remember(workspace, parentId) { mutableStateOf(false) }
     LaunchedEffect(busy, node?.writable, parentId) {
         if (busy || node?.writable != true) managementOpen = false
     }
@@ -1290,7 +1290,7 @@ private fun KnowledgeHierarchyActions(index: KnowledgeHierarchy, parentId: Strin
             }
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            KnowledgeWordPreviewAction(enabled = !busy)
+            key(workspace, parentId) { KnowledgeWordPreviewAction(enabled = !busy) }
             if (node != null) {
                 Box {
                     val manage = localizedUiText("管理")
@@ -1486,17 +1486,11 @@ private data class KnowledgeDirectoryDragVisual(
 private class KnowledgeDirectoryMotion(initialOffset: Float) {
     private val translation = Animatable(initialOffset)
 
-    // Sample the spring in drawing so neither the directory composition nor
-    // its measurement runs on every frame. The title needs no separate layer.
-    val titleDraw: Modifier = Modifier.drawWithContent {
-        val offset = size.width * translation.value
-        if (offset == 0f) {
-            drawContent()
-        } else {
-            clipRect {
-                translate(left = offset) { this@drawWithContent.drawContent() }
-            }
-        }
+    // Move the cached title display list by a layer property. A draw modifier
+    // re-recorded the surrounding content on the API 35 simulator.
+    val titleLayer: Modifier = Modifier.graphicsLayer {
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
+        translationX = size.width * translation.value
     }
 
     suspend fun settle(active: Boolean) {
@@ -1538,15 +1532,14 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
         }
     }
     SideEffect { previousParent.set(parentId) }
-    val viewport = Modifier.fillMaxSize().clipToBounds().knowledgeNavigationSurface()
+    val motion = remember(workspace, parentId, initialOffset) { KnowledgeDirectoryMotion(initialOffset) }
+    LaunchedEffect(motion, active) { motion.settle(active) }
+    // The document transition frame owns the opaque window background.
+    val viewport = Modifier.fillMaxSize().clipToBounds()
     Box(if (active) viewport else viewport.clearAndSetSemantics {}) {
-        key(workspace, parentId) {
-            val motion = remember(initialOffset) { KnowledgeDirectoryMotion(initialOffset) }
-            LaunchedEffect(motion, active) { motion.settle(active) }
-            KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,
-                titleMotion = motion.titleDraw,
-                onBack = onBack, onBrowse = onBrowse, onOpen = onOpen, onRequest = onRequest)
-        }
+        KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,
+            titleMotion = motion.titleLayer,
+            onBack = onBack, onBrowse = onBrowse, onOpen = onOpen, onRequest = onRequest)
         if (!active) DocumentEditorInputBarrier()
     }
 }
@@ -1563,7 +1556,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val active = LocalDocumentTransitionActive.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val workerScope = rememberCoroutineScope()
+    val workerScope = key(workspace, parentId) { rememberCoroutineScope() }
     val listState = key(workspace, parentId) { rememberLazyListState() }
     val directoryScope = remember(index, workspace, parentId, active, busy) {
         knowledgeDirectoryOrderScope(index, workspace, parentId, active && !busy)

@@ -153,13 +153,15 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         .and_then(|(_, tail)| tail.split_once("suspend fun settle("))
         .map(|(drawing, _)| drawing)
         .ok_or("Keep the knowledge title drawing in KnowledgeDirectoryMotion")?;
-    if motion.contains(".graphicsLayer") || !motion.contains("Modifier.drawWithContent") {
-        return Err("Draw the title offset in KnowledgeDirectoryMotion.titleDraw; remove the retained graphics layer".into());
+    if !motion.contains("val titleLayer: Modifier = Modifier.graphicsLayer")
+        || !motion.contains("compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto")
+        || motion.contains("drawWithContent") {
+        return Err("Use the retained title layer in KnowledgeDirectoryMotion.titleLayer; avoid per-frame draw recording and forced offscreen buffers".into());
     }
     for required in [
         "size.width * translation.value",
         "translation.animateTo(0f, spring(",
-        "titleMotion = motion.titleDraw",
+        "titleMotion = motion.titleLayer",
         "Row(modifier = titleMotion.fillMaxWidth(),",
     ] {
         if !contents.contains(required) {
@@ -168,6 +170,22 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     }
     if contents.matches("modifier = titleMotion").count() != 1 {
         return Err("Apply titleMotion only to the archive identity row; keep card chrome and action buttons stationary".into());
+    }
+    let browser = contents.split_once("internal fun KnowledgeHierarchyBrowser(")
+        .and_then(|(_, tail)| tail.split_once("private fun KnowledgeHierarchyBrowserFrame("))
+        .map(|(browser, _)| browser)
+        .ok_or("Keep one retained KnowledgeHierarchyBrowserFrame")?;
+    if browser.contains("key(workspace, parentId)") || browser.contains(".knowledgeNavigationSurface()") {
+        return Err("Retain KnowledgeHierarchyBrowserFrame across folders and let the document transition own the background".into());
+    }
+    for route_scope in [
+        "key(workspace, parentId) { rememberCoroutineScope() }",
+        "key(workspace, parentId) { rememberLazyListState() }",
+        "key(workspace, parentId) { KnowledgeWordPreviewAction",
+    ] {
+        if !contents.contains(route_scope) {
+            return Err(format!("Keep directory work and Word state scoped to the current folder: {route_scope}"));
+        }
     }
     let viewport_clips = contents.matches(".clipToBounds()").count();
     if viewport_clips != 1 {
@@ -414,20 +432,30 @@ mod tests {
     }
 
     #[test]
-    fn retained_title_layer_and_whole_card_motion_are_rejected_before_signing() {
-        // 3.0.2.119 retained the translation layer and reported slow draw
-        // command submission on 78 of 114 frames on the API 35 emulator.
-        let start = HIERARCHY_UI_SOURCE.find("    val titleDraw:").unwrap();
+    fn historical_directory_redraw_and_whole_card_motion_are_rejected_before_signing() {
+        // The 3.0.2.121 API 35 comparison measured 87 slow draw submissions
+        // in 95 frames, with the title's offset sampled during drawing.
+        let start = HIERARCHY_UI_SOURCE.find("    val titleLayer:").unwrap();
         let end = start + HIERARCHY_UI_SOURCE[start..].find("    suspend fun settle(").unwrap();
         let mut historical = HIERARCHY_UI_SOURCE.to_owned();
-        historical.replace_range(start..end, r#"    val layer: Modifier = Modifier.graphicsLayer {
-        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
-        translationX = size.width * translation.value
+        historical.replace_range(start..end, r#"    val titleDraw: Modifier = Modifier.drawWithContent {
+        val offset = size.width * translation.value
+        if (offset == 0f) {
+            drawContent()
+        } else {
+            clipRect { translate(left = offset) { this@drawWithContent.drawContent() } }
+        }
     }
 
 "#);
         let error = require_knowledge_motion_architecture(&historical).unwrap_err();
-        assert!(error.contains("remove the retained graphics layer"));
+        assert!(error.contains("Use the retained title layer"));
+        let remount = HIERARCHY_UI_SOURCE.replace(
+            "        KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,",
+            "        key(workspace, parentId) { KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,");
+        assert!(require_knowledge_motion_architecture(&remount).unwrap_err().contains("Retain KnowledgeHierarchyBrowserFrame"));
+        let shared_word_state = HIERARCHY_UI_SOURCE.replace("key(workspace, parentId) { KnowledgeWordPreviewAction", "run { KnowledgeWordPreviewAction");
+        assert!(require_knowledge_motion_architecture(&shared_word_state).unwrap_err().contains("Word state scoped"));
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(

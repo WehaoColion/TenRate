@@ -1,3 +1,5 @@
+[Android 3.0.2.126 复用知识目录界面](android/release_notes_v3.0.2.126.md)。
+
 [Android 3.0.2.125 提高连续按键压测密度](android/release_notes_v3.0.2.125.md)。
 
 [Android 3.0.2.124 整理知识目录操作区](android/release_notes_v3.0.2.124.md)。
