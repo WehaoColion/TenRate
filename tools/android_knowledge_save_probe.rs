@@ -34,6 +34,7 @@
 mod android_ime_paced_text;
 use android_ime_paced_text::ImeStableText;
 mod android_storage_growth_evidence;
+mod android_probe_root;
 mod android_word_acceptance;
 
 use std::{
@@ -105,6 +106,39 @@ fn cmd(args: &[&str]) -> Result<String, String> {
         sleep(Duration::from_millis(350 * (attempt as u64 + 1)));
     }
     unreachable!("at least one ADB attempt")
+}
+// Only the preflight root/UID operations may be retried. Never replay app writes.
+fn ensure_emulator_root() -> Result<(), String> {
+    android_probe_root::ensure_rooted(|args| {
+        use std::process::Stdio;
+        let mut child = Command::new("adb").args(args)
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+            .map_err(|error| error.to_string())?;
+        let started = std::time::Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if started.elapsed() < Duration::from_secs(4) =>
+                    sleep(Duration::from_millis(100)),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("adb readiness command timed out".into());
+                }
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error.to_string());
+                }
+            }
+        }
+        let out = child.wait_with_output().map_err(|error| error.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(format!("adb {args:?}: {} {}", out.status, String::from_utf8_lossy(&out.stderr)))
+        }
+    }, || sleep(Duration::from_secs(1)))
 }
 fn attr(xml: &str, name: &str) -> String {
     let marker = format!("{name}=\"");
@@ -738,8 +772,7 @@ fn padded_history_digest(root: &Path) -> Result<String, String> {
 // Production APK still runs with its normal signature, sandbox and persistence code.
 fn seed_history(root: &Path) -> Result<(), String> {
     cmd(&["shell", "am", "force-stop", PACKAGE])?;
-    cmd(&["root"])?;
-    cmd(&["wait-for-device"])?;
+    ensure_emulator_root()?;
     require_stopped_app()?;
     let current = stopped_sqlite("SELECT COUNT(*) FROM current_snapshot WHERE workspace_key='guest';")?;
     if current != "1" {
@@ -1472,10 +1505,8 @@ fn wait_storage_body(expected: &str, started: std::time::Instant) -> Result<u128
 }
 
 fn storage_growth(root: &Path) -> Result<String, String> {
-    cmd(&["wait-for-device"])?;
+    ensure_emulator_root()?;
     let version = installed_version(&cmd(&["shell", "dumpsys", "package", PACKAGE])?)?;
-    cmd(&["root"])?;
-    cmd(&["wait-for-device"])?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(7));
     directory(root)?;
@@ -1537,8 +1568,7 @@ fn main() {
         cmd(&["wait-for-device"])
             .and_then(|_| cmd(&["shell", "dumpsys", "package", PACKAGE]))
             .and_then(|info| installed_version(&info).map(|_| ()))
-            .and_then(|_| cmd(&["root"]))
-            .and_then(|_| cmd(&["wait-for-device"]))
+            .and_then(|_| ensure_emulator_root())
             .and_then(|_| sticky_blank_body(&path))
             .and_then(|_| sticky_version_pressure(&path, 4))
             .and_then(|plain| sticky_rich_roundtrip(&path, 5).map(|rich| format!("{plain}\n{rich}")))

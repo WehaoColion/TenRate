@@ -9,6 +9,8 @@ mod android_release_identity;
 mod android_directory_evidence;
 #[cfg(test)]
 mod android_fresh_hierarchy;
+#[cfg(test)]
+mod android_probe_root;
 use android_release_identity::{ANDROID_APP_VERSION, ANDROID_RELEASE};
 #[allow(dead_code)]
 mod android_stress_profile;
