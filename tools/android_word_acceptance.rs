@@ -81,11 +81,11 @@ fn pull_file(evidence: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(local)
 }
 
-fn save_download(evidence: &Path, name: &str) -> Result<PathBuf, String> {
+fn save_download(evidence: &Path, name: &str, ready_target: &str) -> Result<PathBuf, String> {
     open_downloads()?;
     tap(&wait_for("DocumentsUI Save", || find(&["Save", "保存"]))?)?;
     // The app unlocks this action after the provider write and byte readback.
-    word_target("word_close")?;
+    word_target(ready_target)?;
     pull_file(evidence, name)
 }
 
@@ -149,7 +149,7 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     let edited = format!("{TITLE}{APPEND}");
     wait_for("edited heading in the preview", || find(&[&edited]))?;
     tap_target("word_save_formatted")?;
-    let copy = save_download(&evidence, EXPORT)?;
+    let copy = save_download(&evidence, EXPORT, "word_close")?;
     capture(&evidence, "03_word_copy_saved");
     let source_part = zip_part(&input, "word/document.xml")?;
     let body = std::str::from_utf8(&source_part).map_err(|e| e.to_string())?;
@@ -172,7 +172,13 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     select_download(EXPORT)?;
     wait_for("heading reopened from the Word copy", || find(&[&edited]))?;
     tap_target("word_save_pdf")?;
-    let pdf = save_download(&evidence, PDF)?;
+    word_target("word_pdf_page_1")?;
+    tap_target("word_pdf_next")?;
+    word_target("word_pdf_page_2")?;
+    capture(&evidence, "04_word_pdf_preview_page_2");
+    tap_target("word_pdf_save")?;
+    let pdf = save_download(&evidence, PDF, "word_pdf_close")?;
+    word_target("word_pdf_share")?;
     let extracted = host(Command::new("pdftotext").args(["-layout", "-enc", "UTF-8"]).arg(&pdf).arg("-"))?;
     let extracted = String::from_utf8(extracted).map_err(|e| e.to_string())?;
     fs::write(evidence.join("pdf_text.txt"), &extracted).map_err(|e| e.to_string())?;
@@ -183,6 +189,7 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
         return Err(format!("An independent PDF reader did not recover all expected text across multiple pages ({pages} pages)"));
     }
     capture(&evidence, "04_word_pdf_saved");
+    tap_target("word_pdf_close")?;
     verify_persisted_attachment(&evidence)?;
-    Ok(format!("Android {version} opened the fixture through DocumentsUI, changed a styled heading, verified the DOCX copy and PDF, and reopened the private page attachment offline after process death and removal of the picker source."))
+    Ok(format!("Android {version} edited a styled heading, verified the DOCX copy, rendered two PDF pages in-app and verified the saved PDF, and reopened the private attachment after process death."))
 }

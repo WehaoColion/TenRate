@@ -1,3 +1,4 @@
+// v3.0.2.129 - Preview generated Word PDFs in-process before saving or sharing.
 // v3.0.2.128 - Open verified Word attachments from the owning knowledge page.
 // v3.0.2.126 - Retain the directory surface and title layer across folder changes.
 // v3.0.2.124 - Group the archive actions by priority and localize the utility row.
@@ -651,6 +652,7 @@ pub const CONTENTS: &str = r####"package com.ofairyo.gridtimer.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -694,6 +696,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
@@ -726,6 +729,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -973,6 +977,109 @@ private fun Modifier.wordDocumentTarget(id: String): Modifier = semantics {
     testTag = id
 }
 
+private data class KnowledgeWordPdfPage(
+    val index: Int,
+    val count: Int,
+    val image: androidx.compose.ui.graphics.ImageBitmap
+)
+
+private fun openGeneratedWordPdf(context: android.content.Context, bytes: ByteArray): android.graphics.pdf.PdfRenderer {
+    val temporary = java.io.File.createTempFile("word-preview-", ".pdf", context.cacheDir)
+    try {
+        temporary.outputStream().use { it.write(bytes) }
+        val descriptor = android.os.ParcelFileDescriptor.open(temporary, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        try {
+            // Keep only an open descriptor for the preview. Nothing is exposed to other apps.
+            check(temporary.delete())
+            return android.graphics.pdf.PdfRenderer(descriptor)
+        } catch (failure: Exception) {
+            runCatching { descriptor.close() }
+            throw failure
+        }
+    } finally {
+        if (temporary.exists()) temporary.delete()
+    }
+}
+
+@Composable
+private fun KnowledgeWordPdfPreview(bytes: ByteArray, saving: Boolean, status: String,
+    onClose: () -> Unit, onSave: () -> Unit, onShare: (() -> Unit)?) {
+    val context = LocalContext.current
+    var requestedPage by remember(bytes) { mutableIntStateOf(0) }
+    var page by remember(bytes) { mutableStateOf<KnowledgeWordPdfPage?>(null) }
+    var failed by remember(bytes) { mutableStateOf(false) }
+    LaunchedEffect(bytes) {
+        var renderer: android.graphics.pdf.PdfRenderer? = null
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                renderer = openGeneratedWordPdf(context, bytes)
+            }
+            val source = checkNotNull(renderer)
+            val count = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                source.pageCount.also { check(it in 1..512) }
+            }
+            snapshotFlow { requestedPage }.collect { index ->
+                page = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    source.openPage(index).use { opened ->
+                        val maxSide = maxOf(opened.width, opened.height)
+                        check(opened.width > 0 && opened.height > 0)
+                        val scale = 1200f / maxSide
+                        val width = (opened.width * scale).roundToInt().coerceAtLeast(1)
+                        val height = (opened.height * scale).roundToInt().coerceAtLeast(1)
+                        val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+                        bitmap.eraseColor(android.graphics.Color.WHITE)
+                        opened.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        KnowledgeWordPdfPage(index, count, bitmap.asImageBitmap())
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+                renderer?.close()
+            }
+        }
+    }
+    val current = page?.takeIf { it.index == requestedPage && !failed }
+    AlertDialog(onDismissRequest = { if (!saving) onClose() },
+        title = { Text("正文 PDF") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.fillMaxWidth().height(340.dp), contentAlignment = Alignment.Center) {
+                    when {
+                        failed -> Text("无法预览此 PDF。")
+                        current == null -> CircularProgressIndicator()
+                        else -> Image(current.image, contentDescription = "PDF ${current.index + 1} / ${current.count}",
+                            modifier = Modifier.fillMaxSize().wordDocumentTarget("word_pdf_page_${current.index + 1}"))
+                    }
+                }
+                if (current != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = !saving && current.index > 0, onClick = { requestedPage-- }) { Text("上一页") }
+                    Text("${current.index + 1} / ${current.count}")
+                    TextButton(enabled = !saving && current.index + 1 < current.count,
+                        modifier = Modifier.wordDocumentTarget("word_pdf_next"), onClick = { requestedPage++ }) { Text("下一页") }
+                }
+                if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            if (!failed) Row {
+                if (onShare != null) TextButton(enabled = !saving,
+                    modifier = Modifier.wordDocumentTarget("word_pdf_share"), onClick = onShare) { Text("分享 PDF") }
+                TextButton(enabled = !saving && current != null,
+                    modifier = Modifier.wordDocumentTarget("word_pdf_save"), onClick = onSave) { Text("保存 PDF") }
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !saving, modifier = Modifier.wordDocumentTarget("word_pdf_close"),
+                onClick = onClose) { Text("返回") }
+        })
+}
+
 @Composable
 internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttachment? = null) {
     val context = LocalContext.current
@@ -987,6 +1094,8 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
     var paragraphDraft by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var edits by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var pendingCopy by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    var pdfPreview by remember { mutableStateOf<ByteArray?>(null) }
+    var pdfShareUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var exportStatus by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -996,6 +1105,8 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
         paragraphDraft = null
         edits = emptyMap()
         pendingCopy = null
+        pdfPreview = null
+        pdfShareUri = null
         exportStatus = ""
         error = false
     }
@@ -1046,7 +1157,10 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                             check(offset == bytes.size)
                         }
                     }
-                    if (latestActive) exportStatus = if (format == "pdf") "正文 PDF 已保存。" else "Word 副本已保存。"
+                    if (latestActive) {
+                        if (format == "pdf") pdfShareUri = uri
+                        exportStatus = if (format == "pdf") "正文 PDF 已保存。" else "Word 副本已保存。"
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -1091,9 +1205,14 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                     }
                 }
                 if (latestActive) {
-                    pendingCopy = format to copy
-                    if (format == "pdf") savePdf.launch("Word_正文.pdf")
-                    else saveCopy.launch(if (preserveFormatting) "Word_编辑副本.docx" else "Word_文字副本.docx")
+                    if (format == "pdf") {
+                        pdfShareUri = null
+                        pdfPreview = copy
+                        loading = false
+                    } else {
+                        pendingCopy = format to copy
+                        saveCopy.launch(if (preserveFormatting) "Word_编辑副本.docx" else "Word_文字副本.docx")
+                    }
                 } else loading = false
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1162,7 +1281,38 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
     }
     val openedDocument = document
     val currentParagraph = paragraphDraft
-    if (active && (openedDocument != null || error)) {
+    val pdf = pdfPreview
+    if (active && pdf != null) {
+        val shareUri = pdfShareUri
+        KnowledgeWordPdfPreview(pdf, saving = loading, status = exportStatus,
+            onClose = { pdfPreview = null; pdfShareUri = null },
+            onSave = {
+                if (latestEnabled && !loading) {
+                    loading = true
+                    exportStatus = ""
+                    pendingCopy = "pdf" to pdf
+                    try {
+                        savePdf.launch("Word_正文.pdf")
+                    } catch (_: Exception) {
+                        pendingCopy = null
+                        loading = false
+                        exportStatus = "副本保存失败，请检查目标文件。"
+                    }
+                }
+            }, onShare = shareUri?.let { uri -> {
+                if (latestEnabled) {
+                    val title = localizedUiText("分享 PDF")
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "application/pdf"
+                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                        clipData = android.content.ClipData.newRawUri(title, uri)
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runCatching { context.startActivity(android.content.Intent.createChooser(send, title)) }
+                        .onFailure { exportStatus = "无法分享此 PDF。" }
+                }
+            } })
+    } else if (active && (openedDocument != null || error)) {
         val contents = remember(openedDocument, edits) {
             openedDocument?.paragraphs.orEmpty().mapIndexed { index, text -> edits[index] ?: text }
         }
