@@ -334,6 +334,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq sqlite3
+          if [ "${{ matrix.history }}" = baseline ]; then
+            sudo apt-get install -y -qq zip unzip poppler-utils
+          fi
       - name: Enable hardware-assisted Android emulator
         shell: bash
         run: |
@@ -357,6 +360,11 @@ jobs:
             set -eu
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             adb install -r signed_apk/tenfold_v*.apk
+            if [ "${{ matrix.history }}" = baseline ]; then
+              adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
+              ./knowledge_save_probe word_evidence --word || touch word_failed
+              adb shell pm clear com.ofairyo.gridtimer
+            fi
             ./document_typing_probe document_typing_evidence || touch document_typing_failed
             adb shell pm clear com.ofairyo.gridtimer
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
@@ -368,10 +376,12 @@ jobs:
             test ! -f document_typing_failed
             test ! -f sticky_newlines_failed
             test ! -f knowledge_save_failed
+            test ! -f word_failed
       - name: Summarize actual simulator acceptance
         if: always()
         shell: bash
         run: |
+          if test -f word_evidence/report.md; then cat word_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
           if test -f document_typing_evidence/report.md; then cat document_typing_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
           if test -f sticky_newline_evidence/report.md; then cat sticky_newline_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
           if test -f knowledge_save_evidence/report.md; then
@@ -385,6 +395,7 @@ jobs:
         with:
           name: android-knowledge-save-and-typing-api${{ matrix.api }}-${{ matrix.history }}-${{ github.sha }}
           path: |
+            word_evidence/
             document_typing_evidence/
             sticky_newline_evidence/
             knowledge_save_evidence/

@@ -1,3 +1,4 @@
+// v3.0.2.123 - Expose stable Word action targets for the signed APK acceptance probe.
 // v3.0.2.122 - Edit supported Word paragraphs in a new copy of the source package.
 // v3.0.2.121 - Translate the directory title during drawing and retain the outer viewport across navigation.
 // v3.0.2.115 - Draw ordinary archive row chrome in the row draw scope, without a separate Surface clip layer.
@@ -706,6 +707,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
@@ -953,6 +956,12 @@ private data class KnowledgeWordDocument(
     val packageBytes: ByteArray
 )
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.wordDocumentTarget(id: String): Modifier = semantics {
+    testTagsAsResourceId = true
+    testTag = id
+}
+
 @Composable
 private fun KnowledgeWordPreviewAction(enabled: Boolean) {
     val context = LocalContext.current
@@ -1128,7 +1137,7 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
     }
     OutlinedButton(enabled = enabled && active && !loading, onClick = {
         launcher.launch(arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
-    }, modifier = Modifier.heightIn(min = 48.dp)) {
+    }, modifier = Modifier.heightIn(min = 48.dp).wordDocumentTarget("word_open")) {
         Text(if (loading) "处理中…" else "打开 Word")
     }
     val openedDocument = document
@@ -1155,7 +1164,8 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                         if (currentParagraph != null) {
                             OutlinedTextField(value = currentParagraph.second,
                                 onValueChange = { paragraphDraft = currentParagraph.first to it; exportStatus = "" },
-                                enabled = canAct, modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 250.dp),
+                                enabled = canAct, modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 250.dp)
+                                    .wordDocumentTarget("word_edit_text"),
                                 label = { Text("段落文字") })
                         } else if (text != null) {
                             Text("文字副本仅包含正文。", style = MaterialTheme.typography.bodySmall)
@@ -1172,7 +1182,7 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                                         if (openedDocument != null && i in openedDocument.editable) {
                                             TextButton(enabled = canAct, onClick = {
                                                 paragraphDraft = i to contents[i]; exportStatus = ""
-                                            }, modifier = Modifier.semantics {
+                                            }, modifier = Modifier.wordDocumentTarget("word_edit_paragraph_$i").semantics {
                                                 contentDescription = "修改第 ${i + 1} 段"
                                             }) { Text("修改文字") }
                                         }
@@ -1188,7 +1198,8 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                 if (!error) Column(horizontalAlignment = Alignment.End) {
                     if (currentParagraph != null) {
                         val (index, text) = currentParagraph
-                        TextButton(enabled = canAct && '\n' !in text && '\t' !in text, onClick = {
+                        TextButton(enabled = canAct && '\n' !in text && '\t' !in text,
+                            modifier = Modifier.wordDocumentTarget("word_edit_done"), onClick = {
                             edits = if (text == openedDocument?.paragraphs?.get(index)) edits - index
                                 else edits + (index to text)
                             paragraphDraft = null
@@ -1196,7 +1207,8 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                     } else {
                         if (draft == null) {
                             if (edits.isNotEmpty()) {
-                                TextButton(enabled = canAct, onClick = {
+                                TextButton(enabled = canAct,
+                                    modifier = Modifier.wordDocumentTarget("word_save_formatted"), onClick = {
                                     startExport("", "docx", preserveFormatting = true)
                                 }) { Text("保留格式另存") }
                             }
@@ -1208,14 +1220,14 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                                 draft?.let { startExport(it, "docx") }
                             }) { Text("另存为 Word") }
                         }
-                        TextButton(enabled = canAct, onClick = {
+                        TextButton(enabled = canAct, modifier = Modifier.wordDocumentTarget("word_save_pdf"), onClick = {
                             startExport(draft ?: contents.joinToString("\n"), "pdf")
                         }) { Text("正文转 PDF") }
                     }
                 }
             },
             dismissButton = {
-                TextButton(enabled = !loading, onClick = {
+                TextButton(enabled = !loading, modifier = Modifier.wordDocumentTarget("word_close"), onClick = {
                     when {
                         currentParagraph != null -> paragraphDraft = null
                         draft != null -> draft = null

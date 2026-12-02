@@ -33,6 +33,7 @@
 mod android_ime_paced_text;
 use android_ime_paced_text::ImeStableText;
 mod android_storage_growth_evidence;
+mod android_word_acceptance;
 
 use std::{
     env, fs,
@@ -75,6 +76,8 @@ const DIAGNOSTIC_LOG: &str = "/data/user/0/com.ofairyo.gridtimer/files/diagnosti
 struct Node {
     label: String,
     description: String,
+    resource_id: String,
+    enabled: bool,
     class_name: String,
     bounds: [i32; 4],
 }
@@ -119,6 +122,8 @@ fn elements(xml: &str) -> Vec<Node> {
         Some(Node {
             label: attr(head, "text"),
             description: attr(head, "content-desc"),
+            resource_id: attr(head, "resource-id"),
+            enabled: attr(head, "enabled") == "true",
             class_name: attr(head, "class"),
             bounds: [bounds[0], bounds[1], bounds[2], bounds[3]],
         })
@@ -1525,6 +1530,8 @@ fn main() {
     let mode = env::args().nth(2);
     let result = if mode.as_deref() == Some("--storage-growth") {
         storage_growth(&path)
+    } else if mode.as_deref() == Some("--word") {
+        android_word_acceptance::run(&path)
     } else if mode.as_deref() == Some("--sticky-newlines") {
         // Standalone signed APK regression on clean state, before heavy load.
         // Still exercises real editing, four version commits (one competing

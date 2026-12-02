@@ -1,0 +1,153 @@
+//! Exercise a signed APK through the knowledge directory and DocumentsUI.
+use super::{capture, cmd, directory, dump, elements, find, installed_version, tap, Node, ACTIVITY, PACKAGE};
+use std::{fs, path::{Path, PathBuf}, process::Command, thread::sleep, time::{Duration, Instant}};
+
+const INPUT: &str = "tenrate_word_fixture.docx";
+const EXPORT: &str = "Word_编辑副本.docx";
+const PDF: &str = "Word_正文.pdf";
+const TITLE: &str = "2894061935";
+const APPEND: &str = "7062108";
+const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+fn wait_for(description: &str, mut lookup: impl FnMut() -> Result<Option<Node>, String>) -> Result<Node, String> {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(25) {
+        if let Some(node) = lookup()? { return Ok(node); }
+        sleep(Duration::from_millis(400));
+    }
+    Err(format!("Word acceptance could not find {description}"))
+}
+
+fn word_target(id: &str) -> Result<Node, String> {
+    wait_for(id, || {
+        Ok(elements(&dump()?).into_iter().find(|node| {
+            let id_matches = node.resource_id.rsplit('/').next() == Some(id);
+            id_matches && node.enabled && node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1]
+        }))
+    })
+}
+
+fn tap_target(id: &str) -> Result<(), String> {
+    tap(&word_target(id)?)
+}
+
+fn host(command: &mut Command) -> Result<Vec<u8>, String> {
+    let result = command.output().map_err(|e| format!("{command:?}: {e}"))?;
+    if !result.status.success() {
+        return Err(format!("{command:?}: {}", String::from_utf8_lossy(&result.stderr)));
+    }
+    Ok(result.stdout)
+}
+
+fn make_fixture(evidence: &Path) -> Result<PathBuf, String> {
+    let root = evidence.join("fixture");
+    fs::create_dir_all(root.join("word/_rels")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(root.join("_rels")).map_err(|e| e.to_string())?;
+    let body = (1..=96).map(|i| format!("<w:p><w:r><w:t>History sample {i:03}</w:t></w:r></w:p>")).collect::<String>();
+    let parts = [
+        ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#.to_owned()),
+        ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
+        ("word/_rels/document.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_owned()),
+        ("word/styles.xml", format!(r#"<w:styles xmlns:w="{WORD_NS}"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style></w:styles>"#)),
+        ("word/document.xml", format!(r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>{TITLE}</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2600"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>证据表格 Table207</w:t></w:r></w:p></w:tc></w:tr></w:tbl>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>"#)),
+    ];
+    for (name, text) in &parts { fs::write(root.join(name), text).map_err(|e| e.to_string())?; }
+    let input = evidence.join(INPUT);
+    let mut zip = Command::new("zip");
+    zip.current_dir(&root).args(["-q", "-X"]).arg(&input).args(parts.iter().map(|(name, _)| name));
+    host(&mut zip)?;
+    Ok(input)
+}
+
+fn open_downloads() -> Result<(), String> {
+    let navigator = wait_for("DocumentsUI location menu", || {
+        find(&["Show roots", "Show navigation drawer", "显示根目录", "显示导航抽屉"])
+    })?;
+    tap(&navigator)?;
+    tap(&wait_for("Downloads", || find(&["Downloads", "下载"]))?)
+}
+
+fn select_download(name: &str) -> Result<(), String> {
+    if let Some(node) = find(&[name])? { return tap(&node); }
+    open_downloads()?;
+    tap(&wait_for(name, || find(&[name]))?)
+}
+
+fn pull_file(evidence: &Path, name: &str) -> Result<PathBuf, String> {
+    let remote = format!("/sdcard/Download/{name}");
+    let local = evidence.join(name);
+    cmd(&["pull", &remote, local.to_str().ok_or("Word evidence path is not UTF-8")?])?;
+    Ok(local)
+}
+
+fn save_download(evidence: &Path, name: &str) -> Result<PathBuf, String> {
+    open_downloads()?;
+    tap(&wait_for("DocumentsUI Save", || find(&["Save", "保存"]))?)?;
+    // The app unlocks this action after the provider write and byte readback.
+    word_target("word_close")?;
+    pull_file(evidence, name)
+}
+
+fn zip_part(path: &Path, name: &str) -> Result<Vec<u8>, String> {
+    // unzip interprets square brackets as patterns, so escape the [ in OPC's name.
+    let name = if name == "[Content_Types].xml" { "[[]Content_Types].xml" } else { name };
+    host(Command::new("unzip").arg("-p").arg(path).arg(name))
+}
+
+pub(super) fn run(root: &Path) -> Result<String, String> {
+    let evidence = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let input = make_fixture(&evidence)?;
+    let before = fs::read(&input).map_err(|e| e.to_string())?;
+    cmd(&["wait-for-device"])?;
+    let version = installed_version(&cmd(&["shell", "dumpsys", "package", PACKAGE])?)?;
+    cmd(&["shell", "mkdir", "-p", "/sdcard/Download"])?;
+    cmd(&["push", input.to_str().ok_or("Word fixture path is not UTF-8")?, &format!("/sdcard/Download/{INPUT}")])?;
+    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
+    directory(&evidence)?;
+    tap_target("word_open")?;
+    select_download(INPUT)?;
+    tap_target("word_edit_paragraph_0")?;
+    tap_target("word_edit_text")?;
+    cmd(&["shell", "input", "keyevent", "KEYCODE_MOVE_END"])?;
+    cmd(&["shell", "input", "text", APPEND])?;
+    cmd(&["shell", "input", "keyevent", "KEYCODE_BACK"])?;
+    tap_target("word_edit_done")?;
+    let edited = format!("{TITLE}{APPEND}");
+    wait_for("edited heading in the preview", || find(&[&edited]))?;
+    tap_target("word_save_formatted")?;
+    let copy = save_download(&evidence, EXPORT)?;
+    capture(&evidence, "03_word_copy_saved");
+    let source_part = zip_part(&input, "word/document.xml")?;
+    let body = std::str::from_utf8(&source_part).map_err(|e| e.to_string())?;
+    let expected = body.replacen(TITLE, &edited, 1);
+    if zip_part(&copy, "word/document.xml")? != expected.as_bytes() {
+        return Err("Word copy changed bytes outside the selected heading or lost authored text".into());
+    }
+    for part in ["[Content_Types].xml", "_rels/.rels", "word/_rels/document.xml.rels", "word/styles.xml"] {
+        if zip_part(&copy, part)? != zip_part(&input, part)? {
+            return Err(format!("Word copy changed unchanged package part {part}"));
+        }
+    }
+    let copied_original = pull_file(&evidence.join("fixture"), INPUT)?;
+    if fs::read(copied_original).map_err(|e| e.to_string())? != before {
+        return Err("Opening and editing Word modified the original file".into());
+    }
+
+    tap_target("word_close")?;
+    tap_target("word_open")?;
+    select_download(EXPORT)?;
+    wait_for("heading reopened from the Word copy", || find(&[&edited]))?;
+    tap_target("word_save_pdf")?;
+    let pdf = save_download(&evidence, PDF)?;
+    let extracted = host(Command::new("pdftotext").args(["-layout", "-enc", "UTF-8"]).arg(&pdf).arg("-"))?;
+    let extracted = String::from_utf8(extracted).map_err(|e| e.to_string())?;
+    fs::write(evidence.join("pdf_text.txt"), &extracted).map_err(|e| e.to_string())?;
+    let compact: String = extracted.chars().filter(|c| !c.is_whitespace()).collect();
+    let pages = extracted.split('\u{c}').filter(|page| !page.trim().is_empty()).count();
+    if pages < 2 || !compact.contains(&edited) || !compact.contains("证据表格Table207")
+        || !compact.contains("Historysample096") {
+        return Err(format!("An independent PDF reader did not recover all expected text across multiple pages ({pages} pages)"));
+    }
+    capture(&evidence, "04_word_pdf_saved");
+    Ok(format!("Android {version} opened the fixture through DocumentsUI, changed a styled heading, saved and reopened a verified DOCX copy, and exported a PDF that an independent reader opened."))
+}
