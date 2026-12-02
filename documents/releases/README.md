@@ -1,3 +1,5 @@
+[Android 3.0.2.131 修复 Word PDF 分享编译失败](android/release_notes_v3.0.2.131.md)。
+
 [Android 3.0.2.130 修复 GitHub 模拟器启动验收](android/release_notes_v3.0.2.130.md)。
 
 [Android 3.0.2.129 Word 正文 PDF 翻页预览](android/release_notes_v3.0.2.129.md)。

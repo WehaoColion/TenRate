@@ -1,3 +1,4 @@
+// v3.0.2.131 - Resolve PDF share localization during composition, never in the click callback.
 // v3.0.2.129 - Preview generated Word PDFs in-process before saving or sharing.
 // v3.0.2.128 - Open verified Word attachments from the owning knowledge page.
 // v3.0.2.126 - Retain the directory surface and title layer across folder changes.
@@ -1284,6 +1285,7 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
     val pdf = pdfPreview
     if (active && pdf != null) {
         val shareUri = pdfShareUri
+        val shareTitle = localizedUiText("分享 PDF")
         KnowledgeWordPdfPreview(pdf, saving = loading, status = exportStatus,
             onClose = { pdfPreview = null; pdfShareUri = null },
             onSave = {
@@ -1301,14 +1303,13 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                 }
             }, onShare = shareUri?.let { uri -> {
                 if (latestEnabled) {
-                    val title = localizedUiText("分享 PDF")
                     val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                         type = "application/pdf"
                         putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                        clipData = android.content.ClipData.newRawUri(title, uri)
+                        clipData = android.content.ClipData.newRawUri(shareTitle, uri)
                         addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    runCatching { context.startActivity(android.content.Intent.createChooser(send, title)) }
+                    runCatching { context.startActivity(android.content.Intent.createChooser(send, shareTitle)) }
                         .onFailure { exportStatus = "无法分享此 PDF。" }
                 }
             } })
