@@ -1,3 +1,4 @@
+// v3.0.2.119 - Check the live draft contract on the complete generated editor.
 // v3.0.2.38 - Compose component-local hook and production source-generation regression.
 // v3.0.2.33 - Canonical Android release identity and checked update history.
 // v3.0.2.3 - Bound the sticky home preview through the Rust-generated UI.
@@ -1010,6 +1011,30 @@ mod tests {
             assert!(!editor.contains("onTextChanged(textFieldState.copy(composition = null))"));
             assert!(editor.contains("document_body_cursor_"));
             assert!(editor.contains("KeyboardOptions(autoCorrect = false)"));
+            // 3.0.2.118 regression: the early typing fixture does not run
+            // project_after_debounce. Only the release pipeline owns the
+            // complete workspace/restore gates and the final draft projection.
+            let capture_marker = "fun captureLiveDocumentDraft(): NoteEntry {";
+            assert_eq!(editor.matches(capture_marker).count(), 1,
+                "Release editor must have exactly one live draft capture");
+            let (before_capture, after_capture) = editor.split_once(capture_marker)
+                .expect("Run project_after_debounce in the release source pipeline");
+            assert!(!before_capture.contains("captureLiveDocumentDraft()"),
+                "Declare the live draft before any caller");
+            let (capture, consumers) = after_capture.split_once("\n    }")
+                .expect("Live draft capture body");
+            assert!(capture.contains("pinned = pinned, folderId = folderId"));
+            assert!(capture.contains("blocks = materializedTextBlocks()"));
+            assert!(capture.contains("title = titleText"));
+            assert!(capture.contains("accentSeed = accentSeed"));
+            let (autosave, preview) = consumers.split_once("val previewNote by remember(editorSession)")
+                .expect("Preview must use the live draft projection");
+            assert!(autosave.contains("val draft = captureLiveDocumentDraft()"));
+            assert!(autosave.contains("folderId == draft.folderId"));
+            assert!(!autosave.contains("folderId == base.folderId"));
+            assert!(autosave.contains("materializedTextBlocks() == draft.document.blocks"));
+            assert!(preview.contains("val draft = captureLiveDocumentDraft()"));
+            assert!(preview.contains("draft.document.toStorageContent()"));
             // The actual release pipeline must preserve the insertion action
             // when attachment support and the image insertion transform compose.
             assert_eq!(editor.matches("onInsertAfter = { insertTextBlockAfter(block.id) }").count(), 1);

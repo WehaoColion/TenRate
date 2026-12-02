@@ -1,3 +1,4 @@
+// v3.0.2.119 - Verify late draft projection in the actual release pipeline, not the early transform fixture.
 // v3.0.2.118 - One live draft snapshot for autosave and explicit document actions.
 // v3.0.2.111 - Measure emulator input at the physical-key boundary and preserve pre-edit undo content.
 // v3.0.2.110 - Read the live field directly at the leaf editor and avoid rebuilding Markdown derivations on each key.
@@ -424,13 +425,10 @@ mod tests {
         assert!(output.contains(".heightIn(min = 36.dp)"));
         assert!(output.contains("height = if (block.type == NoteBlockType.TEXT) 30.dp else 44.dp"));
         assert!(!output.contains(".animateItemPlacement()"));
-        let capture = output.find("fun captureLiveDocumentDraft(): NoteEntry").unwrap();
-        let autosave = output.find("val draft = captureLiveDocumentDraft()").unwrap();
-        assert!(capture < autosave);
-        assert!(LIVE_DOCUMENT_DRAFT.contains("pinned = pinned, folderId = folderId"));
-        assert!(LIVE_DOCUMENT_DRAFT.contains("blocks = materializedTextBlocks()"));
-        assert!(AUTOSAVE_AND_PREVIEW.contains("folderId == draft.folderId"));
-        assert!(!AUTOSAVE_AND_PREVIEW.contains("folderId == base.folderId"));
+        // Late draft projection requires workspace handoff and restore gates.
+        // Its contract is verified against the actual generated release editor
+        // by production_base_source_pipeline_generates_release_editor_and_database.
+        // This fixture deliberately covers only the early typing transform.
         assert_eq!(render("other.kt", &output).unwrap(), output);
         assert!(render(SCREEN, &output).is_err());
     }
