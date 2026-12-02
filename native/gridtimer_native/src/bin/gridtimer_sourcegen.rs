@@ -1035,6 +1035,18 @@ mod tests {
             assert!(autosave.contains("materializedTextBlocks() == draft.document.blocks"));
             assert!(preview.contains("val draft = captureLiveDocumentDraft()"));
             assert!(preview.contains("draft.document.toStorageContent()"));
+            // The production editor and its Activity must both expose the
+            // non-consuming aggregate; the body focus boundary is distinct
+            // from the whole-session counter (numeric titles are allowed).
+            let activity = fs::read_to_string(root.join("com/ofairyo/gridtimer/MainActivity.kt"))?;
+            assert_eq!(activity.matches("override fun dispatchKeyEvent(").count(), 1);
+            assert!(activity.contains("EmulatorNumericInputAudit.observe(event)\n        return super.dispatchKeyEvent(event)"));
+            assert!(activity.contains("if (enabled && event.action == android.view.KeyEvent.ACTION_DOWN"));
+            assert!(activity.contains("if (owner != block) return"));
+            assert!(editor.contains("windowBodyAudit?.focused(block.id)"));
+            assert!(editor.contains("windowBodyAudit?.blurred(block.id)"));
+            assert!(editor.contains("bodyFocusedActivityNumericDowns="));
+            assert!(editor.contains("activitySessionNumericDowns="));
             // The actual release pipeline must preserve the insertion action
             // when attachment support and the image insertion transform compose.
             assert_eq!(editor.matches("onInsertAfter = { insertTextBlockAfter(block.id) }").count(), 1);

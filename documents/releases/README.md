@@ -1,3 +1,5 @@
+[Android 3.0.2.120 输入分发双边界取证](android/release_notes_v3.0.2.120.md)。
+
 [Android 3.0.2.119 修复完整生成流程回归验收](android/release_notes_v3.0.2.119.md)。
 
 [Android 3.0.2.118 实时文档草稿统一捕获](android/release_notes_v3.0.2.118.md)。

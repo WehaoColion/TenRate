@@ -1,3 +1,4 @@
+// v3.0.2.120 - Distinguish activity dispatch from body preview input without consuming any key.
 // v3.0.2.119 - Verify late draft projection in the actual release pipeline, not the early transform fixture.
 // v3.0.2.118 - One live draft snapshot for autosave and explicit document actions.
 // v3.0.2.111 - Measure emulator input at the physical-key boundary and preserve pre-edit undo content.
@@ -161,6 +162,10 @@ pub fn render(path: &str, input: &str) -> Result<String, String> {
 
 // Apply to the fully assembled editor, after its workspace handoff and restore gates.
 pub fn project_after_debounce(path: &str, source: &mut String) -> Result<(), String> {
+    if path == "com/ofairyo/gridtimer/MainActivity.kt" {
+        replace_once(source, "class MainActivity : AppCompatActivity() {", ACTIVITY_INPUT_AUDIT)?;
+        return Ok(());
+    }
     if path != SCREEN { return Ok(()); }
     let effect = source.find("        if (hierarchyHandedOff || isSavingDraft || pendingRevisionRestore != null) return@LaunchedEffect")
         .ok_or("missing document autosave effect")?;
@@ -209,6 +214,7 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
     replace_once(source, "                onFocused = { activeTextBlockId = block.id },",
         r#"                onFocused = { activeTextBlockId = block.id },
                 onCompositionCommit = {
+                    windowBodyAudit?.blurred(block.id)
                     if (documentTransitionActive && !isSavingDraft) {
                         val latest = textFieldStates[block.id]
                         if (latest?.composition != null) {
@@ -226,7 +232,7 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         "                                    } else {\n                                        onCompositionCommit()\n                                    }")?;
     // Observe the physical input boundary without consuming or replaying keys.
     replace_once(source, "                onFocused = { activeTextBlockId = block.id },",
-        "                onFocused = { activeTextBlockId = block.id },\n                onNumericKeyDown = { if (auditPhysicalKeys) editorPhysicalKeyDowns[0]++ },")?;
+        "                onFocused = { activeTextBlockId = block.id; windowBodyAudit?.focused(block.id) },\n                onNumericKeyDown = { if (auditPhysicalKeys) editorPhysicalKeyDowns[0]++ },")?;
     replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
         "    onCompositionCommit: () -> Unit,",
         "    onCompositionCommit: () -> Unit,\n    onNumericKeyDown: () -> Unit,")?;
@@ -241,7 +247,10 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         r#"        android.util.Log.i("NoteSaveLatency", "phase=document_exit_requested")"#,
         r#"        android.util.Log.i("NoteSaveLatency", "phase=document_exit_requested")
         if (auditPhysicalKeys) android.util.Log.i("NoteSaveLatency",
-            "phase=document_exit_input_boundary numericKeyDowns=${editorPhysicalKeyDowns[0]}")"#)?;
+            "phase=document_exit_input_boundary numericKeyDowns=${editorPhysicalKeyDowns[0]} " +
+                "bodyFocusedActivityNumericDowns=${windowBodyAudit?.count() ?: -1L} " +
+                "bodyFocusSegments=${windowBodyAudit?.segments ?: 0} " +
+                "activitySessionNumericDowns=${com.ofairyo.gridtimer.EmulatorNumericInputAudit.numericDowns - activityInputBaseline}")"#)?;
     // Hardware Backspace must be authorized by the live editor field, not
     // the block's last composed selection. Reject events from removed blocks.
     replace_once(source, "                onMergeBackward = { mergeTextBlockBackward(block.id) },",
@@ -273,8 +282,12 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         r#"    val reconciledBlocks = remember(editorSession) { java.util.concurrent.atomic.AtomicReference<List<NoteBlock>?>() }
     val lastTextIndex = remember(editorSession) { intArrayOf(-1) }
     // Emulator-only aggregate: no key values, text, IDs or per-key logging.
-    val auditPhysicalKeys = remember { android.os.Build.HARDWARE == "ranchu" || android.os.Build.HARDWARE == "goldfish" }
+    val auditPhysicalKeys = remember { com.ofairyo.gridtimer.EmulatorNumericInputAudit.enabled }
     val editorPhysicalKeyDowns = remember(editorSession) { longArrayOf(0L) }
+    val activityInputBaseline = remember(editorSession) { com.ofairyo.gridtimer.EmulatorNumericInputAudit.numericDowns }
+    val windowBodyAudit = remember(editorSession) {
+        if (auditPhysicalKeys) com.ofairyo.gridtimer.EmulatorBodyInputWindow() else null
+    }
 
     fun ensureTextStates(currentBlocks: List<NoteBlock>) {"#)?;
     replace_once(source, "    LaunchedEffect(blocks) {\n        ensureTextStates(blocks)\n    }",
@@ -316,6 +329,55 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         "        saveRequestGeneration += 1L\n        saveState = DocumentEditorSaveState.SAVING\n        titleText = nextTitle")?;
     Ok(())
 }
+
+// Counts are main-thread, process-local and emulator-only. No text or individual
+// key values are retained. Activity dispatch is downstream of system/IME
+// routing; it is not proof that every injected key reached the app window.
+const ACTIVITY_INPUT_AUDIT: &str = r#"internal object EmulatorNumericInputAudit {
+    val enabled = android.os.Build.HARDWARE == "ranchu" || android.os.Build.HARDWARE == "goldfish"
+    var numericDowns: Long = 0L
+        private set
+
+    fun observe(event: android.view.KeyEvent) {
+        if (enabled && event.action == android.view.KeyEvent.ACTION_DOWN &&
+            event.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {
+            numericDowns++
+        }
+    }
+}
+
+// Per-editor focus intervals exclude title digits and other windows when the
+// body is not focused. A late blur from another block cannot close this one.
+internal class EmulatorBodyInputWindow {
+    private var owner: String? = null
+    private var start: Long = 0L
+    private var total: Long = 0L
+    var segments: Int = 0
+        private set
+
+    fun focused(block: String) {
+        if (owner == block) return
+        if (owner != null) total += EmulatorNumericInputAudit.numericDowns - start
+        owner = block
+        start = EmulatorNumericInputAudit.numericDowns
+        segments++
+    }
+
+    fun blurred(block: String) {
+        if (owner != block) return
+        total += EmulatorNumericInputAudit.numericDowns - start
+        owner = null
+    }
+
+    fun count(): Long = total + if (owner == null) 0L else EmulatorNumericInputAudit.numericDowns - start
+}
+
+class MainActivity : AppCompatActivity() {
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        EmulatorNumericInputAudit.observe(event)
+        return super.dispatchKeyEvent(event)
+    }
+"#;
 
 const LIVE_DOCUMENT_DRAFT: &str = r#"    fun captureLiveDocumentDraft(): NoteEntry {
         val base = latestNote
