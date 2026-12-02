@@ -1,3 +1,4 @@
+// v3.0.2.124 - Group the archive actions by priority and localize the utility row.
 // v3.0.2.123 - Expose stable Word action targets for the signed APK acceptance probe.
 // v3.0.2.122 - Edit supported Word paragraphs in a new copy of the source package.
 // v3.0.2.121 - Translate the directory title during drawing and retain the outer viewport across navigation.
@@ -678,6 +679,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
+import androidx.compose.material3.Text as MaterialText
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -709,6 +711,8 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.style.TextAlign
+import com.ofairyo.gridtimer.i18n.localizedUiText
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
@@ -810,12 +814,12 @@ internal fun KnowledgeObjectGlyph(isFolder: Boolean, modifier: Modifier = Modifi
     })
 }
 @Composable
-private fun KnowledgeBreadcrumbs(index: KnowledgeHierarchy, id: String?, onBrowse: (String?) -> Unit) {
+private fun KnowledgeBreadcrumbs(index: KnowledgeHierarchy, id: String, onBrowse: (String?) -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         TextButton(onClick = { onBrowse(null) }) { Text("全部资料") }
-        id?.let { index.breadcrumbs(it).forEach { node ->
+        index.breadcrumbs(id).filterNot { it.id == id }.forEach { node ->
             TextButton(onClick = { onBrowse(node.id) }) { Text("› " + node.title.ifBlank { "无标题" }) }
-        } }
+        }
     }
 }
 
@@ -1135,9 +1139,10 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
             }
         }
     }
-    OutlinedButton(enabled = enabled && active && !loading, onClick = {
+    TextButton(enabled = enabled && active && !loading, onClick = {
         launcher.launch(arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
-    }, modifier = Modifier.heightIn(min = 48.dp).wordDocumentTarget("word_open")) {
+    }, colors = ButtonDefaults.textButtonColors(contentColor = knowledgeArchivePalette().ink),
+        modifier = Modifier.heightIn(min = 48.dp).wordDocumentTarget("word_open")) {
         Text(if (loading) "处理中…" else "打开 Word")
     }
     val openedDocument = document
@@ -1178,12 +1183,13 @@ private fun KnowledgeWordPreviewAction(enabled: Boolean) {
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(contents.size) { i ->
                                     Column {
-                                        Text(contents[i].ifEmpty { " " }, style = MaterialTheme.typography.bodyMedium)
+                                        MaterialText(contents[i].ifEmpty { " " }, style = MaterialTheme.typography.bodyMedium)
                                         if (openedDocument != null && i in openedDocument.editable) {
+                                            val editLabel = localizedUiText("修改段落")
                                             TextButton(enabled = canAct, onClick = {
                                                 paragraphDraft = i to contents[i]; exportStatus = ""
                                             }, modifier = Modifier.wordDocumentTarget("word_edit_paragraph_$i").semantics {
-                                                contentDescription = "修改第 ${i + 1} 段"
+                                                contentDescription = "$editLabel ${i + 1}"
                                             }) { Text("修改文字") }
                                         }
                                     }
@@ -1261,69 +1267,77 @@ private fun KnowledgeHierarchyActions(index: KnowledgeHierarchy, parentId: Strin
     LaunchedEffect(busy, node?.writable, parentId) {
         if (busy || node?.writable != true) managementOpen = false
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Button(enabled = canCreate,
-            onClick = { onRequest(KnowledgeHierarchyRequest("create_page", parentId = parentId)) },
-            modifier = Modifier.heightIn(min = 48.dp),
-            shape = RoundedCornerShape(11.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = archive.action, contentColor = archive.actionInk)) {
-            Text("新建子页面")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Button(enabled = canCreate,
+                onClick = { onRequest(KnowledgeHierarchyRequest("create_page", parentId = parentId)) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(11.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = archive.action, contentColor = archive.actionInk)) {
+                Text("新建子页面", textAlign = TextAlign.Center)
+            }
+            OutlinedButton(enabled = canCreate,
+                onClick = { onRequest(KnowledgeHierarchyRequest("create_folder", parentId = parentId)) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(11.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                border = BorderStroke(1.dp, archive.edge),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = archive.ink)) {
+                Text("新建子文件夹", textAlign = TextAlign.Center)
+            }
         }
-        OutlinedButton(enabled = canCreate,
-            onClick = { onRequest(KnowledgeHierarchyRequest("create_folder", parentId = parentId)) },
-            modifier = Modifier.heightIn(min = 48.dp),
-            shape = RoundedCornerShape(11.dp),
-            border = BorderStroke(1.dp, archive.edge),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = archive.ink)) {
-            Text("新建子文件夹")
-        }
-        KnowledgeWordPreviewAction(enabled = !busy)
-        if (node != null) {
-            Box {
-                TextButton(enabled = canEdit || canOpenBody,
-                    onClick = { managementOpen = true },
-                    modifier = Modifier.heightIn(min = 48.dp).semantics {
-                        contentDescription = "管理当前页面或文件夹"
-                    }) { Text("管理 ▾", maxLines = 1, softWrap = false) }
-                DropdownMenu(expanded = managementOpen && !busy,
-                    onDismissRequest = { managementOpen = false }) {
-                    DropdownMenuItem(text = { Text("移动") }, enabled = canEdit,
-                        onClick = {
-                            managementOpen = false
-                            onRequest(KnowledgeHierarchyRequest("move", node.id, node.parentId))
-                        })
-                    DropdownMenuItem(text = { Text("重命名") }, enabled = canEdit,
-                        onClick = {
-                            managementOpen = false
-                            onRequest(KnowledgeHierarchyRequest("rename", node.id, node.parentId))
-                        })
-                    DropdownMenuItem(text = {
-                        Text(if (node.isFolder) "转为页面" else "转为文件夹")
-                    }, enabled = canConvert, onClick = {
-                        managementOpen = false
-                        onRequest(KnowledgeHierarchyRequest(
-                            if (node.isFolder) "to_page" else "to_folder", node.id, node.parentId))
-                    })
-                    if (onOpenBody != null && node.note != null) {
-                        DropdownMenuItem(text = { Text("查看与编辑正文") },
-                            enabled = canOpenBody, onClick = {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            KnowledgeWordPreviewAction(enabled = !busy)
+            if (node != null) {
+                Box {
+                    val manage = localizedUiText("管理")
+                    TextButton(enabled = canEdit || canOpenBody,
+                        onClick = { managementOpen = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = archive.ink),
+                        modifier = Modifier.heightIn(min = 48.dp).semantics {
+                            contentDescription = manage
+                        }) { Text("$manage ▾", maxLines = 1, softWrap = false) }
+                    DropdownMenu(expanded = managementOpen && !busy,
+                        onDismissRequest = { managementOpen = false }) {
+                        DropdownMenuItem(text = { Text("移动") }, enabled = canEdit,
+                            onClick = {
                                 managementOpen = false
-                                onOpenBody()
+                                onRequest(KnowledgeHierarchyRequest("move", node.id, node.parentId))
                             })
+                        DropdownMenuItem(text = { Text("重命名") }, enabled = canEdit,
+                            onClick = {
+                                managementOpen = false
+                                onRequest(KnowledgeHierarchyRequest("rename", node.id, node.parentId))
+                            })
+                        DropdownMenuItem(text = {
+                            Text(if (node.isFolder) "转为页面" else "转为文件夹")
+                        }, enabled = canConvert, onClick = {
+                            managementOpen = false
+                            onRequest(KnowledgeHierarchyRequest(
+                                if (node.isFolder) "to_page" else "to_folder", node.id, node.parentId))
+                        })
+                        if (onOpenBody != null && node.note != null) {
+                            DropdownMenuItem(text = { Text("查看与编辑正文") },
+                                enabled = canOpenBody, onClick = {
+                                    managementOpen = false
+                                    onOpenBody()
+                                })
+                        }
                     }
                 }
             }
+            KnowledgeLegalExclusionAction(workspace, parentId,
+                node?.title?.ifBlank { "无标题" } ?: "整个知识模块", index,
+                compact = true,
+                settingsLabel = when {
+                    node == null -> "知识设置"
+                    node.isFolder -> "文件夹设置"
+                    else -> "页面设置"
+                })
         }
-        KnowledgeLegalExclusionAction(workspace, parentId,
-            node?.title?.ifBlank { "无标题" } ?: "整个知识模块", index,
-            compact = true,
-            settingsLabel = when {
-                node == null -> "知识设置"
-                node.isFolder -> "文件夹设置"
-                else -> "页面设置"
-            })
     }
 }
 
@@ -1857,7 +1871,10 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             KnowledgeObjectGlyph(node?.isFolder != false, Modifier.size(46.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(node?.title?.ifBlank { "无标题" } ?: "全部资料",
+                                val title = node?.title?.takeIf { it.isNotBlank() }
+                                    ?: localizedUiText(if (node == null) "全部资料" else "无标题")
+                                MaterialText(title,
+                                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.titleLarge.copy(
                                         fontWeight = FontWeight.SemiBold, color = archive.ink))
                                 Text(displayedIds.size.toString() + " 个子项",
@@ -1925,14 +1942,10 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             }
             if (displayedIds.isEmpty()) item(key = 1L) {
                 val archive = knowledgeArchivePalette()
-                Column(Modifier.fillMaxWidth().padding(top = 40.dp, bottom = 44.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    KnowledgeObjectGlyph(isFolder = true, modifier = Modifier.size(46.dp))
-                    Text("此处还没有页面或文件夹",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = archive.ink.copy(alpha = 0.76f))
-                }
+                Text("此处还没有页面或文件夹",
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
+                    style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                    color = archive.ink.copy(alpha = 0.76f))
             }
         }
         dragging?.let { visual ->
@@ -2152,11 +2165,12 @@ private fun KnowledgeLegalExclusionAction(
 
     if (compact) {
         Box {
+            val settings = localizedUiText(settingsLabel ?: "法律风险分析设置")
             TextButton(enabled = loaded?.isSuccess == true, onClick = { menuOpen = true },
                 colors = ButtonDefaults.textButtonColors(contentColor = archive.ink),
                 modifier = Modifier.heightIn(min = 48.dp).semantics {
-                    contentDescription = settingsLabel ?: "法律风险分析设置"
-                }) { Text(settingsLabel?.plus(" ▾") ?: "⋮", maxLines = 1, softWrap = false) }
+                    contentDescription = settings
+                }) { Text(if (settingsLabel != null) "$settings ▾" else "⋮", maxLines = 1, softWrap = false) }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(caption) },
