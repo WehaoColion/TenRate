@@ -259,6 +259,11 @@ fn require_history_reclaim_gate(yaml: &str, source: &str) -> Result<(), String> 
     require_core_job(yaml, "history-reclaim-extreme", false)?;
     let lines = job_lines(yaml, "history-reclaim-extreme")?;
     let job = lines.join("\n");
+    if !job.contains("physical_sqlite_reclaim_retains_all_100000_verified_history_rows -- --ignored --exact --nocapture")
+        || !job.contains("Select-String -Path history_reclaim_100000.txt -Pattern '^verified_history_rows=100000$'")
+        || !job.contains("Select-String -Path history_reclaim_100000.txt -SimpleMatch 'test result: ok. 1 passed'") {
+        return Err("Run the independent 100000-row recovery test and verify its own completed row count and test result".into());
+    }
     if !job.contains("physical_sqlite_reclaim_retains_all_500000_verified_history_rows -- --ignored --exact --nocapture")
         || !job.contains("verified_history_rows=500000")
         || !job.contains("test result: ok. 1 passed")
@@ -573,6 +578,17 @@ mod tests {
         assert!(require_history_reclaim_gate(&smaller, HISTORY_MIGRATION_SOURCE).is_err());
         let skipped = WORKFLOW.replace("  history-reclaim-extreme:", "  omitted-history-reclaim:");
         assert!(require_history_reclaim_gate(&skipped, HISTORY_MIGRATION_SOURCE).is_err());
+    }
+
+    #[test]
+    fn compiling_the_independent_100000_row_test_is_insufficient() {
+        let compile_only = WORKFLOW.replace(
+            "physical_sqlite_reclaim_retains_all_100000_verified_history_rows -- --ignored --exact --nocapture",
+            "physical_sqlite_reclaim_retains_all_100000_verified_history_rows --no-run",
+        );
+        assert!(require_history_reclaim_gate(&compile_only, HISTORY_MIGRATION_SOURCE).is_err());
+        let wrong_count = WORKFLOW.replace("^verified_history_rows=100000$", "^verified_history_rows=500000$");
+        assert!(require_history_reclaim_gate(&wrong_count, HISTORY_MIGRATION_SOURCE).is_err());
     }
 
     #[test]

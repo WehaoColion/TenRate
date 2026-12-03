@@ -56,7 +56,7 @@ jobs:
         run: |
           cargo test --locked --offline --release --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests::physical_sqlite_reclaim_retains_all_500000_verified_history_rows --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Migrate and independently restore all 500000 histories
+      - name: Migrate and independently restore the 100000 and 500000 history fixtures
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -67,6 +67,10 @@ jobs:
           $free = (Get-Item $fixtureRoot).PSDrive.Free
           Write-Host "Available fixture bytes: $free"
           if ($free -lt 40GB) { throw "Insufficient disk for the full 500000-row SQLite fixture and VACUUM; refusing to shrink workload." }
+          cargo test --locked --offline --release --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests::physical_sqlite_reclaim_retains_all_100000_verified_history_rows -- --ignored --exact --nocapture 2>&1 | Tee-Object -FilePath history_reclaim_100000.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Select-String -Path history_reclaim_100000.txt -Pattern '^verified_history_rows=100000$')) { throw 'Missing independent 100000-row recovery receipt' }
+          if (!(Select-String -Path history_reclaim_100000.txt -SimpleMatch 'test result: ok. 1 passed')) { throw 'The 100000-row test did not execute successfully' }
           cargo test --locked --offline --release --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests::physical_sqlite_reclaim_retains_all_500000_verified_history_rows -- --ignored --exact --nocapture 2>&1 | Tee-Object -FilePath history_reclaim_extreme.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Select-String -Path history_reclaim_extreme.txt -SimpleMatch 'verified_history_rows=500000')) { throw 'Missing complete recovery receipt' }
@@ -76,7 +80,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: history-reclaim-500000-${{ github.sha }}
-          path: history_reclaim_extreme.txt
+          path: |
+            history_reclaim_100000.txt
+            history_reclaim_extreme.txt
           if-no-files-found: warn
           retention-days: 21
 
