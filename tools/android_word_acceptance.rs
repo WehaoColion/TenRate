@@ -81,9 +81,32 @@ fn pull_file(evidence: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(local)
 }
 
+fn documents_save_button(xml: &str, expected_name: &str) -> Option<Node> {
+    let nodes = elements(xml);
+    let visible = |node: &Node| {
+        node.enabled && node.bounds[0] < node.bounds[2] && node.bounds[1] < node.bounds[3]
+    };
+    let mut fields = nodes.iter().filter(|node| {
+        matches!(node.package.as_str(), "com.android.documentsui" | "com.google.android.documentsui")
+            && node.resource_id == "android:id/title" && node.class_name == "android.widget.EditText"
+            && node.label == expected_name && visible(node)
+    });
+    let package = &fields.next()?.package;
+    if fields.next().is_some() { return None; }
+    let mut buttons = nodes.iter().filter(|node| {
+        &node.package == package && node.resource_id == "android:id/button1"
+            && node.class_name == "android.widget.Button" && visible(node)
+    });
+    let button = buttons.next()?;
+    if buttons.next().is_some() { return None; }
+    Some(button.clone())
+}
+
 fn save_download(evidence: &Path, name: &str, ready_target: &str) -> Result<PathBuf, String> {
     open_downloads()?;
-    tap(&wait_for("DocumentsUI Save", || find(&["Save", "保存"]))?)?;
+    tap(&wait_for("DocumentsUI create-document button for the expected filename", || {
+        Ok(documents_save_button(&dump()?, name))
+    })?)?;
     // The app unlocks this action after the provider write and byte readback.
     word_target(ready_target)?;
     pull_file(evidence, name)
@@ -200,4 +223,25 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     tap_target("word_pdf_close")?;
     verify_persisted_attachment(&evidence)?;
     Ok(format!("Android {version} edited a styled heading, verified the DOCX copy, rendered two PDF pages in-app and verified the saved PDF, and reopened the private attachment after process death."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{documents_save_button, EXPORT, PDF};
+
+    #[test]
+    fn create_document_uses_the_picker_action_and_exact_filename() {
+        let picker = format!(r#"<hierarchy>
+            <node package="com.google.android.documentsui" resource-id="android:id/title" class="android.widget.EditText" text="{EXPORT}" enabled="true" bounds="[10,100][400,160]"/>
+            <node package="com.google.android.documentsui" resource-id="android:id/button1" class="android.widget.Button" text="SAVE" enabled="true" bounds="[410,100][550,160]"/>
+            </hierarchy>"#);
+        assert!(documents_save_button(&picker, EXPORT).is_some());
+        assert!(documents_save_button(&picker.replace("SAVE", "保存"), EXPORT).is_some());
+        assert!(documents_save_button(&picker.replace("com.google.", "com."), EXPORT).is_some());
+        assert!(documents_save_button(&picker, PDF).is_none());
+        assert!(documents_save_button(&picker.replace("com.google.android.documentsui", "com.example"), EXPORT).is_none());
+        assert!(documents_save_button(&picker.replace("id/button1", "id/button2"), EXPORT).is_none());
+        assert!(documents_save_button(&picker.replace("true", "false"), EXPORT).is_none());
+        assert!(documents_save_button(&picker.replace("[410,100][550,160]", "[410,100][410,160]"), EXPORT).is_none());
+    }
 }
