@@ -384,7 +384,9 @@ fn create_formatted_copy(bytes: &[u8], edits: &[ParagraphEdit]) -> Result<Vec<u8
         }
     }
     let copy = output.finish().map_err(|_| WordError::Package)?.into_inner();
-    if preview_docx(&copy)?.paragraphs != expected { return Err(WordError::Xml); }
+    // Verify the rewritten package independently of the reading layout.
+    let verified = open_docx(&copy)?;
+    if parse_body(&verified.document)?.paragraphs != expected { return Err(WordError::Xml); }
     Ok(copy)
 }
 
@@ -745,8 +747,11 @@ mod tests {
             r#"<x:p><x:r><x:t xml:space="preserve"> 保留 </x:t></x:r></x:p>"#,
             r#"<x:p><x:r><x:t>多</x:t></x:r><x:r><x:t>样式</x:t></x:r></x:p><x:sectPr/></x:body></x:document>"#
         ), WORD_NS);
-        let source = package_with_extra(&body, Some(("word/styles.xml", "kept-styles")));
-        assert_eq!(preview_docx(&source).unwrap().editable_paragraphs, [0, 3]);
+        let styles = format!(r#"<w:styles xmlns:w="{WORD_NS}"><w:style w:type="paragraph" w:styleId="Heading1"><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style></w:styles>"#);
+        let source = package_with_extra(&body, Some(("word/styles.xml", &styles)));
+        let preview = preview_docx(&source).unwrap();
+        assert_eq!(preview.editable_paragraphs, [0, 3]);
+        assert!(preview.layout_html.contains("font-size:18.00pt"));
         let copy = create_formatted_copy(&source, &[
             ParagraphEdit { index: 3, text: "  留白  ".into() },
             ParagraphEdit { index: 0, text: "新标题 & <A> 😀".into() },
@@ -764,6 +769,22 @@ mod tests {
             new.read_to_end(&mut new_bytes).unwrap();
             assert_eq!(new_bytes, if old.name() == "word/document.xml" { expected_doc.as_bytes() } else { &old_bytes });
         }
+    }
+
+    #[test]
+    fn unsupported_layout_never_invalidates_a_byte_preserving_copy() {
+        // Replay the invalid optional style part from the 3.0.3.1 regression.
+        // The renderer must not claim fidelity, but the package-copy path
+        // must preserve opaque parts and independently verify exact text.
+        let body = format!(r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:r><w:t>Original</w:t></w:r></w:p></w:body></w:document>"#);
+        let source = package_with_extra(&body, Some(("word/styles.xml", "kept-styles")));
+        assert!(preview_docx(&source).is_err());
+        let copy = create_formatted_copy(&source, &[ParagraphEdit { index: 0, text: "Updated".into() }]).unwrap();
+        let mut verified = open_docx(&copy).unwrap();
+        assert_eq!(parse_body(&verified.document).unwrap().paragraphs, ["Updated"]);
+        let mut bytes = Vec::new();
+        verified.archive.by_name("word/styles.xml").unwrap().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"kept-styles");
     }
 
     #[test]
