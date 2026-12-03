@@ -1,3 +1,5 @@
+[Android 3.0.3.8 Word 附件保存到原知识页](android/release_notes_v3.0.3.8.md)。
+
 [Android 3.0.3.7 Rust 压力历史生成及验证](android/release_notes_v3.0.3.7.md)。
 
 [Android 3.0.3.6 压力数据与保存回执逐项核对](android/release_notes_v3.0.3.6.md)。

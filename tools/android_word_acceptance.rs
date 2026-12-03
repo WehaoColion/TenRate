@@ -16,7 +16,23 @@ fn wait_for(description: &str, mut lookup: impl FnMut() -> Result<Option<Node>, 
         if let Some(node) = lookup()? { return Ok(node); }
         sleep(Duration::from_millis(400));
     }
-    Err(format!("Word acceptance could not find {description}"))
+    let ui = elements(&dump()?);
+    let targets: Vec<_> = ui.iter().filter(|node| node.resource_id.contains("word_"))
+        .map(|node| node.resource_id.as_str()).take(24).collect();
+    let webviews = ui.iter().filter(|node| node.class_name == "android.webkit.WebView").count();
+    Err(format!("Word acceptance could not find {description}; WebViews={webviews}, Word controls={targets:?}"))
+}
+
+fn exact_visible_label(xml: &str, package: &str, label: &str) -> Option<Node> {
+    elements(xml).into_iter().find(|node| node.package == package &&
+        (node.label == label || node.description == label) &&
+        node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1])
+}
+
+fn expect_heading(heading: &str) -> Result<(), String> {
+    wait_for("exact document heading in the application", || {
+        Ok(exact_visible_label(&dump()?, PACKAGE, heading))
+    }).map(|_| ())
 }
 
 fn word_target(id: &str) -> Result<Node, String> {
@@ -104,6 +120,18 @@ fn documents_save_button(xml: &str, expected_name: &str) -> Option<Node> {
 
 fn save_download(evidence: &Path, name: &str, ready_target: &str) -> Result<PathBuf, String> {
     open_downloads()?;
+    if name != EXPORT && name != PDF {
+        let field = wait_for("proposed DOCX name in DocumentsUI", || {
+            Ok(elements(&dump()?).into_iter().find(|node| {
+                matches!(node.package.as_str(), "com.android.documentsui" | "com.google.android.documentsui") &&
+                    node.class_name == "android.widget.EditText" && node.resource_id == "android:id/title" &&
+                    node.enabled && node.label == EXPORT
+            }))
+        })?;
+        tap(&field)?;
+        cmd(&["shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A"])?;
+        cmd(&["shell", "input", "text", name])?;
+    }
     tap(&wait_for("DocumentsUI create-document button for the expected filename", || {
         Ok(documents_save_button(&dump()?, name))
     })?)?;
@@ -118,18 +146,40 @@ fn zip_part(path: &Path, name: &str) -> Result<Vec<u8>, String> {
     host(Command::new("unzip").arg("-p").arg(path).arg(name))
 }
 
-fn open_page_attachment(evidence: &Path, screenshot: &str) -> Result<(), String> {
-    tap(&wait_for("Word file card on the knowledge page", || find(&[INPUT]))?)?;
+fn open_attachment_document(evidence: &Path, screenshot: &str, heading: &str) -> Result<(), String> {
     tap_target("word_open_attachment")?;
     word_target("word_edit_mode")?;
-    wait_for("original heading in formatted attachment preview", || find(&[TITLE]))?;
+    expect_heading(heading)?;
     capture(evidence, screenshot);
     tap_target("word_edit_mode")?;
     word_target("word_edit_paragraph_0")?;
     Ok(())
 }
 
-fn verify_persisted_attachment(evidence: &Path) -> Result<(), String> {
+fn open_page_attachment(evidence: &Path, screenshot: &str, heading: &str) -> Result<(), String> {
+    tap(&wait_for("Word file card on the knowledge page", || find(&[INPUT]))?)?;
+    open_attachment_document(evidence, screenshot, heading)
+}
+
+fn restart_into_attachment_page(evidence: &Path) -> Result<(), String> {
+    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
+    directory(evidence)?;
+    tap(&wait_for("persisted knowledge page", || Ok(exact_visible_label(&dump()?, PACKAGE, ATTACHMENT_PAGE)))?)
+}
+
+fn edit_heading() -> Result<String, String> {
+    tap_target("word_edit_paragraph_0")?;
+    tap_target("word_edit_text")?;
+    cmd(&["shell", "input", "keyevent", "KEYCODE_MOVE_END"])?;
+    cmd(&["shell", "input", "text", APPEND])?;
+    cmd(&["shell", "input", "keyevent", "KEYCODE_BACK"])?;
+    tap_target("word_edit_done")?;
+    let edited = format!("{TITLE}{APPEND}");
+    expect_heading(&edited)?;
+    Ok(edited)
+}
+
+fn verify_persisted_attachment(evidence: &Path, reference: &Path) -> Result<(), String> {
     tap_target("word_close")?;
     create_page(evidence, ATTACHMENT_PAGE, || Ok(()))?;
     tap(&wait_for("knowledge page insert command", || find(&["插入", "Insert", "＋"]))?)?;
@@ -141,16 +191,38 @@ fn verify_persisted_attachment(evidence: &Path) -> Result<(), String> {
     cmd(&["shell", "input", "text", "Word"])?;
     tap(&wait_for("upload file command", || find(&["上传文件", "Upload file"]))?)?;
     select_download(INPUT)?;
-    open_page_attachment(evidence, "05_word_attachment_opened")?;
+    open_page_attachment(evidence, "05_word_attachment_opened", TITLE)?;
 
     // Remove the test fixture from the external picker so only the persisted
     // private attachment can be opened when the process and page are recreated.
     cmd(&["shell", "am", "force-stop", PACKAGE])?;
     cmd(&["shell", "rm", &format!("/sdcard/Download/{INPUT}")])?;
-    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
-    directory(evidence)?;
-    tap(&wait_for("persisted knowledge page", || find(&[ATTACHMENT_PAGE]))?)?;
-    open_page_attachment(evidence, "06_word_attachment_after_restart")
+    restart_into_attachment_page(evidence)?;
+    open_page_attachment(evidence, "06_word_attachment_after_restart", TITLE)?;
+    let edited = edit_heading()?;
+    tap_target("word_save_to_page")?;
+    open_attachment_document(evidence, "07_word_page_version_saved", &edited)?;
+    tap_target("word_save_formatted")?;
+    let first = save_download(evidence, "tenrate_word_page_before_restart.docx", "word_close")?;
+    let entries = |file: &Path| host(Command::new("unzip").arg("-Z1").arg(file));
+    if entries(reference)? != entries(&first)? {
+        return Err("Page writeback changed the DOCX part list".into());
+    }
+    for part in String::from_utf8(entries(reference)?).map_err(|e| e.to_string())?.lines() {
+        if zip_part(reference, part)? != zip_part(&first, part)? {
+            return Err(format!("Page writeback changed the expected content of {part}"));
+        }
+    }
+
+    cmd(&["shell", "am", "force-stop", PACKAGE])?;
+    restart_into_attachment_page(evidence)?;
+    open_page_attachment(evidence, "08_word_page_version_after_restart", &edited)?;
+    tap_target("word_save_formatted")?;
+    let second = save_download(evidence, "tenrate_word_page_after_restart.docx", "word_close")?;
+    if fs::read(first).map_err(|e| e.to_string())? != fs::read(second).map_err(|e| e.to_string())? {
+        return Err("Restart changed the DOCX bytes read from the saved knowledge page".into());
+    }
+    Ok(())
 }
 
 pub(super) fn run(root: &Path) -> Result<String, String> {
@@ -166,18 +238,11 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     tap_target("word_open")?;
     select_download(INPUT)?;
     word_target("word_edit_mode")?;
-    wait_for("styled heading in document layout", || find(&[TITLE]))?;
+    expect_heading(TITLE)?;
     wait_for("table text in document layout", || find(&["证据表格 Table207"]))?;
     capture(&evidence, "01_word_formatted_layout");
     tap_target("word_edit_mode")?;
-    tap_target("word_edit_paragraph_0")?;
-    tap_target("word_edit_text")?;
-    cmd(&["shell", "input", "keyevent", "KEYCODE_MOVE_END"])?;
-    cmd(&["shell", "input", "text", APPEND])?;
-    cmd(&["shell", "input", "keyevent", "KEYCODE_BACK"])?;
-    tap_target("word_edit_done")?;
-    let edited = format!("{TITLE}{APPEND}");
-    wait_for("edited heading in the preview", || find(&[&edited]))?;
+    let edited = edit_heading()?;
     tap_target("word_save_formatted")?;
     let copy = save_download(&evidence, EXPORT, "word_close")?;
     capture(&evidence, "03_word_copy_saved");
@@ -200,7 +265,7 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     tap_target("word_close")?;
     tap_target("word_open")?;
     select_download(EXPORT)?;
-    wait_for("heading reopened from the Word copy", || find(&[&edited]))?;
+    expect_heading(&edited)?;
     tap_target("word_edit_mode")?;
     tap_target("word_save_pdf")?;
     word_target("word_pdf_page_1")?;
@@ -209,7 +274,15 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     capture(&evidence, "04_word_pdf_preview_page_2");
     tap_target("word_pdf_save")?;
     let pdf = save_download(&evidence, PDF, "word_pdf_close")?;
-    word_target("word_pdf_share")?;
+    let chooser = cmd(&["shell", "cmd", "package", "resolve-activity", "--brief", "-a",
+        "android.intent.action.CHOOSER"])?;
+    let chooser_package = chooser.lines().rev().find_map(|line| line.trim().split_once('/').map(|(pkg, _)| pkg))
+        .filter(|pkg| !pkg.is_empty()).ok_or("System PDF sharesheet could not be resolved")?;
+    tap_target("word_pdf_share")?;
+    wait_for("PDF filename in the system sharesheet", || Ok(exact_visible_label(&dump()?, chooser_package, PDF)))?;
+    capture(&evidence, "04_word_pdf_sharesheet");
+    cmd(&["shell", "input", "keyevent", "KEYCODE_BACK"])?;
+    word_target("word_pdf_close")?;
     let extracted = host(Command::new("pdftotext").args(["-layout", "-enc", "UTF-8"]).arg(&pdf).arg("-"))?;
     let extracted = String::from_utf8(extracted).map_err(|e| e.to_string())?;
     fs::write(evidence.join("pdf_text.txt"), &extracted).map_err(|e| e.to_string())?;
@@ -221,13 +294,22 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     }
     capture(&evidence, "04_word_pdf_saved");
     tap_target("word_pdf_close")?;
-    verify_persisted_attachment(&evidence)?;
-    Ok(format!("Android {version} edited a styled heading, verified the DOCX copy, rendered two PDF pages in-app and verified the saved PDF, and reopened the private attachment after process death."))
+    verify_persisted_attachment(&evidence, &copy)?;
+    Ok(format!("Android {version} edited a styled heading, verified DOCX parts, rendered and saved the PDF, opened its system sharesheet, wrote the edit to the original knowledge page and verified byte-identical DOCX output across process death."))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{documents_save_button, EXPORT, PDF};
+
+    #[test]
+    fn document_heading_requires_exact_visible_content_in_the_expected_window() {
+        let xml = r#"<hierarchy><node package="android" text="123" bounds="[1,2][8,9]"/></hierarchy>"#;
+        assert!(super::exact_visible_label(xml, "android", "123").is_some());
+        assert!(super::exact_visible_label(xml, "android", "12").is_none());
+        assert!(super::exact_visible_label(xml, "com.example", "123").is_none());
+        assert!(super::exact_visible_label(&xml.replace("[8,9]", "[1,2]"), "android", "123").is_none());
+    }
 
     #[test]
     fn create_document_uses_the_picker_action_and_exact_filename() {

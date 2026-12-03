@@ -355,7 +355,10 @@ internal fun NoteEntry.withImportedImageAttachment(
                         icon = Icons.Rounded.SaveAlt,"####, r####"                    if (currentAttachment.isKnowledgeWordDocument()) {
                         if (note != null && note.encryption == null) {
                             androidx.compose.runtime.key(workspaceKey, note.id, currentAttachment) {
-                                KnowledgeWordPreviewAction(enabled = true, attachment = currentAttachment)
+                                KnowledgeWordPreviewAction(enabled = true, attachment = currentAttachment,
+                                    onSaveToPage = if (readOnly) null else { original, bytes ->
+                                        onSaveWordVersion(workspaceKey, note.id, original, bytes)
+                                    })
                             }
                         }
                     } else if (currentAttachment.kind != NoteAttachmentKind.IMAGE) {

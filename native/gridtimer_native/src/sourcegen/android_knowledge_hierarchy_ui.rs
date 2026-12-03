@@ -995,8 +995,13 @@ private fun KnowledgeWordLayoutPreview(html: String, modifier: Modifier = Modifi
             webViewClient = object : android.webkit.WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean = true
             }
-            loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
         } },
+        update = { view ->
+            if (view.tag != html) {
+                view.tag = html
+                view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
+        },
         onRelease = { view -> view.stopLoading(); view.destroy() }
     )
 }
@@ -1105,7 +1110,8 @@ private fun KnowledgeWordPdfPreview(bytes: ByteArray, saving: Boolean, status: S
 }
 
 @Composable
-internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttachment? = null) {
+internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttachment? = null,
+    onSaveToPage: (suspend (NoteAttachment, ByteArray) -> Boolean)? = null) {
     val context = LocalContext.current
     val workspaceKey = LocalNoteMediaWorkspaceKey.current
     val active = LocalDocumentTransitionActive.current
@@ -1204,6 +1210,7 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
     val savePdf = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri -> completeExport(uri, "pdf") }
+    val pageSaveReceipt = localizedUiText("已保存到原知识页。")
     fun startExport(text: String, format: String, preserveFormatting: Boolean = false) {
         if (!latestEnabled || loading) return
         val source = document ?: return
@@ -1213,7 +1220,9 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
         job = scope.launch {
             try {
                 val copy = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    if (preserveFormatting) {
+                    if (preserveFormatting && changes.isEmpty() && format == "docx") {
+                        source.packageBytes
+                    } else if (preserveFormatting) {
                         val editsJson = kotlinx.serialization.json.JsonArray(changes.map { (index, value) ->
                             check(value.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) == value)
                             kotlinx.serialization.json.JsonObject(mapOf(
@@ -1231,7 +1240,14 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                     }
                 }
                 if (latestActive) {
-                    if (format == "pdf") {
+                    if (format == "page") {
+                        val saved = attachment != null && onSaveToPage?.invoke(attachment, copy) == true
+                        loading = false
+                        if (saved) {
+                            closeDocument()
+                            android.widget.Toast.makeText(context, pageSaveReceipt, android.widget.Toast.LENGTH_SHORT).show()
+                        } else exportStatus = "保存失败，请重新打开当前附件后再试。"
+                    } else if (format == "pdf") {
                         pdfShareUri = null
                         pdfPreview = copy
                         loading = false
@@ -1421,12 +1437,16 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                         }) { Text("完成修改") }
                     } else {
                         if (draft == null) {
-                            if (edits.isNotEmpty()) {
+                            if (edits.isNotEmpty() && onSaveToPage != null) {
                                 TextButton(enabled = canAct,
-                                    modifier = Modifier.wordDocumentTarget("word_save_formatted"), onClick = {
-                                    startExport("", "docx", preserveFormatting = true)
-                                }) { Text("保留格式另存") }
+                                    modifier = Modifier.wordDocumentTarget("word_save_to_page"), onClick = {
+                                        startExport("", "page", preserveFormatting = true)
+                                    }) { Text("保存到原知识页") }
                             }
+                            TextButton(enabled = canAct,
+                                modifier = Modifier.wordDocumentTarget("word_save_formatted"), onClick = {
+                                startExport("", "docx", preserveFormatting = true)
+                            }) { Text("保留格式另存") }
                             if (edits.isEmpty()) TextButton(enabled = canAct, onClick = { textMode = false }) { Text("返回格式预览") }
                             TextButton(enabled = canAct, onClick = { draft = contents.joinToString("\n") }) {
                                 Text("编辑文字副本")

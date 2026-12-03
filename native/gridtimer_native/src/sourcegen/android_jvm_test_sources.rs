@@ -133,6 +133,31 @@ import kotlinx.coroutines.CompletableDeferred
 
 class TenfoldEditingTest {
 
+    @Test fun wordPageVersionPreservesPriorAttachmentAndUnrelatedPageContent() {
+        val original = NoteAttachment(id = "a", kind = NoteAttachmentKind.FILE, displayName = "报告.docx",
+            fileName = "note_a.docx", mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            sizeBytes = 100L, sha256 = "1".repeat(64), createdAtEpochMillis = 1L, updatedAtEpochMillis = 1L)
+        val replacement = original.copy(id = "b", fileName = "note_b.docx", sha256 = "2".repeat(64),
+            createdAtEpochMillis = 2L, updatedAtEpochMillis = 2L)
+        val paragraph = NoteBlock(id = "text", type = NoteBlockType.TEXT, text = "保留第二段")
+        val note = requireNotNull(NoteEntry(id = "owner", kind = NoteEntryKind.DOCUMENT,
+            document = NoteDocument(blocks = listOf(paragraph))).withImportedImageAttachment(original, 1L))
+        val pending = PendingNoteMediaImport(note.id, replacement, 2L, original)
+        val updated = requireNotNull(note.applyPendingMediaImport(pending, 2L))
+        assertEquals(listOf(original), updated.versions.first().attachments)
+        assertEquals(listOf(replacement), updated.versions.last().attachments)
+        assertEquals(listOf(replacement), updated.attachments)
+        assertEquals(2, updated.versions.size)
+        assertEquals(listOf(original), note.attachments)
+        assertEquals(note.resolvedDocument().blocks.map { if (it.attachmentId == original.id)
+            it.copy(attachmentId = replacement.id) else it }, updated.resolvedDocument().blocks)
+        assertEquals(updated, updated.applyPendingMediaImport(pending, 3L))
+        assertNull(note.applyPendingMediaImport(pending.copy(noteId = "other"), 2L))
+        assertNull(note.applyPendingMediaImport(pending.copy(replacesWordAttachment = original.copy(sha256 = "3".repeat(64))), 2L))
+        assertNull(note.copy(kind = NoteEntryKind.STICKY).applyPendingMediaImport(pending, 2L))
+        assertNull(note.copy(encryption = NoteEncryptionEnvelope()).applyPendingMediaImport(pending, 2L))
+    }
+
     @Test fun markdownReadingCannotHideStructuredOrRichContent() {
         val text = NoteBlock(id = "text", type = NoteBlockType.TEXT, text = "\\[A=P(1+r)^n\\]")
         val document = NoteDocument(markdownEnabled = true, blocks = listOf(text))

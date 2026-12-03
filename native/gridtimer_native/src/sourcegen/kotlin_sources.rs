@@ -12483,6 +12483,33 @@ internal fun NoteEntry.withImportedImageAttachment(
     )
 }
 
+internal fun NoteEntry.applyPendingMediaImport(pending: PendingNoteMediaImport, now: Long): NoteEntry? {
+    if (id != pending.noteId) return null
+    val original = pending.replacesWordAttachment ?: return withImportedImageAttachment(pending.attachment, now)
+    val replacement = pending.attachment
+    if (!canAcceptKnowledgeFile() || original.kind != NoteAttachmentKind.FILE ||
+        replacement.kind != NoteAttachmentKind.FILE || replacement.id == original.id ||
+        original.sha256.isBlank() || replacement.sha256.isBlank() ||
+        replacement.displayName != original.displayName || replacement.mimeType != original.mimeType ||
+        !(original.displayName.endsWith(".docx", true) ||
+            original.mimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) return null
+    if (attachments.any { it.id == replacement.id }) {
+        return takeIf { attachments.singleOrNull { it.id == replacement.id } == replacement &&
+            attachments.none { it.id == original.id } }
+    }
+    if (attachments.singleOrNull { it.id == original.id } != original) return null
+    val current = repairVersionStack(now)
+    val next = current.createNextProductVersion(current.latestVersionId, current.latestVersionId,
+        replacement.id, now) ?: return null
+    val document = next.resolvedDocument()
+    if (document.blocks.none { it.attachmentId == original.id }) return null
+    val updated = document.copy(blocks = document.blocks.map { block ->
+        if (block.attachmentId == original.id) block.copy(attachmentId = replacement.id) else block
+    })
+    return next.copy(attachments = next.attachments.map { if (it.id == original.id) replacement else it },
+        document = updated, content = updated.toStorageContent(), updatedAtEpochMillis = now).repairVersionStack(now)
+}
+
 internal fun NoteEntry.withDeletedAttachment(
     attachmentId: String,
     updatedAtEpochMillis: Long
@@ -13225,7 +13252,10 @@ import java.util.concurrent.ConcurrentHashMap
 internal data class PendingNoteMediaImport(
     val noteId: String,
     val attachment: NoteAttachment,
-    val journaledAtEpochMillis: Long
+    val journaledAtEpochMillis: Long,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val replacesWordAttachment: NoteAttachment? = null
 )
 
 internal data class PendingNoteMediaRecovery(
@@ -13703,6 +13733,42 @@ internal object NoteMediaStore {
         } finally {
             temporary.deleteIfExists()
         }
+    }
+
+    internal fun stageWordPageVersion(
+        context: Context, workspaceKey: String, noteId: String, original: NoteAttachment,
+        bytes: ByteArray, sameContent: NoteAttachment?, now: Long
+    ): PendingNoteMediaImport = withWorkspaceMediaLock(workspaceKey) {
+        require(bytes.isNotEmpty() && bytes.size.toLong() <= MAX_IMPORTED_IMAGE_BYTES)
+        checkNotNull(verifiedAttachmentFile(context, workspaceKey, original)) { "Original Word attachment changed." }
+        val id = UUID.randomUUID().toString()
+        val target = mediaDirectory(context, workspaceKey).resolve(buildSafeAttachmentFileName("docx", id))
+        // Each logical version keeps an independent file name for sync and deletion.
+        // A matching already-verified blob can share its inode inside this workspace.
+        val existing = sameContent?.let { verifiedAttachmentFile(context, workspaceKey, it) }
+        if (sameContent != null && existing != null && sameContent.sha256.equals(sha256(bytes), true)) {
+            val linked = original.copy(id = id, fileName = target.name, sizeBytes = bytes.size.toLong(),
+                sha256 = sameContent.sha256, createdAtEpochMillis = now, updatedAtEpochMillis = now)
+            val pending = PendingNoteMediaImport(noteId, linked, now, original)
+            writePendingImport(context, workspaceKey, pending)
+            try {
+                android.system.Os.link(existing.absolutePath, target.absolutePath)
+            } catch (failure: android.system.ErrnoException) {
+                // link(2) made no alias on failure. Retire only this unpublished intent.
+                if (!target.exists()) deletePendingImportRecord(pendingImportDirectory(context, workspaceKey), id)
+                throw failure
+            }
+            AtomicFileStore.syncDirectory(requireNotNull(target.parentFile))
+            checkNotNull(verifiedAttachmentFile(context, workspaceKey, linked))
+            return@withWorkspaceMediaLock pending
+        }
+        val result = importImageIntoFile(attachmentId = id, targetFile = target,
+            inputStreamProvider = { bytes.inputStream() }, displayName = original.displayName,
+            mimeType = original.mimeType, now = now, attachmentKind = NoteAttachmentKind.FILE,
+            beforePublish = { replacement ->
+                writePendingImport(context, workspaceKey, PendingNoteMediaImport(noteId, replacement, now, original))
+            })
+        PendingNoteMediaImport(noteId, result, now, original)
     }
 
     internal fun recoverablePendingImports(
@@ -20274,6 +20340,48 @@ class TimerRepository(context: Context) {
         return attempt.succeeded
     }
 
+    suspend fun saveWordPageVersion(
+        workspaceKey: String, noteId: String, original: NoteAttachment, bytes: ByteArray
+    ): Boolean {
+        awaitInitialized()
+        if (activeWorkspaceKey != workspaceKey || reportPersistenceReadOnly()) return false
+        val state = _appData.value
+        val owner = state.notes.singleOrNull { it.id == noteId } ?: return false
+        if (!owner.canAcceptKnowledgeFile() || original.kind != NoteAttachmentKind.FILE ||
+            original.sha256.isBlank() || owner.attachments.singleOrNull { it.id == original.id } != original) return false
+        // Hashing, media verification and the durable import journal run outside
+        // the repository write mutex. Only metadata enters SQLite.
+        return withContext(NonCancellable) {
+            val pending = withContext(Dispatchers.IO) {
+                val digest = NoteMediaStore.sha256(bytes)
+                val candidate = state.allNoteAttachments().firstOrNull { attachment ->
+                    attachment.kind == NoteAttachmentKind.FILE && attachment.sizeBytes == bytes.size.toLong() &&
+                        attachment.sha256.equals(digest, true)
+                }
+                NoteMediaStore.stageWordPageVersion(appContext, workspaceKey, noteId, original, bytes, candidate, now())
+            }
+            val attempt = updateDataDetailed(expectedWorkspaceKey = workspaceKey,
+                persistImmediately = true, publishAfterDurable = true, noteMutationId = noteId) { data ->
+                val live = data.notes.singleOrNull { it.id == noteId } ?: return@updateDataDetailed data
+                val edited = live.applyPendingMediaImport(pending, pending.journaledAtEpochMillis)
+                    ?: return@updateDataDetailed data
+                data.copy(notes = data.notes.map { if (it.id == noteId) edited else it })
+            }
+            if (!attempt.succeeded) return@withContext false
+            val committed = attempt.snapshot ?: return@withContext false
+            val applied = committed.notes.singleOrNull { it.id == noteId }?.attachments?.contains(pending.attachment) == true
+            withContext(Dispatchers.IO) {
+                if (applied) {
+                    // Publication already passed its durable receipt; cleanup is retryable on startup.
+                    runCatching { NoteMediaStore.finalizeDurableImports(appContext, workspaceKey, committed) }
+                } else {
+                    NoteMediaStore.discardPendingImport(appContext, workspaceKey, pending.attachment)
+                }
+            }
+            applied
+        }
+    }
+
     suspend fun importNoteImage(
         noteId: String,
         sourceUri: Uri,
@@ -23123,10 +23231,8 @@ class TimerRepository(context: Context) {
                 if (note.id != pendingImport.noteId || note.isDeleted()) {
                     note
                 } else {
-                    note.withImportedImageAttachment(
-                        importedAttachment = attachment,
-                        updatedAtEpochMillis = maxOf(mutationAt, attachment.updatedAtEpochMillis)
-                    )?.also { didAttach = true } ?: note
+                    note.applyPendingMediaImport(pendingImport, maxOf(mutationAt, attachment.updatedAtEpochMillis))
+                        ?.also { didAttach = true } ?: note
                 }
             }
             if (didAttach) {
@@ -48981,6 +49087,7 @@ internal fun NoteAttachmentPreviewDialog(
     readOnly: Boolean = false,
     onDismiss: () -> Unit,
     onDeleteAttachment: (NoteAttachment) -> Unit,
+    onSaveWordVersion: suspend (String, String, NoteAttachment, ByteArray) -> Boolean,
     context: Context
 ) {
     val workspaceKey = LocalNoteMediaWorkspaceKey.current
@@ -51627,6 +51734,7 @@ internal fun NoteStudioSheet(
         NoteAttachmentPreviewDialog(
             note = owner,
             initialAttachmentId = preview.attachmentId,
+            onSaveWordVersion = viewModel::saveWordPageVersion,
             onDismiss = { attachmentPreview = null },
             onDeleteAttachment = { attachment ->
                 viewModel.deleteNoteAttachment(preview.noteId, attachment.id)
@@ -51966,6 +52074,7 @@ internal fun StickyNoteStudioSheet(
             NoteAttachmentPreviewDialog(
                 note = previewNote,
                 initialAttachmentId = preview.attachmentId,
+                onSaveWordVersion = viewModel::saveWordPageVersion,
                 readOnly = preview.versionId != null,
                 onDismiss = { attachmentPreview = null },
                 onDeleteAttachment = { attachment ->
@@ -61112,6 +61221,9 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
             repository.moveNoteToFolder(noteId, folderId, expectedWorkspaceKey)
         }
     }
+
+    suspend fun saveWordPageVersion(workspaceKey: String, noteId: String, original: NoteAttachment, bytes: ByteArray): Boolean =
+        currentWorkspaceKey() == workspaceKey && repository.saveWordPageVersion(workspaceKey, noteId, original, bytes)
 
     fun importNoteImage(
         noteId: String,
