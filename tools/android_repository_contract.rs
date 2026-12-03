@@ -628,6 +628,17 @@ mod tests {
     }
 
     #[test]
+    fn approved_word_layout_lane_does_not_allow_arbitrary_version_jumps() {
+        let release = parse_android_release("versionCode 30135\nversionName '3.0.3.1'\n");
+        let history = |old: &str| format!("        version = \"3.0.3.1\",\n        version = \"{old}\",\n");
+        assert!(release.require_history_head(&history("3.0.2.132")).is_ok());
+        assert!(release.require_history_head(&history("3.0.2.131")).is_err());
+        let next = parse_android_release("versionCode 30136\nversionName '3.0.3.2'\n");
+        assert!(next.require_history_head("version = \"3.0.3.2\",\nversion = \"3.0.3.1\",\n").is_ok());
+        assert!(next.require_history_head("version = \"3.0.3.2\",\nversion = \"3.0.2.132\",\n").is_err());
+    }
+
+    #[test]
     fn same_version_candidates_have_distinct_immutable_tags() {
         // Both commits are in the original 3.0.2.15 revision sequence.
         let release = parse_android_release("versionCode 30017\nversionName '3.0.2.15'\n");

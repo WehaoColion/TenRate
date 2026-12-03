@@ -110,7 +110,10 @@ impl AndroidReleaseIdentity {
         let previous = versions.next().ok_or("Android update history must retain the preceding release")?;
         let current = version_parts(head)?;
         let prior = version_parts(previous)?;
-        if current[..3] != prior[..3] || prior[3].checked_add(1) != Some(current[3]) {
+        // Explicitly approved new Word-layout release lane (operator request).
+        // All other releases must retain the normal fourth-segment increment.
+        let approved_word_layout_lane = previous == "3.0.2.132" && head == "3.0.3.1";
+        if !approved_word_layout_lane && (current[..3] != prior[..3] || prior[3].checked_add(1) != Some(current[3])) {
             return Err(format!("Android revision {previous} -> {head} is not +0.0.0.1; retain the preceding release and increment only the fourth segment (an approved version lane requires a separate policy revision)"));
         }
         Ok(())
