@@ -674,6 +674,26 @@ mod tests {
     }
 
     #[test]
+    fn word_outline_and_accessible_names_follow_visible_run_content() {
+        let body = format!(r#"<w:document xmlns:w="{WORD_NS}"><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>标题 &amp; </w:t></w:r><w:del><w:r><w:delText>旧</w:delText></w:r></w:del><w:ins><w:r><w:t>&lt;A&gt;</w:t></w:r></w:ins></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Custom"/></w:pPr><w:r><w:t>Inherited</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:outlineLvl w:val="9"/></w:pPr><w:r><w:t>Body</w:t></w:r></w:p>
+            <w:p><w:pPr><w:outlineLvl w:val="8"/></w:pPr><w:r><w:t>Nine</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:drawing/><w:t>Diagram</w:t></w:r></w:p>
+            </w:body></w:document>"#);
+        let styles = format!(r#"<w:styles xmlns:w="{WORD_NS}"><w:style w:styleId="Custom"><w:basedOn w:val="Base"/></w:style><w:style w:styleId="Base"><w:pPr><w:outlineLvl w:val="3"/></w:pPr></w:style></w:styles>"#);
+        let doc = package_with_extra(&body, Some(("word/styles.xml", &styles)));
+        let html = preview_docx(&doc).unwrap().layout_html;
+        assert!(html.contains(r#"<h1 aria-label="标题 &amp; &lt;A&gt;""#));
+        assert!(html.contains(r#"<h4 aria-label="Inherited""#));
+        assert!(html.contains(r#"role="heading" aria-level="9" aria-label="Nine""#));
+        assert!(!html.contains(r#"aria-label="Body""#));
+        assert!(html.contains("<h2 style="));
+        assert!(!html.contains(r#"aria-label="Diagram""#));
+    }
+
+    #[test]
     fn attachment_preview_rejects_replaced_bytes_and_missing_media_digest() {
         let body = |text: &str| format!(r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>"#);
         let original = package(&body("Original"), None);

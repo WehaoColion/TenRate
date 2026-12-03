@@ -139,6 +139,32 @@ fn style(css: &Css) -> String {
     let value = css.iter().map(|(k,v)| format!("{k}:{v}")).collect::<Vec<_>>().join(";");
     format!(" style=\"{}\"", escape(&value))
 }
+// A mixed-media heading keeps its native accessible descendants. Only substitute
+// a single name when every visible run can be represented by the same text.
+fn heading_text(n: &Node, text: &mut String) -> bool {
+    if n.w("t") {
+        text.push_str(&n.text);
+    } else if n.w("tab") {
+        text.push('\t');
+    } else if n.w("br") || n.w("cr") {
+        text.push('\n');
+    } else if n.w("p") || n.w("r") || n.w("ins") || n.w("hyperlink") {
+        return n.children.iter().all(|child| heading_text(child, text));
+    } else {
+        return n.w("pPr") || n.w("rPr") || n.w("del") || n.w("instrText");
+    }
+    true
+}
+
+fn built_in_outline(name: &str) -> Option<u8> {
+    let lower = name.to_ascii_lowercase();
+    let digit = lower.strip_prefix("heading")?.trim();
+    match digit.as_bytes() {
+        [d @ b'1'..=b'9'] => Some(d - b'1'),
+        _ => None,
+    }
+}
+
 struct Renderer<'a, 'b> {
     source: &'a mut WordPackage<'b>,
     styles: HashMap<String, Node>,
@@ -160,6 +186,22 @@ impl Renderer<'_, '_> {
             if let Some(r) = n.child("rPr") { props(r, run); }
         }
     }
+    fn heading_level(&self, pr: &Node) -> Option<u8> {
+        let outline = |p: &Node| num(p.val("outlineLvl"), 0, 9).map(|n| n as u8);
+        let mut level = outline(pr);
+        let mut id = pr.val("pStyle");
+        for _ in 0..24 {
+            if level.is_some() { break; }
+            let Some(name) = id else { break; };
+            let style = self.styles.get(name);
+            level = style.and_then(|s| s.child("pPr")).and_then(outline)
+                .or_else(|| built_in_outline(name))
+                .or_else(|| style.and_then(|s| s.val("name")).and_then(built_in_outline));
+            id = style.and_then(|s| s.val("basedOn"));
+        }
+        // OOXML outline level 9 explicitly makes this body text.
+        level.filter(|n| *n < 9).map(|n| n + 1)
+    }
     fn paragraph(&mut self, n: &Node) -> Result<(), WordError> {
         let mut p = self.default_p.clone();
         let mut r = self.default_r.clone();
@@ -167,10 +209,22 @@ impl Renderer<'_, '_> {
             if let Some(id) = pr.val("pStyle") { self.inherit(id, &mut p, &mut r, 0); }
             props(pr, &mut p);
         }
-        let is_heading = n.child("pPr").and_then(|p| p.val("pStyle")).is_some_and(|id| id.to_ascii_lowercase().starts_with("heading"));
-        let tag = if is_heading {"h2"} else {"p"};
+        let level = n.child("pPr").and_then(|pr| self.heading_level(pr));
+        let tag = match level {
+            Some(1) => "h1", Some(2) => "h2", Some(3) => "h3",
+            Some(4) => "h4", Some(5) => "h5", Some(6) => "h6", _ => "p",
+        };
         p.extend(r.clone());
-        self.push(&format!("<{tag}{}>", style(&p)))?;
+        self.push(&format!("<{tag}"))?;
+        if let Some(level) = level {
+            if level > 6 { self.push(&format!(r#" role="heading" aria-level="{level}""#))?; }
+            let mut text = String::new();
+            if heading_text(n, &mut text) && !text.is_empty() {
+                self.push(&format!(r#" aria-label="{}""#, escape(&text)))?;
+            }
+        }
+        self.push(&style(&p))?;
+        self.push(">")?;
         if n.children.iter().all(|c| c.w("pPr")) { self.push("<br>")?; }
         for child in &n.children { if !child.w("pPr") { self.inline(child, &r)?; } }
         self.push(&format!("</{tag}>"))
@@ -291,7 +345,7 @@ pub(super) fn render(source: &mut WordPackage<'_>) -> Result<String, WordError> 
         }
     }
     let mut r = Renderer { source, styles, default_p, default_r, images, html: String::new() };
-    r.push(r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><style>html{background:#e9e9e9}body{box-sizing:border-box;margin:12px auto;background:white;color:#161616;max-width:794px;min-height:95vh;padding:24px;font:12pt serif}p,h2{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 8pt;font:inherit}table{border-collapse:collapse;width:100%;margin:8pt 0}td{border:1px solid #888;padding:5pt;vertical-align:top}img{max-width:100%;height:auto}.missing{color:#666}.page-break{display:block;border-top:1px dashed #bbb;margin:20pt 0;break-after:page}@media print{html{background:white}body{margin:0;max-width:none;padding:0}.page-break{border:0}}</style></head><body>"#)?;
+    r.push(r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><style>html{background:#e9e9e9}body{box-sizing:border-box;margin:12px auto;background:white;color:#161616;max-width:794px;min-height:95vh;padding:24px;font:12pt serif}p,h1,h2,h3,h4,h5,h6{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 8pt;font:inherit}table{border-collapse:collapse;width:100%;margin:8pt 0}td{border:1px solid #888;padding:5pt;vertical-align:top}img{max-width:100%;height:auto}.missing{color:#666}.page-break{display:block;border-top:1px dashed #bbb;margin:20pt 0;break-after:page}@media print{html{background:white}body{margin:0;max-width:none;padding:0}.page-break{border:0}}</style></head><body>"#)?;
     for child in &body.children { r.block(child)?; }
     r.push("</body></html>")?;
     Ok(r.html)

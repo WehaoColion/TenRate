@@ -29,10 +29,24 @@ fn exact_visible_label(xml: &str, package: &str, label: &str) -> Option<Node> {
         node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1])
 }
 
-fn expect_heading(heading: &str) -> Result<(), String> {
-    wait_for("exact document heading in the application", || {
-        Ok(exact_visible_label(&dump()?, PACKAGE, heading))
-    }).map(|_| ())
+fn expect_heading(evidence: &Path, step: &str, heading: &str) -> Result<(), String> {
+    let description = format!("exact heading {heading:?} at {step}");
+    let receipt = wait_for(&description, || Ok(exact_visible_label(&dump()?, PACKAGE, heading)));
+    if receipt.is_err() {
+        let name = format!("missing_heading_{step}");
+        capture(evidence, &name);
+        if let Ok(xml) = fs::read_to_string(evidence.join(format!("{name}.xml"))) {
+            // This isolated fixture has numeric headings. Keep the class, package
+            // and short observed value in the job log even if artifacts expire.
+            for n in elements(&xml).iter().filter(|n| n.class_name == "android.webkit.WebView"
+                || n.label.contains(TITLE) || n.description.contains(TITLE)).take(12) {
+                println!("Word {step} observed {} {} {:?} text={:?} description={:?}",
+                    n.package, n.class_name, n.bounds, n.label.chars().take(96).collect::<String>(),
+                    n.description.chars().take(96).collect::<String>());
+            }
+        }
+    }
+    receipt.map(|_| println!("Word {step} exact heading {heading:?}"))
 }
 
 fn word_target(id: &str) -> Result<Node, String> {
@@ -85,9 +99,14 @@ fn open_downloads() -> Result<(), String> {
 }
 
 fn select_download(name: &str) -> Result<(), String> {
-    if let Some(node) = find(&[name])? { return tap(&node); }
+    let lookup = || {
+        let xml = dump()?;
+        Ok(exact_visible_label(&xml, "com.android.documentsui", name)
+            .or_else(|| exact_visible_label(&xml, "com.google.android.documentsui", name)))
+    };
+    if let Some(node) = lookup()? { return tap(&node); }
     open_downloads()?;
-    tap(&wait_for(name, || find(&[name]))?)
+    tap(&wait_for(name, lookup)?)
 }
 
 fn pull_file(evidence: &Path, name: &str) -> Result<PathBuf, String> {
@@ -149,7 +168,7 @@ fn zip_part(path: &Path, name: &str) -> Result<Vec<u8>, String> {
 fn open_attachment_document(evidence: &Path, screenshot: &str, heading: &str) -> Result<(), String> {
     tap_target("word_open_attachment")?;
     word_target("word_edit_mode")?;
-    expect_heading(heading)?;
+    expect_heading(evidence, screenshot, heading)?;
     capture(evidence, screenshot);
     tap_target("word_edit_mode")?;
     word_target("word_edit_paragraph_0")?;
@@ -167,15 +186,21 @@ fn restart_into_attachment_page(evidence: &Path) -> Result<(), String> {
     tap(&wait_for("persisted knowledge page", || Ok(exact_visible_label(&dump()?, PACKAGE, ATTACHMENT_PAGE)))?)
 }
 
-fn edit_heading() -> Result<String, String> {
+fn edit_heading(evidence: &Path, step: &str) -> Result<String, String> {
     tap_target("word_edit_paragraph_0")?;
     tap_target("word_edit_text")?;
     cmd(&["shell", "input", "keyevent", "KEYCODE_MOVE_END"])?;
     cmd(&["shell", "input", "text", APPEND])?;
+    let edited = format!("{TITLE}{APPEND}");
+    wait_for("edited heading in the active paragraph field", || {
+        Ok(elements(&dump()?).into_iter().find(|node| node.package == PACKAGE
+            && node.resource_id.rsplit('/').next() == Some("word_edit_text")
+            && node.class_name == "android.widget.EditText" && node.label == edited
+            && node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1]))
+    })?;
     cmd(&["shell", "input", "keyevent", "KEYCODE_BACK"])?;
     tap_target("word_edit_done")?;
-    let edited = format!("{TITLE}{APPEND}");
-    expect_heading(&edited)?;
+    expect_heading(evidence, step, &edited)?;
     Ok(edited)
 }
 
@@ -199,7 +224,7 @@ fn verify_persisted_attachment(evidence: &Path, reference: &Path) -> Result<(), 
     cmd(&["shell", "rm", &format!("/sdcard/Download/{INPUT}")])?;
     restart_into_attachment_page(evidence)?;
     open_page_attachment(evidence, "06_word_attachment_after_restart", TITLE)?;
-    let edited = edit_heading()?;
+    let edited = edit_heading(evidence, "attachment_edit")?;
     tap_target("word_save_to_page")?;
     open_attachment_document(evidence, "07_word_page_version_saved", &edited)?;
     tap_target("word_save_formatted")?;
@@ -238,11 +263,11 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     tap_target("word_open")?;
     select_download(INPUT)?;
     word_target("word_edit_mode")?;
-    expect_heading(TITLE)?;
+    expect_heading(&evidence, "initial_import", TITLE)?;
     wait_for("table text in document layout", || find(&["证据表格 Table207"]))?;
     capture(&evidence, "01_word_formatted_layout");
     tap_target("word_edit_mode")?;
-    let edited = edit_heading()?;
+    let edited = edit_heading(&evidence, "import_edit")?;
     tap_target("word_save_formatted")?;
     let copy = save_download(&evidence, EXPORT, "word_close")?;
     capture(&evidence, "03_word_copy_saved");
@@ -265,7 +290,7 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     tap_target("word_close")?;
     tap_target("word_open")?;
     select_download(EXPORT)?;
-    expect_heading(&edited)?;
+    expect_heading(&evidence, "exported_copy_reopened", &edited)?;
     tap_target("word_edit_mode")?;
     tap_target("word_save_pdf")?;
     word_target("word_pdf_page_1")?;
