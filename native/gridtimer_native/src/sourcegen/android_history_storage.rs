@@ -64,8 +64,20 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         "    private fun createHistoryEncodingSchema(database: SQLiteDatabase) {\n        database.execSQL(\"ALTER TABLE $HISTORY_TABLE ADD COLUMN storage_encoding INTEGER NOT NULL DEFAULT 0\")\n        database.execSQL(\"CREATE INDEX history_encoding_queue ON $HISTORY_TABLE(workspace_key, storage_encoding, id)\")\n        database.execSQL(\"CREATE TABLE history_codec_key_state (id INTEGER PRIMARY KEY, key_id TEXT NOT NULL)\")\n    }\n\n    private fun createSnapshotQuarantineSchema(database: SQLiteDatabase) {")?;
     replace(&mut source, "                rebuildVersionTwoQuarantine(database)\n            }\n        }\n    }",
         "                rebuildVersionTwoQuarantine(database)\n            }\n        }\n        if (oldVersion < 5) createHistoryEncodingSchema(database)\n    }")?;
+    // Add the encoding column before copying history, including backups from
+    // older releases which marked compressed rows as raw. Diagnostics and
+    // older Android versions can then read the backup without a chunk store.
+    let start = source.find("                    INSERT INTO app_state_backup.snapshot_history (")
+        .ok_or("missing attached history copy")?;
+    let end = start + source[start..].find("FROM main.snapshot_history")
+        .ok_or("missing attached history source")? + "FROM main.snapshot_history".len();
+    source.replace_range(start..end, COPY_BACKUP_HISTORY);
+    replace(&mut source, "                database.execSQL(\n                    \"\"\"\n                    INSERT INTO app_state_backup.current_snapshot",
+        "                database.execSQL(\"ALTER TABLE app_state_backup.snapshot_history ADD COLUMN storage_encoding INTEGER NOT NULL DEFAULT 0\")\n                database.execSQL(\n                    \"\"\"\n                    INSERT INTO app_state_backup.current_snapshot")?;
+    replace(&mut source, "    private fun copyDatabaseToAttachedBackup(temporary: File) {",
+        &format!("{PORTABLE_HISTORY}    private fun copyDatabaseToAttachedBackup(temporary: File) {{"))?;
     replace(&mut source, "                database.execSQL(\"PRAGMA app_state_backup.user_version=$DATABASE_VERSION\")",
-        "                database.execSQL(\"ALTER TABLE app_state_backup.snapshot_history ADD COLUMN storage_encoding INTEGER NOT NULL DEFAULT 0\")\n                database.execSQL(\"CREATE INDEX app_state_backup.history_encoding_queue ON snapshot_history(workspace_key, storage_encoding, id)\")\n                database.execSQL(\"CREATE TABLE app_state_backup.history_codec_key_state (id INTEGER PRIMARY KEY, key_id TEXT NOT NULL)\")\n                database.execSQL(\"PRAGMA app_state_backup.user_version=$DATABASE_VERSION\")")?;
+        "                materializeBackupHistory(database)\n                database.execSQL(\"CREATE INDEX app_state_backup.history_encoding_queue ON snapshot_history(workspace_key, storage_encoding, id)\")\n                database.execSQL(\"CREATE TABLE app_state_backup.history_codec_key_state (id INTEGER PRIMARY KEY, key_id TEXT NOT NULL)\")\n                database.execSQL(\"PRAGMA app_state_backup.user_version=$DATABASE_VERSION\")")?;
     replace(&mut source, "    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()",
         &format!("{}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()", MIGRATION.replace("__REKEY_SCHEMA__", REKEY_SCHEMA).replace("__REKEY_LOAD__", REKEY_LOAD).replace("__REKEY_STORE__", REKEY_STORE).replace("__REKEY_NEXT__", REKEY_NEXT)))?;
     // Allocate the row identity without temporarily storing the entire raw
@@ -116,6 +128,48 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     source.push_str(PAYLOAD);
     Ok(source)
 }
+
+const COPY_BACKUP_HISTORY: &str = r#"                    INSERT INTO app_state_backup.snapshot_history (
+                        id, workspace_key, schema_version, revision, item_count,
+                        app_data_json, sha256, envelope_sha256, created_at_epoch_millis, storage_encoding
+                    )
+                    SELECT id, workspace_key, schema_version, revision, item_count,
+                        app_data_json, sha256, envelope_sha256, created_at_epoch_millis,
+                        CASE WHEN app_data_json GLOB '!gridtimer-history-v1:*' THEN 1 ELSE 0 END
+                    FROM main.snapshot_history"#;
+
+// Read only stable main-database cursors while updating the attached copy.
+// Every source row is already present. A missing or corrupt manifest cannot
+// silently omit a row: the backup verifier rejects an unresolved marker.
+const PORTABLE_HISTORY: &str = r#"    private fun materializeBackupHistory(database: SQLiteDatabase) {
+        check(database.inTransaction())
+        val hasManifests = database.rawQuery(
+            "SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='history_chunk_manifest'", null
+        ).use { it.moveToFirst() }
+        if (!hasManifests) return
+        database.rawQuery(
+            "SELECT h.id,h.workspace_key,h.schema_version,h.revision,h.item_count,h.created_at_epoch_millis,h.sha256,h.envelope_sha256 " +
+                "FROM main.history_chunk_manifest m JOIN main.snapshot_history h ON h.id=m.history_id AND h.workspace_key=m.workspace_key " +
+                "WHERE h.app_data_json=?", arrayOf(SnapshotPayload.CHUNK_MARKER)
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                val owner = cursor.getString(1)
+                val raw = NativeSnapshotVerifier.readPersistedHistoryChunks(database, id).toString(Charsets.UTF_8)
+                val portable = packHistory(raw, id.toString(), owner, cursor.getInt(2), cursor.getLong(3),
+                    cursor.getInt(4), cursor.getLong(5), cursor.getString(6), cursor.getString(7))
+                check(database.update("app_state_backup.snapshot_history", ContentValues().apply {
+                    put("app_data_json", portable)
+                    put("storage_encoding", if (SnapshotPayload.isPacked(portable)) 1 else 0)
+                }, "id=? AND workspace_key=? AND app_data_json=?",
+                    arrayOf(id.toString(), owner, SnapshotPayload.CHUNK_MARKER)) == 1) {
+                    "Archived history row changed during its verified backup."
+                }
+            }
+        }
+    }
+
+"#;
 
 const REKEY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history_codec_workspace_progress (workspace_hash TEXT PRIMARY KEY NOT NULL, key_id TEXT NOT NULL, after_id INTEGER NOT NULL CHECK(after_id >= -1))";
 const REKEY_LOAD: &str = "SELECT after_id FROM history_codec_workspace_progress WHERE workspace_hash = ? AND key_id = ?";
@@ -427,6 +481,32 @@ internal object SnapshotPayload {
 mod rekey_queue_tests {
     use super::*;
     use rusqlite::{params, Connection, OptionalExtension};
+
+    #[test]
+    fn attached_backup_preserves_all_identities_and_recovers_actual_encoding() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("ATTACH DATABASE ':memory:' AS app_state_backup;
+            CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY, workspace_key, schema_version, revision,
+                item_count, app_data_json, sha256, envelope_sha256, created_at_epoch_millis, storage_encoding);
+            CREATE TABLE app_state_backup.snapshot_history AS SELECT * FROM main.snapshot_history WHERE 0;
+            INSERT INTO main.snapshot_history VALUES
+                (1,'a',15,2,3,'{}','a','b',4,0),
+                (2,'b',15,7,9,'!gridtimer-history-v1:actual','c','d',11,0),
+                (3,'a',15,8,9,'!gridtimer-history-chunks-v1','e','f',12,2);").unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute(COPY_BACKUP_HISTORY, []).unwrap();
+        let rows: Vec<(i64, String, i64)> = tx.prepare(
+            "SELECT id,app_data_json,storage_encoding FROM app_state_backup.snapshot_history ORDER BY id"
+        ).unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(rows, [(1, "{}".into(), 0), (2, "!gridtimer-history-v1:actual".into(), 1),
+            (3, "!gridtimer-history-chunks-v1".into(), 0)]);
+        // Abort a partial export. Neither the source nor the previous backup
+        // is allowed to change if the manifest cannot be recovered.
+        tx.rollback().unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM main.snapshot_history", [], |row| row.get::<_, i64>(0)).unwrap(), 3);
+        assert_eq!(db.query_row("SELECT count(*) FROM app_state_backup.snapshot_history", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    }
 
     #[test]
     fn old_key_reseal_seek_is_bounded_and_checkpoint_is_transactional() {
