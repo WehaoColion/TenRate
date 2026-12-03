@@ -1371,6 +1371,13 @@ fn run(root: &Path) -> Result<String, String> {
     if still_retained.trim() != "1" {
         return Err("Foreground save consumed the unchecked history row instead of preserving it for recovery".into());
     }
+    let original_unchecked = live_sqlite(&format!(
+        "SELECT schema_version, revision, item_count, created_at_epoch_millis, hex(CAST(app_data_json AS BLOB)) \
+         FROM snapshot_history WHERE id={unchecked_history} AND workspace_key='guest' AND sha256='';"
+    ))?;
+    if original_unchecked.trim().is_empty() {
+        return Err("Cannot read the original unchecked history bytes".into());
+    }
     if saved_millis > 20_000 {
         return Err(format!("Saving a page with {HISTORY_ROWS} historical snapshots was too slow: {saved_millis} ms"));
     }
@@ -1464,6 +1471,14 @@ fn run(root: &Path) -> Result<String, String> {
     ))?;
     if quarantined_history != "1" {
         return Err("Startup recovery did not preserve the unchecked history row in quarantine".into());
+    }
+    let preserved_unchecked = stopped_sqlite(&format!(
+        "SELECT schema_version, revision, item_count, source_timestamp_epoch_millis, hex(CAST(app_data_json AS BLOB)) \
+         FROM snapshot_quarantine WHERE workspace_key='guest' AND source_table='snapshot_history' \
+         AND source_row_id='{unchecked_history}' AND reason='sha256_mismatch' AND stored_sha256='' AND stored_envelope_sha256='';"
+    ))?;
+    if original_unchecked.trim() != preserved_unchecked {
+        return Err("Quarantined history bytes or metadata changed during restart".into());
     }
     let packed_after = packed_legacy_rows()?;
     if packed_after <= packed_before {

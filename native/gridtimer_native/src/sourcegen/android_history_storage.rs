@@ -102,8 +102,8 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         "appDataJson = cursor.getString(6),",
         "appDataJson = SnapshotPayload.decode(cursor.getString(6)),",
     )?;
-    replace(&mut source, "val raw = cursor.getString(cursor.getColumnIndexOrThrow(\"app_data_json\"))\n                        ?: error(\"History snapshot JSON is null.\")",
-        "val raw = SnapshotPayload.decode(cursor.getString(cursor.getColumnIndexOrThrow(\"app_data_json\"))\n                        ?: error(\"History snapshot JSON is null.\"))")?;
+    replace(&mut source, "val raw = cursor.getString(cursor.getColumnIndexOrThrow(\"app_data_json\"))\n            ?: error(\"History snapshot JSON is null.\")",
+        "val raw = SnapshotPayload.decode(cursor.getString(cursor.getColumnIndexOrThrow(\"app_data_json\"))\n            ?: error(\"History snapshot JSON is null.\"))")?;
     replace(&mut source, "val raw = getString(getColumnIndexOrThrow(\"app_data_json\")) ?: return null",
         "val raw = SnapshotPayload.decode(getString(getColumnIndexOrThrow(\"app_data_json\")) ?: return null)")?;
     replace(

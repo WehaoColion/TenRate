@@ -22,7 +22,7 @@ const DATABASE: &str = "com/ofairyo/gridtimer/data/AppStateDatabase.kt";
 const HISTORY_SCHEMA_FLOOR: i32 = 15;
 const HISTORY_SCHEMA_PREDICATE: &str = "schema_version IS NULL OR schema_version > 15";
 const FUTURE_HISTORY_QUERY: &str = "SELECT 1 FROM snapshot_history INDEXED BY snapshot_history_schema_v9 WHERE workspace_key = ? AND schema_version > 15 AND schema_version > ? LIMIT 1";
-const RECENT_MISSING_DIGEST_QUERY: &str = "SELECT 1 FROM (SELECT sha256 FROM snapshot_history INDEXED BY snapshot_history_workspace_time WHERE workspace_key = ? ORDER BY created_at_epoch_millis DESC, id DESC LIMIT 256) WHERE sha256 IS NULL OR sha256 = '' LIMIT 1";
+const RECENT_MISSING_DIGEST_QUERY: &str = "SELECT id FROM (SELECT id, sha256 FROM snapshot_history INDEXED BY snapshot_history_workspace_time WHERE workspace_key = ? ORDER BY created_at_epoch_millis DESC, id DESC LIMIT 256) WHERE sha256 IS NULL OR sha256 = '' LIMIT 32";
 
 fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
     if source.matches(old).count() != 1 {
@@ -122,10 +122,14 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 .ok_or("missing startup history guard end")?;
             source.replace_range(startup..startup_end,
                 "    private fun historyRequiresFullStartupScan(workspaceKey: String): Boolean =\n        historyRequiresFullSaveVerification(workspaceKey) || historyHasUncheckedLegacyRows(workspaceKey)");
-            // A missing payload digest cannot satisfy the native verifier.
-            // Do not stream an entire workspace just to discover a row that
-            // must fall back to the original recovery/repair transaction.
-            // This branch NEVER records a native or current-only receipt.
+            // Recovery writes must precede the stamp, and must force full native
+            // verification even when removing the last unsafe header.
+            replace(&mut source,
+                "if (freshTransaction) {\n                val before = snapshotWriteStamp()",
+                "if (freshTransaction) {\n                val quarantinedHistory = quarantineStartupMissingDigests(workspaceKey)\n                val before = snapshotWriteStamp()")?;
+            replace(&mut source,
+                "val metadataSafe = runCatching { !historyRequiresFullStartupScan(workspaceKey) }",
+                "val metadataSafe = !quarantinedHistory && runCatching { !historyRequiresFullStartupScan(workspaceKey) }")?;
             replace(&mut source,
                 "verifiedRows = runCatching { verifyNativeSnapshotRows(workspaceKey) }\n                        .onFailure { android.util.Log.w(\"StartupLatency\", \"snapshotStream fallback: ${it.javaClass.simpleName}\", it) }\n                        .getOrDefault(-1L)",
                 r####"verifiedRows = if (runCatching { database.inTransaction() && startupHasKnownMissingDigest(workspaceKey) }.getOrDefault(false)) {
@@ -275,6 +279,48 @@ const DATABASE_PREFLIGHT: &str = r####"    // The flag domain is exactly 0..3. I
         if (historyHasKnownMissingDigest(workspaceKey)) return true
         return database.rawQuery("__RECENT_MISSING_DIGEST_QUERY__",
             arrayOf(workspaceKey)).use { it.moveToFirst() }
+    }
+
+    // Move only ordinary supported history with an absent digest. Keep the
+    // original bytes and metadata in quarantine, in the same pinned transaction.
+    // An unreadable header or unhandled encoding takes the existing recovery path.
+    private fun quarantineStartupMissingDigests(workspaceKey: String): Boolean {
+        val database = writableDatabase
+        check(database.inTransaction())
+        if (!NativeSnapshotVerifier.available) return false
+        val ids = runCatching {
+            val sql = if (hasHistoryHeaderGuard(database))
+                "SELECT id FROM $HISTORY_TABLE INDEXED BY snapshot_history_header_guard " +
+                    "WHERE workspace_key = ? AND $historyGuardFlags IN (1,3) LIMIT 32"
+            else "__RECENT_MISSING_DIGEST_QUERY__"
+            database.rawQuery(sql, arrayOf(workspaceKey)).use { cursor ->
+                buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) }
+            }
+        }.getOrElse { return false }
+        if (ids.isEmpty() || runCatching { blockingHistorySchemaForLocalWrite(workspaceKey) != null }
+                .getOrDefault(true)) return false
+        var quarantined = false
+        for (id in ids) {
+            val mismatch = database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS,
+                "id = ? AND workspace_key = ? AND sha256 = '' AND storage_encoding = 0 " +
+                    "AND typeof(app_data_json) = 'text' AND substr(CAST(app_data_json AS BLOB), 1, 1) != X'21' " +
+                    "AND schema_version BETWEEN 0 AND ?",
+                arrayOf(id.toString(), workspaceKey, APP_DATA_SCHEMA_VERSION.toString()),
+                null, null, null, "1").use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val bytes = cursor.getBlob(cursor.getColumnIndexOrThrow("app_data_json")) ?: return@use null
+                val row = historyDigestMismatch(cursor) ?: return@use null
+                // Match the exact bytes, both schema barriers and any stored
+                // envelope. The missing original digest remains in quarantine.
+                val prefix = historyPrefix(row.sourceRowId, workspaceKey, row.schemaVersion,
+                    row.revision, row.itemCount, row.sourceTimestampEpochMillis)
+                row.takeIf { NativeSnapshotVerifier.verify(bytes, bytes.size, prefix,
+                    row.observedSha256, row.storedEnvelopeSha256, APP_DATA_SCHEMA_VERSION) }
+            } ?: continue
+            preserveQuarantinedRow(database, mismatch, System.currentTimeMillis())
+            quarantined = true
+        }
+        return quarantined
     }
 
     // A positive indexed hit proves the full native pass cannot succeed.
@@ -796,6 +842,27 @@ mod generated_preflight_diagnostics_tests {
             .collect::<Result<Vec<_>, _>>().unwrap().join(" | ");
         assert!(plan.contains("INDEX snapshot_history_workspace_time"), "{plan}");
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    }
+
+    #[test]
+    fn missing_digest_query_returns_only_bounded_workspace_row_ids() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("
+            CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY, workspace_key TEXT, created_at_epoch_millis INTEGER, sha256 TEXT);
+            CREATE INDEX snapshot_history_workspace_time ON snapshot_history(workspace_key, created_at_epoch_millis DESC, id DESC);
+            WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < 300)
+            INSERT INTO snapshot_history SELECT i, 'guest', i, '' FROM seq;
+        ").unwrap();
+        db.execute_batch("
+            INSERT INTO snapshot_history VALUES (301, 'other', 301, '');
+            UPDATE snapshot_history SET sha256='valid' WHERE id=300;
+        ").unwrap();
+        let ids = || db.prepare(RECENT_MISSING_DIGEST_QUERY).unwrap()
+            .query_map(["guest"], |row| row.get::<_, i64>(0)).unwrap()
+            .collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(ids(), (268..=299).rev().collect::<Vec<_>>());
+        db.execute("UPDATE snapshot_history SET sha256='valid' WHERE id>=268", []).unwrap();
+        assert_eq!(ids(), (236..=267).rev().collect::<Vec<_>>());
     }
 
     #[test]

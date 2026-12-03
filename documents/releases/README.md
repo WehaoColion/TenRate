@@ -1,3 +1,5 @@
+[Android 3.0.3.5 大型历史库缺摘要恢复](android/release_notes_v3.0.3.5.md)。
+
 [Android 3.0.3.4 恢复十万条历史记录独立验收](android/release_notes_v3.0.3.4.md)。
 
 [Android 3.0.3.3 核对系统文件选择器中的文档保存操作](android/release_notes_v3.0.3.3.md)。

@@ -16149,59 +16149,62 @@ internal class AppStateDatabase(context: Context) :
                 null
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val raw = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
-                        ?: error("History snapshot JSON is null.")
-                    val storedDigest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
-                        ?: error("History snapshot digest is null.")
-                    val observedDigest = sha256(raw)
-                    val rowId = cursor.getLong(cursor.getColumnIndexOrThrow("id")).toString()
-                    val rowWorkspaceKey = cursor.getString(cursor.getColumnIndexOrThrow("workspace_key"))
-                        ?: error("History snapshot workspace key is null.")
-                    val schemaVersion = cursor.getInt(cursor.getColumnIndexOrThrow("schema_version"))
-                    val revision = cursor.getLong(cursor.getColumnIndexOrThrow("revision"))
-                    val itemCount = cursor.getInt(cursor.getColumnIndexOrThrow("item_count"))
-                    val timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_epoch_millis"))
-                    val storedEnvelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256")).orEmpty()
-                    val observedEnvelope = snapshotEnvelopeSha256(
-                        sourceTable = HISTORY_TABLE,
-                        sourceRowId = rowId,
-                        workspaceKey = rowWorkspaceKey,
-                        schemaVersion = schemaVersion,
-                        revision = revision,
-                        itemCount = itemCount,
-                        appDataJson = raw,
-                        timestamp = timestamp
-                    )
-                    val jsonMismatch = !observedDigest.equals(storedDigest, ignoreCase = true)
-                    val envelopeMismatch = storedEnvelope.isNotBlank() &&
-                        !observedEnvelope.equals(storedEnvelope, ignoreCase = true)
-                    if (jsonMismatch || envelopeMismatch) {
-                        mismatches += DigestMismatchRow(
-                            sourceTable = HISTORY_TABLE,
-                            sourceRowId = rowId,
-                            workspaceKey = rowWorkspaceKey,
-                            schemaVersion = schemaVersion,
-                            revision = revision,
-                            itemCount = itemCount,
-                            appDataJson = raw,
-                            storedSha256 = storedDigest,
-                            observedSha256 = observedDigest,
-                            storedEnvelopeSha256 = storedEnvelope,
-                            observedEnvelopeSha256 = observedEnvelope,
-                            sourceTimestampEpochMillis = timestamp,
-                            reason = when {
-                                jsonMismatch && envelopeMismatch -> "sha256_and_envelope_mismatch"
-                                jsonMismatch -> "sha256_mismatch"
-                                else -> "envelope_mismatch"
-                            }
-                        )
-                    }
+                    historyDigestMismatch(cursor)?.let { mismatches += it }
                 }
             }
         }
         mismatches.forEach { mismatch ->
             preserveQuarantinedRow(database, mismatch, now)
         }
+    }
+
+    private fun historyDigestMismatch(cursor: Cursor): DigestMismatchRow? {
+        val raw = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
+            ?: error("History snapshot JSON is null.")
+        val storedDigest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
+            ?: error("History snapshot digest is null.")
+        val observedDigest = sha256(raw)
+        val rowId = cursor.getLong(cursor.getColumnIndexOrThrow("id")).toString()
+        val rowWorkspaceKey = cursor.getString(cursor.getColumnIndexOrThrow("workspace_key"))
+            ?: error("History snapshot workspace key is null.")
+        val schemaVersion = cursor.getInt(cursor.getColumnIndexOrThrow("schema_version"))
+        val revision = cursor.getLong(cursor.getColumnIndexOrThrow("revision"))
+        val itemCount = cursor.getInt(cursor.getColumnIndexOrThrow("item_count"))
+        val timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_epoch_millis"))
+        val storedEnvelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256")).orEmpty()
+        val observedEnvelope = snapshotEnvelopeSha256(
+            sourceTable = HISTORY_TABLE,
+            sourceRowId = rowId,
+            workspaceKey = rowWorkspaceKey,
+            schemaVersion = schemaVersion,
+            revision = revision,
+            itemCount = itemCount,
+            appDataJson = raw,
+            timestamp = timestamp
+        )
+        val jsonMismatch = !observedDigest.equals(storedDigest, ignoreCase = true)
+        val envelopeMismatch = storedEnvelope.isNotBlank() &&
+            !observedEnvelope.equals(storedEnvelope, ignoreCase = true)
+        if (!jsonMismatch && !envelopeMismatch) return null
+        return DigestMismatchRow(
+            sourceTable = HISTORY_TABLE,
+            sourceRowId = rowId,
+            workspaceKey = rowWorkspaceKey,
+            schemaVersion = schemaVersion,
+            revision = revision,
+            itemCount = itemCount,
+            appDataJson = raw,
+            storedSha256 = storedDigest,
+            observedSha256 = observedDigest,
+            storedEnvelopeSha256 = storedEnvelope,
+            observedEnvelopeSha256 = observedEnvelope,
+            sourceTimestampEpochMillis = timestamp,
+            reason = when {
+                jsonMismatch && envelopeMismatch -> "sha256_and_envelope_mismatch"
+                jsonMismatch -> "sha256_mismatch"
+                else -> "envelope_mismatch"
+            }
+        )
     }
 
     private fun quarantineUnverifiedCurrentInTransaction(

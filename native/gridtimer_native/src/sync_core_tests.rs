@@ -7392,7 +7392,14 @@ fn global_media_and_registration_capacity_errors_have_stable_507_responses() {
             available_bytes: 9,
             required_bytes: 10,
         },
+        #[cfg(windows)]
+        StoreError::Io(std::io::Error::from_raw_os_error(39)),
+        #[cfg(windows)]
         StoreError::Io(std::io::Error::from_raw_os_error(112)),
+        #[cfg(unix)]
+        StoreError::Io(std::io::Error::from_raw_os_error(28)),
+        #[cfg(target_os = "linux")]
+        StoreError::Io(std::io::Error::from_raw_os_error(122)),
         StoreError::Sqlite(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
             Some("database or disk is full".to_string()),
@@ -7405,6 +7412,15 @@ fn global_media_and_registration_capacity_errors_have_stable_507_responses() {
         assert!(!result.retryable);
         assert!(!result.current_committed);
         assert!(!result.message.contains("account quota"));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let (status, _) = store_failure(
+            "host down test",
+            StoreError::Io(std::io::Error::from_raw_os_error(112)),
+        );
+        assert_eq!(500, status);
     }
 
     let (status, result) = store_failure(
