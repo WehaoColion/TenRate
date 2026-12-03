@@ -1490,6 +1490,21 @@ fn run(root: &Path) -> Result<String, String> {
     if packed_after <= packed_before {
         return Err(format!("Legacy authentication did not resume after restart: {packed_before} to {packed_after} packed rows"));
     }
+    // The app has reopened its real legacy store, quarantined the fault and
+    // resumed packing. Inspect the same live database after process death.
+    require_stopped_app()?;
+    let readback = cmd(&["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped",
+        DATABASE, DEVICE_MANIFEST, &HISTORY_ROWS.to_string()])?;
+    require_stopped_app()?;
+    let per_row: u64 = fs::read_to_string(root.join("history_payload_bytes.txt"))
+        .map_err(|e| e.to_string())?.trim().parse().map_err(|_| "Invalid seeded payload length")?;
+    let wanted = format!("verified_rows={HISTORY_ROWS} plain={} packed={packed_after} payload_bytes={} quick_check=ok",
+        HISTORY_ROWS - packed_after, per_row * HISTORY_ROWS as u64);
+    if readback.trim() != wanted {
+        return Err(format!("Unexpected on-device history readback receipt: {}", readback.trim()));
+    }
+    fs::write(root.join("stopped_history_readback.txt"), &readback).map_err(|e| e.to_string())?;
+    println!("{wanted}");
     let sticky_report = sticky_version_pressure(root, STICKY_ROUNDS)?;
     println!("{sticky_report}");
     Ok(format!(

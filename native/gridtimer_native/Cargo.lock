@@ -168,6 +168,7 @@ checksum = "fc7eb209b1518d6bb87b283c20095f5228ecda460da70b44f0802523dea6da04"
 name = "android_history_fixture"
 version = "0.0.0"
 dependencies = [
+ "gridtimer_native",
  "ring",
  "rusqlite",
  "serde_json",

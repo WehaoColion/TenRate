@@ -52,7 +52,6 @@ const MOTION_PROBE: &str = include_str!("android_knowledge_motion_probe.rs");
 #[cfg(test)]
 #[path = "android_save_exit_policy.rs"]
 mod android_save_exit_policy;
-#[cfg(test)]
 const SAVE_PROBE: &str = include_str!("android_knowledge_save_probe.rs");
 
 
@@ -255,6 +254,20 @@ fn require_knowledge_render_profile(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn require_device_history_readback(yaml: &str, probe: &str) -> Result<(), String> {
+    require_core_job(yaml, "history-readback-probe", false)?;
+    let build = job_lines(yaml, "history-readback-probe")?.join("\n");
+    let devices = job_lines(yaml, "knowledge-save-emulator")?.join("\n");
+    if !build.contains("--target x86_64-linux-android -p android_history_fixture --features device-readback")
+        || !devices.contains("needs: [release, history-readback-probe]")
+        || !devices.lines().any(|line| line.trim() == "adb push readback_probe/android_history_fixture /data/local/tmp/tenrate_history_readback")
+        || !probe.contains("require_stopped_app()?;\n    let readback = cmd(&[\"shell\", \"/data/local/tmp/tenrate_history_readback\", \"--verify-stopped\"")
+        || !probe.contains("if readback.trim() != wanted") {
+        return Err("All four signed device stress runs must execute and check the Android read-only history verifier after process death".into());
+    }
+    Ok(())
+}
+
 fn require_history_reclaim_gate(yaml: &str, source: &str) -> Result<(), String> {
     require_core_job(yaml, "history-reclaim-extreme", false)?;
     let lines = job_lines(yaml, "history-reclaim-extreme")?;
@@ -296,6 +309,7 @@ fn require_snapshot_write_retry(source: &str) -> Result<(), String> {
 
 fn check_repository() -> Result<(), String> {
     require_history_reclaim_gate(WORKFLOW, HISTORY_MIGRATION_SOURCE)?;
+    require_device_history_readback(WORKFLOW, SAVE_PROBE)?;
     ANDROID_RELEASE.require_history_head(HISTORY)?;
     require_release_index_head(RELEASE_INDEX, ANDROID_APP_VERSION)?;
     require_candidate_publisher_identity(CANDIDATE_PUBLISHER)?;
@@ -569,6 +583,14 @@ mod tests {
 
     #[test]
     fn current_repository_contract() { check_repository().unwrap(); }
+
+    #[test]
+    fn history_readback_cannot_be_replaced_by_a_host_check_or_skipped() {
+        assert!(require_device_history_readback(WORKFLOW, SAVE_PROBE).is_ok());
+        assert!(require_device_history_readback(&WORKFLOW.replace("--target x86_64-linux-android -p", "-p"), SAVE_PROBE).is_err());
+        assert!(require_device_history_readback(&WORKFLOW.replace("  history-readback-probe:", "  history-readback-probe:\n    if: false"), SAVE_PROBE).is_err());
+        assert!(require_device_history_readback(WORKFLOW, &SAVE_PROBE.replace("if readback.trim() != wanted", "if false")).is_err());
+    }
 
     #[test]
     fn reduced_history_reclaim_workload_is_rejected() {

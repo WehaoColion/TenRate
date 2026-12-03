@@ -36,6 +36,40 @@ jobs:
           rustc +stable --edition=2021 -D warnings tools/android_repository_contract.rs -o android_repository_contract
           ./android_repository_contract
 
+  history-readback-probe:
+    name: Build the read-only Android SQLite history verifier
+    needs: repository-contract
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test exact recovery and cross-compile the device verifier
+        shell: bash
+        working-directory: native/gridtimer_native
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/27.1.12297006"
+          if [[ ! -d "$ndk" ]]; then sdkmanager 'ndk;27.1.12297006'; fi
+          tools="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          rustup toolchain install stable --profile minimal --target x86_64-linux-android
+          cargo +stable fetch --locked
+          cargo +stable test --locked --offline -p android_history_fixture --features device-readback
+          export CC_x86_64_linux_android="$tools/x86_64-linux-android26-clang"
+          export CXX_x86_64_linux_android="$tools/x86_64-linux-android26-clang++"
+          export AR_x86_64_linux_android="$tools/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+          cargo +stable build --locked --offline --release --target x86_64-linux-android -p android_history_fixture --features device-readback
+          tar -cf "$GITHUB_WORKSPACE/tenrate-readback.tar" -C target/x86_64-linux-android/release android_history_fixture
+          cd "$GITHUB_WORKSPACE"
+          sha256sum tenrate-readback.tar > tenrate-readback.tar.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-sqlite-readback-x86_64
+          path: |
+            tenrate-readback.tar
+            tenrate-readback.tar.sha256
+          if-no-files-found: error
+
   history-reclaim-extreme:
     name: Rust SQLite physical reclaim and exact 500000-row history recovery
     needs: repository-contract
@@ -288,7 +322,7 @@ jobs:
 
   knowledge-save-emulator:
     name: Android ${{ matrix.api }} ${{ matrix.history }} signed APK knowledge save and editor acceptance
-    needs: release
+    needs: [release, history-readback-probe]
     runs-on: ubuntu-22.04
     timeout-minutes: 240
     strategy:
@@ -306,6 +340,16 @@ jobs:
         with:
           name: tenrate-signed-apk
           path: signed_apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-sqlite-readback-x86_64
+          path: readback_probe
+      - name: Verify and extract this run's device verifier
+        working-directory: readback_probe
+        run: |
+          sha256sum -c tenrate-readback.tar.sha256
+          tar -xf tenrate-readback.tar android_history_fixture
+          test -x android_history_fixture
       - name: Check APK SHA256 and compile the Rust UI probe
         shell: bash
         run: |
@@ -376,6 +420,7 @@ jobs:
           script: |
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             adb install -r signed_apk/tenfold_v*.apk
+            adb push readback_probe/android_history_fixture /data/local/tmp/tenrate_history_readback
             test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             test "${{ matrix.history }}" != baseline || ./knowledge_save_probe word_evidence --word || touch word_failed
             test "${{ matrix.history }}" != baseline || adb shell pm clear com.ofairyo.gridtimer

@@ -5,6 +5,8 @@ use std::{env, error::Error, fmt::Write, fs, path::Path};
 
 #[cfg(test)]
 mod device_sql;
+#[cfg(feature = "device-readback")]
+mod readback;
 
 fn build(sample: &Path, manifest: &Path, rows: u32) -> Result<(), Box<dyn Error>> {
     let base = fs::read_to_string(sample)?;
@@ -49,6 +51,16 @@ fn build(sample: &Path, manifest: &Path, rows: u32) -> Result<(), Box<dyn Error>
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(feature = "device-readback")]
+    if let [mode, database, manifest, rows] = args.as_slice() {
+        if mode == "--verify-stopped" {
+            let count = rows.to_str().ok_or("Invalid history row count")?.parse()?;
+            let receipt = readback::verify(Path::new(database), Path::new(manifest), count)?;
+            println!("verified_rows={} plain={} packed={} payload_bytes={} quick_check=ok",
+                receipt.plain + receipt.packed, receipt.plain, receipt.packed, receipt.bytes);
+            return Ok(());
+        }
+    }
     let [sample, manifest, rows] = args.as_slice() else {
         return Err("Usage: android_history_fixture SAMPLE_JSON MANIFEST_SQLITE ROWS".into());
     };
@@ -78,7 +90,7 @@ mod tests {
         {
             let c = Connection::open(&app).unwrap();
             c.execute_batch(
-                "CREATE TABLE snapshot_history(workspace_key,schema_version,revision,item_count,app_data_json,sha256,envelope_sha256,created_at_epoch_millis);
+                "CREATE TABLE snapshot_history(workspace_key,schema_version,revision,item_count,app_data_json,sha256,envelope_sha256,created_at_epoch_millis,storage_encoding INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE current_snapshot(workspace_key,schema_version,revision,item_count,updated_at_epoch_millis);
                  INSERT INTO current_snapshot VALUES('guest',15,1,0,1000);",
             ).unwrap();
@@ -97,6 +109,34 @@ mod tests {
             c.query_row(query, [], |row| row.get::<_, String>(0)).unwrap()
         };
         assert_eq!(receipt(), "97:97");
+        #[cfg(feature = "device-readback")]
+        {
+            let plain = readback::verify(&app, &manifest, 97).unwrap();
+            assert_eq!((plain.plain, plain.packed, plain.bytes), (97, 0, 97 * (seed.len() + 20) as u64));
+            // Exercise the original app's sealed representation after changing
+            // the current snapshot timestamp, as a later UI save would do.
+            let db = Connection::open(&app).unwrap();
+            let (raw, digest, stamp): (String, String, i64) = db.query_row(
+                "SELECT app_data_json,sha256,created_at_epoch_millis FROM snapshot_history WHERE rowid=37",
+                [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+            let fields = ["gridtimer-snapshot-envelope-v1", "snapshot_history", "37", "guest", "15", "1", "0"];
+            let prefix = format!("{}\0{stamp}\0", fields.join("\0"));
+            let packed = gridtimer_native::android_snapshot_codec::seal(
+                raw.as_bytes(), &prefix, &digest, "", 15, &[42; 32]).unwrap();
+            db.execute("UPDATE snapshot_history SET app_data_json=?1,storage_encoding=1 WHERE rowid=37", [&packed]).unwrap();
+            db.execute("UPDATE current_snapshot SET updated_at_epoch_millis=5000", []).unwrap();
+            drop(db);
+            let reopened = readback::verify(&app, &manifest, 97).unwrap();
+            assert_eq!((reopened.plain, reopened.packed), (96, 1));
+            let db = Connection::open(&app).unwrap();
+            db.execute("UPDATE snapshot_history SET app_data_json=app_data_json||'x' WHERE rowid=37", []).unwrap();
+            assert!(readback::verify(&app, &manifest, 97).is_err());
+            db.execute("UPDATE snapshot_history SET app_data_json=?1,storage_encoding=0 WHERE rowid=37", [&raw]).unwrap();
+            db.execute("UPDATE snapshot_history SET revision=2 WHERE rowid=19", []).unwrap();
+            assert!(readback::verify(&app, &manifest, 97).is_err());
+            db.execute("UPDATE snapshot_history SET revision=1 WHERE rowid=19", []).unwrap();
+            db.execute("UPDATE current_snapshot SET updated_at_epoch_millis=1000", []).unwrap();
+        }
         {
             let db = Connection::open(&app).unwrap();
             let mut select = db.prepare("SELECT app_data_json,sha256 FROM snapshot_history").unwrap();
