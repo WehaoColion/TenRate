@@ -9,6 +9,7 @@ const APP: &str = "com.ofairyo.gridtimer";
 const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
 mod android_save_probe_fixture;
 use android_save_probe_fixture::{installed_version, SqliteWriter};
+mod android_share_cache_listing;
 mod android_knowledge_share_probe;
 #[path = "android_ime_marker.rs"]
 mod android_ime_marker;

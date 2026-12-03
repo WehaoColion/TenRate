@@ -205,6 +205,14 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.11",
+        updatedAt = "",
+        summary = "模拟器连接短暂中断后重新读取导出图片清单",
+        sections = listOf(AndroidUpdateSection("文档与便签导出验收", listOf(
+            "文档和便签共用只读清单查询。连接短暂中断时重新查找同一次导出的 PNG，继续核对文件和图像内容。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.10",
         updatedAt = "",
         summary = "应用重启后在设备上逐行核对历史库",

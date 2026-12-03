@@ -35,6 +35,7 @@ mod android_ime_paced_text;
 use android_ime_paced_text::ImeStableText;
 mod android_storage_growth_evidence;
 mod android_probe_root;
+mod android_share_cache_listing;
 mod android_word_acceptance;
 
 use std::{
@@ -95,9 +96,7 @@ fn cmd(args: &[&str]) -> Result<String, String> {
     // Retry only specific read-only evidence operations. Never replay a tap,
     // key event, SQL mutation, log clear or version creation.
     let diagnostic = args.first() == Some(&"logcat") && args.contains(&"-d");
-    let share_listing = args.len() == 2 && args[0] == "shell"
-        && args[1].starts_with("ls -1t /data/user/0/com.ofairyo.gridtimer/cache/note_shares/note_share_*.png ");
-    let attempts = if diagnostic || share_listing { 3 } else { 1 };
+    let attempts = if diagnostic { 3 } else { 1 };
     for attempt in 0..attempts {
         let out = adb(args)?;
         if out.status.success() {
@@ -1053,9 +1052,7 @@ fn sticky_stack(expected: usize) -> Result<bool, String> {
 
 fn sticky_export_newlines(evidence: &Path) -> Result<String, String> {
     // Actual Android share action, not a synthetic bitmap.
-    const CACHE: &str = "/data/user/0/com.ofairyo.gridtimer/cache/note_shares";
-    let listing = format!("ls -1t {CACHE}/note_share_*.png 2>/dev/null || true");
-    let previous = cmd(&["shell",&listing])?;
+    let previous = android_share_cache_listing::images(cmd)?;
     if !tap_any(&["更多","More"])? || !tap_any(&["分享","Share"])? ||
         !tap_any(&["分享长图","Share long image"])? {
         capture(evidence,"sticky_share_menu_missing");
@@ -1064,7 +1061,7 @@ fn sticky_export_newlines(evidence: &Path) -> Result<String, String> {
     let png = evidence.join("sticky_authored_newlines.png");
     let mut complete = false;
     for _ in 0..40 {
-        let current = cmd(&["shell",&listing])?;
+        let current = android_share_cache_listing::images(cmd)?;
         if let Some(path) = current.lines().find(|path| !previous.lines().any(|old| old==*path)) {
             let image = adb(&["exec-out","cat",path])?;
             if image.status.success() && image.stdout.starts_with(b"\x89PNG\r\n\x1a\n") &&

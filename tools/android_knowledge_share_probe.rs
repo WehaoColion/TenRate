@@ -5,8 +5,6 @@ use android_heading_ink::select_heading_ink_sequence;
 use super::{adb, command, evidence, key, seek, tap, tap_label, write_text, NO_JUMP_TEXT, PARAGRAPH_TEXT};
 use std::{fs, path::Path, process::Command, str, thread::sleep, time::Duration};
 
-const CACHE: &str = "/data/user/0/com.ofairyo.gridtimer/cache/note_shares";
-
 pub(super) fn export_and_check(out: &Path) -> Result<String, String> {
     let paragraph_marker = format!("{}{}", PARAGRAPH_TEXT.as_str(), NO_JUMP_TEXT.as_str());
     let paragraph = seek(&[paragraph_marker.as_str()])?.ok_or("Reopened paragraph is missing")?;
@@ -73,7 +71,7 @@ pub(super) fn export_and_check(out: &Path) -> Result<String, String> {
 }
 
 fn share_images() -> Result<String, String> {
-    command(&["shell", &format!("ls -1t {CACHE}/note_share_*.png 2>/dev/null || true")])
+    super::android_share_cache_listing::images(command)
 }
 
 fn check_heading_hierarchy(png: &Path) -> Result<String, String> {
