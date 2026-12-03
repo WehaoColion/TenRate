@@ -40,6 +40,8 @@ strip="symbols"
 
 [dev-dependencies]
 image={version="0.24.9",default-features=false,features=["png"]}
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
 winit={version="0.29.15",default-features=false}
 
 [[bin]]

@@ -111,9 +111,9 @@ const INITIAL_REGISTRATION_RECOVERY_WINDOW_MILLIS: i64 = 48 * 60 * 60 * 1_000;
 const ABANDONED_REGISTRATION_SAFETY_MARGIN_MILLIS: i64 = 10 * 60 * 1_000;
 const LEGACY_BACKUP_MAGIC: &[u8; 8] = b"GTLGBK01";
 const LEGACY_BACKUP_VERSION: u16 = 1;
+#[cfg(target_os = "windows")]
 const LEGACY_BACKUP_FLAG_DPAPI_CURRENT_USER: u16 = 1;
-#[cfg(test)]
-#[allow(dead_code)]
+#[cfg(not(target_os = "windows"))]
 const LEGACY_BACKUP_FLAG_RESTRICTED_PLAINTEXT: u16 = 2;
 const LEGACY_BACKUP_HEADER_BYTES: usize = 8 + 2 + 2 + 8 + 32 + 8;
 
@@ -12736,6 +12736,22 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".incomplete_"))
             .count();
         assert_eq!(0, leftovers);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_legacy_backup_restores_v1_bytes_and_rejects_foreign_protection_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = TestDirectory::new("legacy-backup-mode");
+        let raw = b"legacy store bytes\x00\xff";
+        let path = write_timestamped_backup(&directory.0.join("server_store.json"), raw, 123).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        let mut stored = fs::read(path).unwrap();
+        assert_eq!(&stored[..12], b"GTLGBK01\x01\x00\x02\x00");
+        assert_eq!(unprotect_legacy_backup(&stored).unwrap(), raw);
+        stored[10..12].copy_from_slice(&1u16.to_le_bytes());
+        assert!(matches!(unprotect_legacy_backup(&stored), Err(StoreError::Integrity(_))));
     }
 
     #[test]

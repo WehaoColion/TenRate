@@ -1,3 +1,5 @@
+[Android 3.0.3.2 恢复 Linux 共享核心构建与测试](android/release_notes_v3.0.3.2.md)。
+
 [Android 3.0.3.1 知识模块 Word 格式阅读](android/release_notes_v3.0.3.1.md)。
 
 [Android 3.0.2.132 修复模拟器存储验收连接中断](android/release_notes_v3.0.2.132.md)。
