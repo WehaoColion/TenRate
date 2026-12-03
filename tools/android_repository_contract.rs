@@ -258,6 +258,12 @@ fn require_device_history_readback(yaml: &str, probe: &str) -> Result<(), String
     require_core_job(yaml, "history-readback-probe", false)?;
     let build = job_lines(yaml, "history-readback-probe")?.join("\n");
     let devices = job_lines(yaml, "knowledge-save-emulator")?.join("\n");
+    let setup = build.lines().position(|line| line.trim() == "- uses: android-actions/setup-android@v3");
+    let ndk = build.lines().position(|line| line.trim() == "packages: 'ndk;27.1.12297006'");
+    let compiler = build.lines().position(|line| line.trim() == r#"test -x "$tools/x86_64-linux-android26-clang""#);
+    if !matches!((setup, ndk, compiler), (Some(s), Some(n), Some(c)) if s < n && n < c) {
+        return Err("Install the pinned NDK before compiling the Android history verifier".into());
+    }
     if !build.contains("--target x86_64-linux-android -p android_history_fixture --features device-readback")
         || !devices.contains("needs: [release, history-readback-probe]")
         || !devices.lines().any(|line| line.trim() == "adb push readback_probe/android_history_fixture /data/local/tmp/tenrate_history_readback")
@@ -588,6 +594,8 @@ mod tests {
     fn history_readback_cannot_be_replaced_by_a_host_check_or_skipped() {
         assert!(require_device_history_readback(WORKFLOW, SAVE_PROBE).is_ok());
         assert!(require_device_history_readback(&WORKFLOW.replace("--target x86_64-linux-android -p", "-p"), SAVE_PROBE).is_err());
+        let missing_sdk = WORKFLOW.replacen("android-actions/setup-android@v3", "actions/checkout@v4", 1);
+        assert!(require_device_history_readback(&missing_sdk, SAVE_PROBE).is_err());
         assert!(require_device_history_readback(&WORKFLOW.replace("  history-readback-probe:", "  history-readback-probe:\n    if: false"), SAVE_PROBE).is_err());
         assert!(require_device_history_readback(WORKFLOW, &SAVE_PROBE.replace("if readback.trim() != wanted", "if false")).is_err());
     }

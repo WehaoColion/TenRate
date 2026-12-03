@@ -43,14 +43,17 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;27.1.12297006'
       - name: Test exact recovery and cross-compile the device verifier
         shell: bash
         working-directory: native/gridtimer_native
         run: |
           set -euo pipefail
           ndk="$ANDROID_HOME/ndk/27.1.12297006"
-          if [[ ! -d "$ndk" ]]; then sdkmanager 'ndk;27.1.12297006'; fi
           tools="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$tools/x86_64-linux-android26-clang"
           rustup toolchain install stable --profile minimal --target x86_64-linux-android
           cargo +stable fetch --locked
           cargo +stable test --locked --offline -p android_history_fixture --features device-readback
