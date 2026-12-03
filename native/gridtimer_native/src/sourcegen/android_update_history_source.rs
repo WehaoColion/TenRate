@@ -205,6 +205,14 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.20",
+        updatedAt = "",
+        summary = "复用知识目录操作区绘制",
+        sections = listOf(AndroidUpdateSection("目录动效", listOf(
+            "目录标题移动时复用静止操作区的图层，按钮状态变化时重新绘制。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.19",
         updatedAt = "",
         summary = "在 Word 阅读视图中保留标题层级和分段文字",

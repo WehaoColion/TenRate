@@ -169,6 +169,56 @@ fn capture_motion_frame(dir: &Path, title: &str) {
         }
     }
 }
+// Report the actual Android frame timestamps after the unrecorded interaction.
+// The aggregate gfxinfo counters below remain the acceptance criteria.
+fn frame_stage_timings(frames: &str) -> String {
+    let stages = [
+        ("ui_draw", "DrawStart", "SyncQueued"),
+        ("render_queue", "SyncQueued", "SyncStart"),
+        ("render_sync", "SyncStart", "IssueDrawCommandsStart"),
+        ("render_draw", "IssueDrawCommandsStart", "SwapBuffers"),
+        ("swap", "SwapBuffers", "SwapBuffersCompleted"),
+        ("submit_to_gpu_complete", "CommandSubmissionCompleted", "GpuCompleted"),
+    ];
+    let mut samples: Vec<Vec<u64>> = vec![Vec::new(); stages.len()];
+    for profile in frames.split("---PROFILEDATA---").skip(1).step_by(2) {
+        let mut lines = profile.trim().lines();
+        let Some(header) = lines.next() else { continue; };
+        let columns: Vec<_> = header.split(',').map(str::trim).collect();
+        let index = |key: &str| columns.iter().position(|item| *item == key);
+        let slots: Vec<_> = stages.iter().map(|(_, a, b)| index(a).zip(index(b))).collect();
+        let Some(flags) = index("Flags") else { continue; };
+        for line in lines {
+            let fields: Vec<_> = line.trim().split(',').collect();
+            if fields.get(flags) != Some(&"0") { continue; }
+            let stamp = |i: usize| fields.get(i)?.parse::<u64>().ok().filter(|n| *n > 0 && *n < i64::MAX as u64);
+            for (list, slot) in samples.iter_mut().zip(&slots) {
+                let Some((a, b)) = *slot else { continue; };
+                if let Some(delta) = stamp(a).zip(stamp(b)).and_then(|(a, b)| b.checked_sub(a)) {
+                    list.push(delta);
+                }
+            }
+        }
+    }
+    let mut output = Vec::new();
+    for ((label, _, _), values) in stages.iter().zip(&mut samples) {
+        if values.is_empty() { continue; }
+        values.sort_unstable();
+        let p90 = values[(values.len() * 9).div_ceil(10) - 1];
+        output.push(format!("{label} samples={} p90_us={}", values.len(), p90 / 1000));
+    }
+    output.join("\n")
+}
+
+#[cfg(test)]
+mod frame_stage_tests {
+    #[test]
+    fn diagnostics_use_named_columns_and_completed_unflagged_frames() {
+        let profile = "---PROFILEDATA---\nSyncQueued,Flags,DrawStart,SyncStart,\n9000,0,2000,11000,\n4000,0,6000,9223372036854775807,\n20000,1,2000,30000,\n---PROFILEDATA---";
+        assert_eq!(super::frame_stage_timings(profile), "ui_draw samples=1 p90_us=7\nrender_queue samples=1 p90_us=2");
+    }
+}
+
 // Record multiple navigation directions with animations enabled. The recording and
 // actual Android frame timing report are required evidence, not optional screenshots.
 fn open_folder_with_motion(root: &Path) -> Result<(), String> {
@@ -254,6 +304,7 @@ fn open_folder_with_motion(root: &Path) -> Result<(), String> {
     let summary = format!("Unrecorded navigation: {total} frames, {janky} janky, p90 {p90}ms");
     fs::write(root.join("motion_unrecorded_metrics.txt"), &summary).map_err(|e| e.to_string())?;
     println!("{summary}");
+    println!("Unrecorded frame stage durations:\n{}", frame_stage_timings(&timing));
     // Keep the original gate; these independent Android counters distinguish
     // scheduling, input, UI thread, upload and draw pressure for the next fix.
     let counters = timing.lines().filter(|line| {

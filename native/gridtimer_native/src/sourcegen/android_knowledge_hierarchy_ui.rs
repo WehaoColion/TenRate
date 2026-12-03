@@ -1497,7 +1497,11 @@ private fun KnowledgeHierarchyActions(index: KnowledgeHierarchy, parentId: Strin
     LaunchedEffect(busy, node?.writable, parentId) {
         if (busy || node?.writable != true) managementOpen = false
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    // This stationary panel is separate from the title spring. Reuse its bounded
+    // hardware layer across title frames. Child interactions still invalidate it.
+    Column(Modifier.fillMaxWidth().graphicsLayer {
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+    }, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Button(enabled = canCreate,
