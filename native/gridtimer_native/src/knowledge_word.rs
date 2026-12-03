@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use xml::reader::{EventReader, XmlEvent};
 
+#[path = "knowledge_word_layout.rs"]
+mod knowledge_word_layout;
+
 const MAX_PACKAGE: usize = 32 * 1024 * 1024;
 const MAX_XML: usize = 8 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 128 * 1024 * 1024;
@@ -23,14 +26,17 @@ pub enum WordError { Bounds, Package, Integrity, UnsafePart, Xml, Unsupported }
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct WordPreview {
     pub paragraphs: Vec<String>,
-    // The preview intentionally makes no layout or fidelity promise.
+    // Layout HTML is a bounded local approximation, never an executable document.
     pub text_only: bool,
+    pub layout_html: String,
     pub editable_paragraphs: Vec<usize>,
 }
 
 pub fn preview_docx(bytes: &[u8]) -> Result<WordPreview, WordError> {
-    let source = open_docx(bytes)?;
+    let mut source = open_docx(bytes)?;
     let mut preview = parse_body(&source.document)?;
+    preview.layout_html = knowledge_word_layout::render(&mut source)?;
+    preview.text_only = false;
     if !source.signed && preview.paragraphs.len() <= MAX_EDIT_PARAGRAPHS {
         if let Ok(spans) = simple_paragraph_spans(&source.document) {
             if spans.len() == preview.paragraphs.len() {
@@ -235,7 +241,7 @@ fn parse_body(raw: &[u8]) -> Result<WordPreview, WordError> {
         }
     }
     if !seen_document || !seen_body || depth != 0 || paragraph.is_some() { return Err(WordError::Xml); }
-    Ok(WordPreview { paragraphs, text_only: true, editable_paragraphs: Vec::new() })
+    Ok(WordPreview { paragraphs, text_only: true, layout_html: String::new(), editable_paragraphs: Vec::new() })
 }
 
 const MAX_EDIT_BYTES: usize = 512 * 1024;
@@ -648,7 +654,21 @@ mod tests {
         let xml = r#"<x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:body><x:p><x:r><x:t xml:space="preserve"> 中文 &amp; A </x:t><x:tab/><x:t>B</x:t><x:br/><x:t>下一行</x:t></x:r></x:p><x:p/></x:body></x:document>"#;
         let preview = preview_docx(&package(xml, None)).unwrap();
         assert_eq!(preview.paragraphs, vec![" 中文 & A \tB\n下一行", ""]);
-        assert!(preview.text_only);
+        assert!(!preview.text_only);
+        assert!(preview.layout_html.contains("中文 &amp; A"));
+    }
+
+    #[test]
+    fn word_layout_preserves_named_styles_runs_tables_and_escapes_document_text() {
+        let body = format!(r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr><w:r><w:t>标题 &lt;script&gt;</w:t></w:r><w:r><w:rPr><w:i/><w:color w:val="C00000"/></w:rPr><w:t>强调</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>表格</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#);
+        let styles = format!(r#"<w:styles xmlns:w="{WORD_NS}"><w:style w:styleId="Heading1"><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style></w:styles>"#);
+        let preview = preview_docx(&package_with_extra(&body, Some(("word/styles.xml", &styles)))).unwrap();
+        let html = preview.layout_html;
+        for expected in ["font-weight:bold", "font-size:18.00pt", "text-align:center",
+            "font-style:italic", "color:#C00000", "<table>", "colspan=\"2\"", "标题 &lt;script&gt;", "表格"] {
+            assert!(html.contains(expected), "missing {expected}");
+        }
+        assert!(!html.contains("<script>"));
     }
 
     #[test]

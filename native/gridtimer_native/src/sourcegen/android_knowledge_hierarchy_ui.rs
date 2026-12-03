@@ -968,6 +968,7 @@ internal fun NoteAttachment.isKnowledgeWordDocument(): Boolean =
 private data class KnowledgeWordDocument(
     val uri: android.net.Uri?,
     val paragraphs: List<String>,
+    val layoutHtml: String,
     val editable: Set<Int>,
     val packageBytes: ByteArray
 )
@@ -976,6 +977,28 @@ private data class KnowledgeWordDocument(
 private fun Modifier.wordDocumentTarget(id: String): Modifier = semantics {
     testTagsAsResourceId = true
     testTag = id
+}
+
+@Composable
+private fun KnowledgeWordLayoutPreview(html: String, modifier: Modifier = Modifier) {
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = modifier.wordDocumentTarget("word_layout_preview"),
+        factory = { context -> android.webkit.WebView(context).apply {
+            settings.javaScriptEnabled = false
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.blockNetworkLoads = true
+            settings.domStorageEnabled = false
+            settings.setSupportZoom(true)
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            webViewClient = object : android.webkit.WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean = true
+            }
+            loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+        } },
+        onRelease = { view -> view.stopLoading(); view.destroy() }
+    )
 }
 
 private data class KnowledgeWordPdfPage(
@@ -1091,6 +1114,7 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
     var document by remember { mutableStateOf<KnowledgeWordDocument?>(null) }
+    var textMode by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf<String?>(null) }
     var paragraphDraft by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var edits by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
@@ -1102,6 +1126,7 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
     var job by remember { mutableStateOf<Job?>(null) }
     fun closeDocument() {
         document = null
+        textMode = false
         draft = null
         paragraphDraft = null
         edits = emptyMap()
@@ -1256,9 +1281,11 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                     val items = root["paragraphs"] as kotlinx.serialization.json.JsonArray
                     val eligible = root["editable_paragraphs"] as kotlinx.serialization.json.JsonArray
                     val editable = eligible.map { (it as kotlinx.serialization.json.JsonPrimitive).content.toInt() }.toSet()
+                    val layout = (root["layout_html"] as kotlinx.serialization.json.JsonPrimitive).content
+                    check(layout.isNotBlank())
                     KnowledgeWordDocument(uri,
                         items.map { (it as kotlinx.serialization.json.JsonPrimitive).content },
-                        editable, if (editable.isEmpty()) ByteArray(0) else input)
+                        layout, editable, input)
                 }
                 if (latestEnabled) document = result
             } catch (cancelled: CancellationException) {
@@ -1313,6 +1340,22 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                         .onFailure { exportStatus = "无法分享此 PDF。" }
                 }
             } })
+    } else if (active && openedDocument != null && !textMode) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { if (!loading) closeDocument() },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.fillMaxSize().padding(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Word 格式预览", style = MaterialTheme.typography.titleMedium)
+                        TextButton(modifier = Modifier.wordDocumentTarget("word_close"), onClick = { closeDocument() }) { Text("关闭") }
+                    }
+                    Text("保留正文样式、表格与常见图片。复杂版式可能与 Word 不同。", style = MaterialTheme.typography.labelSmall)
+                    KnowledgeWordLayoutPreview(openedDocument.layoutHtml, Modifier.fillMaxWidth().weight(1f))
+                    TextButton(modifier = Modifier.wordDocumentTarget("word_edit_mode"), onClick = { textMode = true }) { Text("编辑正文与导出") }
+                }
+            }
+        }
     } else if (active && (openedDocument != null || error)) {
         val contents = remember(openedDocument, edits) {
             openedDocument?.paragraphs.orEmpty().mapIndexed { index, text -> edits[index] ?: text }
@@ -1325,7 +1368,7 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
             title = { Text(when {
                 currentParagraph != null -> "修改段落"
                 draft != null -> "编辑文字副本"
-                else -> "Word 正文"
+                else -> "Word 正文编辑"
             }) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1384,6 +1427,7 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                                     startExport("", "docx", preserveFormatting = true)
                                 }) { Text("保留格式另存") }
                             }
+                            if (edits.isEmpty()) TextButton(enabled = canAct, onClick = { textMode = false }) { Text("返回格式预览") }
                             TextButton(enabled = canAct, onClick = { draft = contents.joinToString("\n") }) {
                                 Text("编辑文字副本")
                             }

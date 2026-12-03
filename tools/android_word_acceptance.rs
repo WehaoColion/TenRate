@@ -98,9 +98,11 @@ fn zip_part(path: &Path, name: &str) -> Result<Vec<u8>, String> {
 fn open_page_attachment(evidence: &Path, screenshot: &str) -> Result<(), String> {
     tap(&wait_for("Word file card on the knowledge page", || find(&[INPUT]))?)?;
     tap_target("word_open_attachment")?;
-    wait_for("original heading from the stored attachment", || find(&[TITLE]))?;
-    word_target("word_edit_paragraph_0")?;
+    word_target("word_edit_mode")?;
+    wait_for("original heading in formatted attachment preview", || find(&[TITLE]))?;
     capture(evidence, screenshot);
+    tap_target("word_edit_mode")?;
+    word_target("word_edit_paragraph_0")?;
     Ok(())
 }
 
@@ -140,6 +142,11 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     directory(&evidence)?;
     tap_target("word_open")?;
     select_download(INPUT)?;
+    word_target("word_edit_mode")?;
+    wait_for("styled heading in document layout", || find(&[TITLE]))?;
+    wait_for("table text in document layout", || find(&["证据表格 Table207"]))?;
+    capture(&evidence, "01_word_formatted_layout");
+    tap_target("word_edit_mode")?;
     tap_target("word_edit_paragraph_0")?;
     tap_target("word_edit_text")?;
     cmd(&["shell", "input", "keyevent", "KEYCODE_MOVE_END"])?;
@@ -171,6 +178,7 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     tap_target("word_open")?;
     select_download(EXPORT)?;
     wait_for("heading reopened from the Word copy", || find(&[&edited]))?;
+    tap_target("word_edit_mode")?;
     tap_target("word_save_pdf")?;
     word_target("word_pdf_page_1")?;
     tap_target("word_pdf_next")?;
