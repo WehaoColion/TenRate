@@ -146,7 +146,7 @@ const TRANSITION_START: &str = r####"        } else androidx.compose.runtime.key
             val latestTransitionEntryKey = rememberUpdatedState(transitionEntryKey)
             val latestTransitionSelectedNoteId = rememberUpdatedState(selectedNoteId)
             val transitionTarget = selectedNote?.let { KnowledgeDocumentTransitionTarget(it, transitionEntryKey) }
-            val renderFrame: @Composable (KnowledgeDocumentTransitionTarget?) -> Unit = { frame ->
+            val renderFrame: @Composable (KnowledgeDocumentTransitionTarget?, Boolean) -> Unit = { frame, settled ->
                 fun isCurrentFrame(): Boolean = knowledgeDocumentFrameIsCurrent(
                     frameNoteId = frame?.note?.id,
                     frameEntryKey = frame?.entryKey ?: transitionEntryKey,
@@ -165,8 +165,12 @@ const TRANSITION_START: &str = r####"        } else androidx.compose.runtime.key
                     recordDeleted = repositoryRecord?.isDeleted() == true
                 )
                 val interactiveFrame = currentFrame && (frame == null || frameAccess.mayInteract())
-                Box(modifier = (if (interactiveFrame) Modifier.fillMaxSize() else
-                    Modifier.fillMaxSize().clearAndSetSemantics {}).knowledgeNavigationSurface()) {
+                // The asPage Surface already paints this same color over the full viewport.
+                // Outgoing, entering, protected and bottom-sheet frames keep their own surface.
+                val coveredByPage = asPage && frame == null && settled && interactiveFrame &&
+                    MaterialTheme.colorScheme.background.alpha == 1f
+                val viewport = if (interactiveFrame) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}
+                Box(modifier = if (coveredByPage) viewport else viewport.knowledgeNavigationSurface()) {
             if (frame == null) {"####;
 
 const TRANSITION_END: &str = r####"                )
@@ -179,17 +183,21 @@ const TRANSITION_END: &str = r####"                )
             // An unlocked protected record is never retained as an outgoing
             // animation target. Locking or changing workspace disposes it now.
             if (selectedNote?.encryption != null) {
-                renderFrame(transitionTarget)
+                renderFrame(transitionTarget, false)
             } else {
-                AnimatedContent(
-                    targetState = transitionTarget,
+                val documentNavigation = androidx.compose.animation.core.updateTransition(
+                    transitionTarget, label = "knowledge-document-transition")
+                documentNavigation.AnimatedContent(
                     modifier = Modifier.fillMaxSize(),
                     transitionSpec = {
                         knowledgeNavigationTransform(backward = targetState == null)
                     },
-                    contentKey = { it?.entryKey },
-                    label = "knowledge-document-transition"
-                ) { frame -> renderFrame(frame) }
+                    contentKey = { it?.entryKey }
+                ) { frame ->
+                    val settledAtRoot = documentNavigation.currentState == null &&
+                        documentNavigation.targetState == null && !documentNavigation.isRunning
+                    renderFrame(frame, settledAtRoot)
+                }
             }
         }
     }

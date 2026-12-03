@@ -1,3 +1,5 @@
+[Android 3.0.3.9 减少知识目录的全屏重复绘制](android/release_notes_v3.0.3.9.md)。
+
 [Android 3.0.3.8 Word 附件保存到原知识页](android/release_notes_v3.0.3.8.md)。
 
 [Android 3.0.3.7 Rust 压力历史生成及验证](android/release_notes_v3.0.3.7.md)。

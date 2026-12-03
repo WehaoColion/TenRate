@@ -205,6 +205,14 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.9",
+        updatedAt = "",
+        summary = "减少目录往返时的全屏重复绘制",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "目录完全覆盖屏幕时，省去被遮住的首页渐变和重复底色。页面切换或浮层露出背景时恢复绘制。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.8",
         updatedAt = "",
         summary = "在原知识页保存 Word 段落修改",

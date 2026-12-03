@@ -81,6 +81,7 @@ pub const CONTENTS: &str = r####"package com.ofairyo.gridtimer.ui
 
 import android.util.Log
 import com.ofairyo.gridtimer.data.*
+import androidx.compose.ui.unit.dp
 import com.ofairyo.gridtimer.core.NativeOptimizerBridge
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -132,6 +133,19 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
 
 class TenfoldEditingTest {
+
+    @Test fun onlyAnOpaqueSettledNotebookCanCoverTheHomeBackdrop() {
+        fun covered(settled: Boolean = true, background: Float = 1f, scale: Float = 1f,
+            alpha: Float = 1f, lift: Float = 0f, radius: Int = 0) =
+            notebookCoversHomeBackdrop(settled, background, scale, alpha, lift, radius.dp)
+        assertTrue(covered())
+        assertFalse(covered(settled = false))
+        assertFalse(covered(background = 0.9f))
+        assertFalse(covered(scale = 0.99f))
+        assertFalse(covered(alpha = 0.99f))
+        assertFalse(covered(lift = 1f))
+        assertFalse(covered(radius = 1))
+    }
 
     @Test fun wordPageVersionPreservesPriorAttachmentAndUnrelatedPageContent() {
         val original = NoteAttachment(id = "a", kind = NoteAttachmentKind.FILE, displayName = "报告.docx",

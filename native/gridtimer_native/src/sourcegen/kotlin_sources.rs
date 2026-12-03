@@ -34203,6 +34203,10 @@ internal fun resolveOverlayBackAction(
     }
 }
 
+internal fun notebookCoversHomeBackdrop(
+    settled: Boolean, backgroundAlpha: Float, scale: Float, pageAlpha: Float, lift: Float, cornerRadius: Dp
+): Boolean = settled && backgroundAlpha == 1f && scale == 1f && pageAlpha == 1f && lift == 0f && cornerRadius == 0.dp
+
 internal fun sanitizeAnimatedCornerRadius(radius: Dp): Dp {
     return if (radius < 0.dp) 0.dp else radius
 }
@@ -34431,19 +34435,25 @@ fun GridTimerRoot(
 
     SmartisanTheme(preference = appData.resolvedThemeMode, systemIsDark = systemIsDark) {
         val oledTheme = LocalOledTheme.current
+        val navigation = androidx.compose.animation.core.updateTransition(selectedDestination, label = "home-navigation-content")
+        val background = MaterialTheme.colorScheme.background
+        val middle = if (oledTheme) background else MaterialTheme.colorScheme.panelTertiary
+        val bottom = if (oledTheme) background else MaterialTheme.colorScheme.panel
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.background,
-                            if (oledTheme) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.panelTertiary,
-                            if (oledTheme) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.panel
-                        ),
-                        endY = 1_800f
+            modifier = Modifier.fillMaxSize().drawWithCache {
+                val backdrop = Brush.verticalGradient(listOf(background, middle, bottom), endY = 1_800f)
+                onDrawBehind {
+                    // A settled notebook page covers the complete root. Overlay transforms
+                    // and crossfades can expose the backdrop, even for a single frame.
+                    val covered = notebookCoversHomeBackdrop(
+                        settled = navigation.currentState == HomeNavigationDestination.NOTEBOOK &&
+                            navigation.targetState == HomeNavigationDestination.NOTEBOOK && !navigation.isRunning,
+                        backgroundAlpha = background.alpha, scale = homeScale, pageAlpha = homeAlpha,
+                        lift = homeLift, cornerRadius = safeHomeCornerRadius
                     )
-                )
+                    if (!covered) drawRect(brush = backdrop)
+                }
+            }
         ) {
             if (!oledTheme) {
                 AmbientBackdrop(hasRunningSlots = hasRunningSlots)
@@ -34461,13 +34471,11 @@ fun GridTimerRoot(
                         clip = safeHomeCornerRadius > 0.dp
                     }
             ) {
-                AnimatedContent(
-                    targetState = selectedDestination,
+                navigation.AnimatedContent(
                     modifier = Modifier.fillMaxSize(),
                     transitionSpec = {
                         fadeIn(animationSpec = tween(120)) togetherWith fadeOut(animationSpec = tween(90))
-                    },
-                    label = "home-navigation-content"
+                    }
                 ) { destination ->
                     when (destination) {
                         HomeNavigationDestination.BOARD,
