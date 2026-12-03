@@ -1,3 +1,5 @@
+[Android 3.0.3.6 压力数据与保存回执逐项核对](android/release_notes_v3.0.3.6.md)。
+
 [Android 3.0.3.5 大型历史库缺摘要恢复](android/release_notes_v3.0.3.5.md)。
 
 [Android 3.0.3.4 恢复十万条历史记录独立验收](android/release_notes_v3.0.3.4.md)。

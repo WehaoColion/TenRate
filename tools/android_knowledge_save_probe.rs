@@ -265,15 +265,15 @@ fn create_page(
     page_name: &str,
     before_confirm: impl FnOnce() -> Result<(), String>,
 ) -> Result<u128, String> {
-    create_node(root, page_name, false, before_confirm)
+    create_node(root, page_name, false, false, before_confirm)
 }
 
 fn create_folder(root: &Path, title: &str) -> Result<u128, String> {
-    create_node(root, title, true, || Ok(()))
+    create_node(root, title, true, false, || Ok(()))
 }
 
 fn create_node(
-    root: &Path, page_name: &str, folder: bool,
+    root: &Path, page_name: &str, folder: bool, measure_receipt: bool,
     before_confirm: impl FnOnce() -> Result<(), String>,
 ) -> Result<u128, String> {
     let labels: &[&str] = if folder {
@@ -342,23 +342,35 @@ fn create_node(
     let started = std::time::Instant::now();
     send_tap(&confirmation)?;
     let mut saved = false;
-    for tick in 0..28 {
+    let mut tick = 0;
+    while if measure_receipt { started.elapsed().as_millis() <= SAVE_BUDGET_MS } else { tick < 28 } {
         let current = dump()?;
-        if tick == 2 || tick == 10 { capture(root, &format!("05_saving_{tick}")); }
+        if measure_receipt && started.elapsed().as_millis() > SAVE_BUDGET_MS { break; }
+        if !measure_receipt && (tick == 2 || tick == 10) { capture(root, &format!("05_saving_{tick}")); }
         let confirmation_open = title_in_field(&current) && elements(&current).iter()
             .any(|node| ["确定", "Confirm", "OK"].contains(&node.label.as_str()));
-        if !confirmation_open && current.contains(page_name) && !current.contains("正在保存") &&
+        let visible_title = elements(&current).into_iter().any(|node| node.package == PACKAGE &&
+            (node.label == page_name || node.description == page_name) &&
+            node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1]);
+        if !confirmation_open && visible_title && !current.contains("正在保存") &&
             !current.contains("等待前序保存") && !current.contains("正在写入本地数据") {
-            saved = true;
-            break;
+            let container = if folder { "=" } else { "!=" };
+            let receipt = format!("SELECT count(*) FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n \
+                WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{page_name}' \
+                AND coalesce(json_extract(n.value,'$.document.knowledge.properties.__tenrate_container_kind.value'),'') {container} 'folder';");
+            if !measure_receipt || live_sqlite(&receipt)?.trim() == "1" {
+                saved = true;
+                break;
+            }
         }
-        sleep(Duration::from_secs(1));
+        tick += 1;
+        sleep(Duration::from_millis(if measure_receipt { 100 } else { 1000 }));
     }
     let elapsed = started.elapsed().as_millis();
     capture(root, "06_after_create");
-    if !saved {
+    if !saved || (measure_receipt && elapsed > SAVE_BUDGET_MS) {
         return Err(format!(
-            "Create-page confirmation failed to finish in the emulator ({} ms)",
+            "Create-node confirmation did not meet its UI and persistence requirements ({} ms)",
             elapsed
         ));
     }
@@ -738,10 +750,40 @@ fn packed_legacy_rows() -> Result<usize, String> {
     packed.parse().map_err(|_| "Invalid packed legacy row count".into())
 }
 
-// Expand only the historical JSON with legal whitespace, retaining the exact
-// AppData object. An independently calculated digest keeps each row valid;
-// padding invalid JSON or copying the old digest would test quarantine instead.
-fn padded_history_digest(root: &Path) -> Result<String, String> {
+// Generate a compact independent oracle on the Actions host. Only the 20-byte
+// JSON whitespace suffix and SHA-256 differ per row. The full bodies are stored
+// in the app's real SQLite file on Android.
+const MANIFEST_SCRIPT: &str = r#"
+import hashlib, json, pathlib, sqlite3, sys
+base = pathlib.Path(sys.argv[1]).read_bytes()
+rows = int(sys.argv[3])
+if not isinstance(json.loads(base), dict) or not 0 < rows < (1 << 20):
+    raise ValueError("invalid AppData fixture or row count")
+whitespace = str.maketrans('01', ' \t')
+def entries():
+    for ordinal in range(1, rows + 1):
+        suffix = format(ordinal, '020b').translate(whitespace)
+        yield ordinal, suffix, hashlib.sha256(base + suffix.encode('ascii')).hexdigest()
+with sqlite3.connect(sys.argv[2]) as db:
+    db.execute("CREATE TABLE base(payload TEXT NOT NULL)")
+    db.execute("INSERT INTO base VALUES (?)", (base.decode('utf-8'),))
+    db.execute("CREATE TABLE entries(n INTEGER PRIMARY KEY, suffix TEXT NOT NULL, digest TEXT NOT NULL UNIQUE)")
+    db.executemany("INSERT INTO entries VALUES (?, ?, ?)", entries())
+"#;
+
+const DEVICE_MANIFEST: &str = "/data/local/tmp/tenrate_history_fixture.sqlite";
+
+fn build_history_manifest(sample: &Path, manifest: &Path, rows: usize) -> Result<(), String> {
+    let output = Command::new("python3").arg("-c").arg(MANIFEST_SCRIPT)
+        .arg(sample).arg(manifest).arg(rows.to_string()).output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!("Cannot generate independent history digests: {}",
+            String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(())
+}
+
+fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
     let encoded = stopped_sqlite(
         "SELECT hex(app_data_json) FROM current_snapshot WHERE workspace_key = 'guest';")?;
     if encoded.is_empty() || encoded.len() % 2 != 0 {
@@ -752,22 +794,40 @@ fn padded_history_digest(root: &Path) -> Result<String, String> {
         let digits = std::str::from_utf8(pair).map_err(|error| error.to_string())?;
         payload.push(u8::from_str_radix(digits, 16).map_err(|error| error.to_string())?);
     }
-    payload.extend(std::iter::repeat(b' ').take(HISTORY_PADDING_BYTES));
-    let candidate = root.join("legacy_history_payload_sample.json");
-    fs::write(&candidate, &payload).map_err(|error| error.to_string())?;
-    let hashed = Command::new("sha256sum").arg(&candidate).output()
-        .map_err(|error| format!("sha256sum unavailable: {error}"))?;
-    if !hashed.status.success() {
-        return Err(format!("Cannot digest history fixture: {}", String::from_utf8_lossy(&hashed.stderr)));
-    }
-    let text = String::from_utf8_lossy(&hashed.stdout);
-    let digest = text.split_whitespace().next().ok_or("No SHA-256 fixture digest")?;
-    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("History fixture SHA-256 is malformed".into());
-    }
-    fs::write(root.join("history_payload_bytes.txt"), format!("{}\n", payload.len()))
-        .map_err(|error| error.to_string())?;
-    Ok(digest.to_owned())
+    payload.resize(payload.len() + HISTORY_PADDING_BYTES, b' ');
+    let sample = root.join("legacy_history_payload_sample.json");
+    fs::write(&sample, &payload).map_err(|e| e.to_string())?;
+    let manifest = env::temp_dir().join(format!("tenrate-history-{}.sqlite", std::process::id()));
+    // Reserve this path exclusively. A stale or concurrent file is never overwritten.
+    fs::File::create_new(&manifest).map_err(|e| e.to_string())?;
+    let pushed = build_history_manifest(&sample, &manifest, HISTORY_ROWS).and_then(|()| {
+        cmd(&["push", manifest.to_str().ok_or("History manifest path is not UTF-8")?, DEVICE_MANIFEST])
+    });
+    fs::remove_file(manifest).map_err(|e| e.to_string())?;
+    pushed?;
+    let bytes = payload.len() as u64 + 20;
+    fs::write(root.join("history_payload_bytes.txt"), format!("{bytes}\n")).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+fn insert_history_sql(manifest: &str, rows: usize, first: usize, last: usize) -> String {
+    format!("ATTACH DATABASE '{manifest}' AS fixture; BEGIN IMMEDIATE; \
+         INSERT INTO snapshot_history (workspace_key, schema_version, revision, item_count, \
+             app_data_json, sha256, envelope_sha256, created_at_epoch_millis) \
+         SELECT c.workspace_key, c.schema_version, c.revision, c.item_count, \
+             b.payload || e.suffix, e.digest, '', c.updated_at_epoch_millis - {rows} + e.n \
+         FROM current_snapshot c CROSS JOIN fixture.base b CROSS JOIN fixture.entries e \
+         WHERE c.workspace_key='guest' AND e.n BETWEEN {first} AND {last}; COMMIT;")
+}
+
+fn verify_history_sql(manifest: &str, rows: usize, payload_bytes: u64) -> String {
+    format!("ATTACH DATABASE '{manifest}' AS fixture; \
+         SELECT count(*) || ':' || count(DISTINCT e.n) FROM snapshot_history h \
+         JOIN current_snapshot c ON c.workspace_key=h.workspace_key CROSS JOIN fixture.base b \
+         JOIN fixture.entries e ON e.n=h.created_at_epoch_millis-c.updated_at_epoch_millis+{rows} \
+         WHERE h.workspace_key='guest' AND h.envelope_sha256='' AND h.sha256=e.digest \
+         AND length(CAST(h.app_data_json AS BLOB))={payload_bytes} \
+         AND CAST(h.app_data_json AS BLOB)=CAST(b.payload || e.suffix AS BLOB);")
 }
 
 // The emulator is rooted only for seeding a true on-disk historical workload.
@@ -780,9 +840,7 @@ fn seed_history(root: &Path) -> Result<(), String> {
     if current != "1" {
         return Err(format!("Expected one guest current snapshot before seeding, found {current}"));
     }
-    let digest = padded_history_digest(root)?;
-    let payload_bytes: u64 = fs::metadata(root.join("legacy_history_payload_sample.json"))
-        .map_err(|e|e.to_string())?.len();
+    let payload_bytes = prepare_history_manifest(root)?;
     let capacity = cmd(&["shell", "df", "-k", "/data"])?;
     let available_kib = capacity.lines().last()
         .and_then(|line|line.split_whitespace().nth(3))
@@ -809,32 +867,22 @@ fn seed_history(root: &Path) -> Result<(), String> {
            DROP INDEX IF EXISTS snapshot_history_header_guard; \
            DROP INDEX IF EXISTS snapshot_history_schema_v9; \
            PRAGMA user_version=5;")?;
-    // Identical payloads retain the original test's authenticated JSON and
-    // independently computed SHA-256. Each row has its own SQLite identity.
-    // Bounded transactions prevent a single giant journal or copy.
+    // Bounded transactions preserve the SQLite identity of every distinct row.
     for first in (1..=HISTORY_ROWS).step_by(HISTORY_BATCH_ROWS) {
         let last = (first + HISTORY_BATCH_ROWS - 1).min(HISTORY_ROWS);
-        write(&format!(
-            "BEGIN IMMEDIATE; \
-             WITH RECURSIVE seq(n) AS (SELECT {first} UNION ALL SELECT n+1 FROM seq WHERE n < {last}) \
-             INSERT INTO snapshot_history (workspace_key, schema_version, revision, item_count, \
-                 app_data_json, sha256, envelope_sha256, created_at_epoch_millis) \
-             SELECT c.workspace_key, c.schema_version, c.revision, c.item_count, \
-                 c.app_data_json || printf('%*s', {HISTORY_PADDING_BYTES}, ''), '{digest}', '', \
-                 c.updated_at_epoch_millis - {HISTORY_ROWS} + seq.n \
-             FROM current_snapshot c CROSS JOIN seq WHERE c.workspace_key='guest'; COMMIT;"
-        ))?;
+        write(&insert_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, first, last))?;
         println!("Seeded historical rows {first}..={last} / {HISTORY_ROWS}");
     }
     write("PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);")?;
     let count: usize = stopped_sqlite("SELECT COUNT(*) FROM snapshot_history WHERE workspace_key='guest';")?
         .parse().map_err(|_| "Could not read seeded history count")?;
-    let exact = stopped_sqlite(&format!(
-        "SELECT COUNT(*) FROM snapshot_history WHERE workspace_key='guest' AND sha256='{digest}' \
-         AND envelope_sha256='' AND length(CAST(app_data_json AS BLOB))={payload_bytes};"))?;
-    if count < HISTORY_ROWS || exact.parse::<usize>() != Ok(HISTORY_ROWS) {
-        return Err(format!("Historical fixture mismatch: total={count}, exact={exact}, expected={HISTORY_ROWS}"));
+    // Compare every persisted byte and digest with its own ordinal. A missing
+    // row paired with a duplicate cannot satisfy the distinct-ordinal check.
+    let exact = stopped_sqlite(&verify_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, payload_bytes))?;
+    if count < HISTORY_ROWS || exact != format!("{HISTORY_ROWS}:{HISTORY_ROWS}") {
+        return Err(format!("Historical fixture mismatch: total={count}, exact:distinct={exact}, expected={HISTORY_ROWS}"));
     }
+    cmd(&["shell", "rm", DEVICE_MANIFEST])?;
     let fixture_bytes = cmd(&["shell","stat","-c","%s",DATABASE])?;
     let capacity = cmd(&["shell","df","-k","/data"])?;
     fs::write(root.join("fixture_storage.txt"),format!("history_rows={count}\nexact_fixture_rows={exact}\npayload_bytes={payload_bytes}\nfixture_bytes={}\n{capacity}",fixture_bytes.trim()))
@@ -1354,7 +1402,7 @@ fn run(root: &Path) -> Result<String, String> {
     ready?;
     cmd(&["logcat", "-c"])?;
     let mut unchecked_history = None;
-    let saved_millis = create_page(root, CREATED, || {
+    let saved_millis = create_node(root, CREATED, false, true, || {
         // Add after startup so the local write itself encounters the old full-scan trigger.
         unchecked_history = Some(insert_history_without_digest()?);
         cmd(&["shell", "touch", "-m", "-t", "200001010000.00", PRIMARY_MIRROR])?;
@@ -1378,27 +1426,21 @@ fn run(root: &Path) -> Result<String, String> {
     if original_unchecked.trim().is_empty() {
         return Err("Cannot read the original unchecked history bytes".into());
     }
-    if saved_millis > 20_000 {
-        return Err(format!("Saving a page with {HISTORY_ROWS} historical snapshots was too slow: {saved_millis} ms"));
-    }
     // Follow a page commit with root and nested folders under the same history load.
     directory(root)?;
     let folder_evidence = root.join("folder_creation");
     fs::create_dir_all(&folder_evidence).map_err(|e| e.to_string())?;
-    let root_folder_ms = create_folder(&folder_evidence, ROOT_FOLDER)?;
+    let root_folder_ms = create_node(&folder_evidence, ROOT_FOLDER, true, true, || Ok(()))?;
     capture(&folder_evidence, "root_folder_committed");
-    let nested_folder_ms = create_folder(&folder_evidence, NESTED_FOLDER)?;
+    let nested_folder_ms = create_node(&folder_evidence, NESTED_FOLDER, true, true, || Ok(()))?;
     capture(&folder_evidence, "nested_folder_committed");
     // Reproduce the reported folder -> new child page sequence under real
     // historical load. A timeout that merely unlocks the dialog is not success.
-    let nested_page_ms = create_page(&folder_evidence, NESTED_PAGE, || Ok(()))?;
+    let nested_page_ms = create_node(&folder_evidence, NESTED_PAGE, false, true, || Ok(()))?;
     capture(&folder_evidence, "nested_page_committed");
     fs::write(folder_evidence.join("creation_elapsed_ms.txt"),
         format!("root_folder={root_folder_ms}\nnested_folder={nested_folder_ms}\nnested_page={nested_page_ms}\n"))
         .map_err(|e| e.to_string())?;
-    if [root_folder_ms, nested_folder_ms, nested_page_ms].iter().any(|&elapsed| elapsed > 20_000) {
-        return Err(format!("Folder -> child page save exceeded 20s: {root_folder_ms}/{nested_folder_ms}/{nested_page_ms} ms"));
-    }
     edit_nested_page(&folder_evidence)?;
     let mut returned_to_folder = false;
     for _ in 0..12 {
@@ -1423,7 +1465,7 @@ fn run(root: &Path) -> Result<String, String> {
     let original_mode = cmd(&["shell", "stat", "-c", "%a", mirror_dir])?;
     cmd(&["shell", "chmod", "0555", mirror_dir])?;
     let mut writer = None;
-    let contended_save = create_page(root, CONTENDED, || {
+    let contended_save = create_node(root, CONTENDED, false, true, || {
         cmd(&["shell", &format!(": > {DIAGNOSTIC_LOG}")])?;
         cmd(&["logcat", "-c"])?;
         writer = Some(hold_sqlite_writer()?);
@@ -1614,4 +1656,58 @@ fn main() {
     fs::write(path.join("report.md"), &report).expect("report");
     println!("{report}");
     if result.is_err() { std::process::exit(1); }
+}
+
+#[cfg(test)]
+mod history_fixture_tests {
+    use super::*;
+
+    #[test]
+    fn independent_rows_round_trip_and_corruption_fails_the_device_query() {
+        let dir = env::temp_dir().join(format!("tenrate-fixture-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let sample = dir.join("sample.json");
+        let mut seed = r#"{"schemaVersion":15,"title":"换行\n😀"}"#.as_bytes().to_vec();
+        seed.resize(seed.len() + HISTORY_PADDING_BYTES, b' ');
+        fs::write(&sample, &seed).unwrap();
+        let expected = dir.join("expected.sqlite");
+        build_history_manifest(&sample, &expected, 97).unwrap();
+        let script = r#"
+import hashlib, json, pathlib, sqlite3, sys
+root, first, second, verify = sys.argv[1:]
+db = pathlib.Path(root) / 'app.sqlite'
+def connection():
+    return sqlite3.connect(db)
+with connection() as c:
+    c.executescript("CREATE TABLE snapshot_history(workspace_key,schema_version,revision,item_count,app_data_json,sha256,envelope_sha256,created_at_epoch_millis); CREATE TABLE current_snapshot(workspace_key,schema_version,revision,item_count,updated_at_epoch_millis); INSERT INTO current_snapshot VALUES('guest',15,1,0,1000);")
+for insert in (first, second):
+    with connection() as c:
+        c.executescript(insert)
+def receipt():
+    attach, query = verify.split(';', 1)
+    with connection() as c:
+        c.execute(attach)
+        return c.execute(query).fetchone()[0]
+assert receipt() == '97:97'
+with connection() as c:
+    for raw, digest in c.execute('SELECT app_data_json,sha256 FROM snapshot_history'):
+        assert json.loads(raw)['schemaVersion'] == 15 and len(raw.encode()) >= 16384
+        assert hashlib.sha256(raw.encode()).hexdigest() == digest
+    assert c.execute('SELECT count(DISTINCT sha256) FROM snapshot_history').fetchone()[0] == 97
+    c.execute('UPDATE snapshot_history SET app_data_json=app_data_json||char(9) WHERE rowid=1')
+assert receipt() == '96:96'
+with connection() as c:
+    c.execute('DELETE FROM snapshot_history WHERE rowid=1')
+    c.execute('INSERT INTO snapshot_history SELECT * FROM snapshot_history WHERE rowid=2')
+assert receipt() == '97:96'
+"#;
+        let manifest = expected.to_str().unwrap().replace('\'', "''");
+        let result = Command::new("python3").arg("-c").arg(script).arg(&dir)
+            .arg(insert_history_sql(&manifest, 97, 1, 48))
+            .arg(insert_history_sql(&manifest, 97, 49, 97))
+            .arg(verify_history_sql(&manifest, 97, seed.len() as u64 + 20))
+            .output().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
 }
