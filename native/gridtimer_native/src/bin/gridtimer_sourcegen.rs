@@ -1011,6 +1011,14 @@ mod tests {
             assert!(!editor.contains("onTextChanged(textFieldState.copy(composition = null))"));
             assert!(editor.contains("document_body_cursor_"));
             assert!(editor.contains("KeyboardOptions(autoCorrect = false)"));
+            assert_eq!(editor.matches(".auditBodyBeforeIme(preImeKeyCounts)").count(), 1);
+            assert!(editor.contains("if (counts == null) return this"));
+            let pre_ime = editor.split("return onPreInterceptKeyBeforeSoftKeyboard { event ->").nth(1).unwrap()
+                .split("\n}").next().unwrap();
+            assert!(pre_ime.contains("ACTION_DOWN -> counts[0]++"));
+            assert!(pre_ime.contains("ACTION_UP -> counts[1]++"));
+            assert!(pre_ime.trim_end().ends_with("false\n    }"));
+            assert!(editor.contains("preImeBodyDowns="));
             // 3.0.2.118 regression: the early typing fixture does not run
             // project_after_debounce. Only the release pipeline owns the
             // complete workspace/restore gates and the final draft projection.

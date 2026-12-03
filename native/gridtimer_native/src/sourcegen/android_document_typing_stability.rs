@@ -230,15 +230,36 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         "    onFocused: () -> Unit,\n    onCompositionCommit: () -> Unit,\n")?;
     replace_once(source, "                                    } else if (textFieldState.composition != null) {\n                                        onTextChanged(textFieldState.copy(composition = null))\n                                    }",
         "                                    } else {\n                                        onCompositionCommit()\n                                    }")?;
+    // AndroidComposeView delivers this event before the soft keyboard; both
+    // this callback and the existing post-IME observer always delegate.
+    replace_once(source, "import androidx.compose.ui.input.key.onPreviewKeyEvent",
+        "import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard\nimport androidx.compose.ui.input.key.onPreviewKeyEvent")?;
+    source.push_str(r#"
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.auditBodyBeforeIme(counts: LongArray?): Modifier {
+    if (counts == null) return this
+    return onPreInterceptKeyBeforeSoftKeyboard { event ->
+        val key = event.nativeKeyEvent
+        if (key.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {
+            when (key.action) {
+                android.view.KeyEvent.ACTION_DOWN -> counts[0]++
+                android.view.KeyEvent.ACTION_UP -> counts[1]++
+            }
+        }
+        false
+    }
+}
+"#);
     // Observe the physical input boundary without consuming or replaying keys.
     replace_once(source, "                onFocused = { activeTextBlockId = block.id },",
-        "                onFocused = { activeTextBlockId = block.id; windowBodyAudit?.focused(block.id) },\n                onNumericKeyDown = { if (auditPhysicalKeys) editorPhysicalKeyDowns[0]++ },")?;
+        "                onFocused = { activeTextBlockId = block.id; windowBodyAudit?.focused(block.id) },\n                preImeKeyCounts = preImeKeyCounts,\n                onNumericKeyDown = { if (auditPhysicalKeys) editorPhysicalKeyDowns[0]++ },")?;
     replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
         "    onCompositionCommit: () -> Unit,",
-        "    onCompositionCommit: () -> Unit,\n    onNumericKeyDown: () -> Unit,")?;
+        "    onCompositionCommit: () -> Unit,\n    preImeKeyCounts: LongArray?,\n    onNumericKeyDown: () -> Unit,")?;
     replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
         "                                .onPreviewKeyEvent { event ->",
-        r#"                                .onPreviewKeyEvent { event ->
+        r#"                                .auditBodyBeforeIme(preImeKeyCounts)
+                                .onPreviewKeyEvent { event ->
                                     if (event.type == KeyEventType.KeyDown &&
                                         event.nativeKeyEvent.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {
                                         onNumericKeyDown()
@@ -249,6 +270,7 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         if (auditPhysicalKeys) android.util.Log.i("NoteSaveLatency",
             "phase=document_exit_input_boundary numericKeyDowns=${editorPhysicalKeyDowns[0]} " +
                 "bodyFocusedActivityNumericDowns=${windowBodyAudit?.count() ?: -1L} " +
+                "preImeBodyDowns=${preImeKeyCounts?.get(0)} preImeBodyUps=${preImeKeyCounts?.get(1)} " +
                 "bodyFocusSegments=${windowBodyAudit?.segments ?: 0} " +
                 "activitySessionNumericDowns=${com.ofairyo.gridtimer.EmulatorNumericInputAudit.numericDowns - activityInputBaseline}")"#)?;
     // Hardware Backspace must be authorized by the live editor field, not
@@ -284,6 +306,7 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
     // Emulator-only aggregate: no key values, text, IDs or per-key logging.
     val auditPhysicalKeys = remember { com.ofairyo.gridtimer.EmulatorNumericInputAudit.enabled }
     val editorPhysicalKeyDowns = remember(editorSession) { longArrayOf(0L) }
+    val preImeKeyCounts = remember(editorSession) { if (auditPhysicalKeys) longArrayOf(0L, 0L) else null }
     val activityInputBaseline = remember(editorSession) { com.ofairyo.gridtimer.EmulatorNumericInputAudit.numericDowns }
     val windowBodyAudit = remember(editorSession) {
         if (auditPhysicalKeys) com.ofairyo.gridtimer.EmulatorBodyInputWindow() else null

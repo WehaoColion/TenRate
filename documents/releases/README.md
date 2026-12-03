@@ -1,3 +1,4 @@
+[Android 3.0.3.12 核对正文按键送达情况](android/release_notes_v3.0.3.12.md)。
 [Android 3.0.3.11 恢复短暂断线后的 PNG 读取](android/release_notes_v3.0.3.11.md)。
 
 [Android 3.0.3.10 在设备上核对重启恢复后的完整历史](android/release_notes_v3.0.3.10.md)。
