@@ -3,6 +3,7 @@
 pub const EMPTY_CHUNK_FIXTURE_TO_V5: &str = "
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE tenrate_empty_chunk_guard(n INTEGER NOT NULL CHECK(n=0));
+    INSERT INTO tenrate_empty_chunk_guard SELECT count(*) FROM sqlite_master WHERE name='history_storage_sweep';
     INSERT INTO tenrate_empty_chunk_guard SELECT count(*) FROM history_chunk_reference;
     INSERT INTO tenrate_empty_chunk_guard SELECT count(*) FROM history_chunk_manifest;
     INSERT INTO tenrate_empty_chunk_guard SELECT count(*) FROM history_chunk_payload;

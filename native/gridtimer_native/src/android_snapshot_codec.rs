@@ -298,7 +298,13 @@ pub fn verify(
 /// Recovery always validates the decompressed original, even with a valid receipt.
 /// This preserves original payload/envelope checks and independently checks codec IO.
 pub fn decode(packed: &str, _key: &[u8], supported: i32) -> Option<String> {
-    Packed::parse(packed.as_bytes())?.decode_verified(supported)
+    decode_bounded(packed, supported, MAX_RAW)
+}
+
+fn decode_bounded(packed: &str, supported: i32, limit: usize) -> Option<String> {
+    let frame = Packed::parse(packed.as_bytes())?;
+    if frame.raw_len > limit { return None; }
+    frame.decode_verified(supported)
 }
 
 fn verify_range(
@@ -362,12 +368,13 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
     _class: JClass,
     packed: JString,
     supported: i32,
-    key: JByteArray,
+    _key: JByteArray,
+    max_raw_bytes: i32,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let packed = env.get_string(&packed).map(String::from).ok()?;
-        let key = env.convert_byte_array(&key).ok()?;
-        env.new_string(decode(&packed, &key, supported)?)
+        let limit = usize::try_from(max_raw_bytes).ok()?;
+        env.new_string(decode_bounded(&packed, supported, limit)?)
             .ok()
             .map(JString::into_raw)
     }))
@@ -446,6 +453,14 @@ mod tests {
         let (prefix, expected, envelope) = metadata(raw, 15);
         let packed = seal(raw, &prefix, &expected, &envelope, 15, &KEY).unwrap();
         (packed, prefix, expected, envelope)
+    }
+
+    #[test]
+    fn maintenance_decode_checks_the_original_byte_length_before_inflation() {
+        let raw = format!(r#"{{"schemaVersion":15,"notes":[],"padding":"{}"}}"#, "汉".repeat(8192));
+        let (packed, _, _, _) = fixture(raw.as_bytes());
+        assert!(decode_bounded(&packed, 15, raw.len() - 1).is_none());
+        assert_eq!(decode_bounded(&packed, 15, raw.len()).as_deref(), Some(raw.as_str()));
     }
 
     #[test]

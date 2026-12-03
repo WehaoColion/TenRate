@@ -706,11 +706,14 @@ mod tests {
 
 
 // Final emission: explicit physical maintenance, never in autosave or startup.
+#[path = "android_history_sweep.rs"]
+mod history_sweep;
+
 pub fn finalize_storage(path: &str, source: &str) -> Result<String, String> {
     let mut output = source.to_owned();
     match path {
         DATABASE => {
-            replace(&mut output, "    fun writeSnapshot(", &format!("{STORAGE_DATABASE}    fun writeSnapshot("))?;
+            replace(&mut output, "    fun writeSnapshot(", &format!("{}{STORAGE_DATABASE}    fun writeSnapshot(", history_sweep::database_methods()))?;
         }
         REPOSITORY => {
             replace(&mut output, "    private suspend fun persistToWorkspace(", &format!("{STORAGE_REPOSITORY}    private suspend fun persistToWorkspace("))?;
@@ -730,19 +733,18 @@ pub fn finalize_storage(path: &str, source: &str) -> Result<String, String> {
 }
 
 const STORAGE_DATABASE: &str = r####"    // Only physical allocation changes. No logical recovery row is removed.
-    internal fun reclaimUnusedStorage(onStage: (StorageMaintenancePhase) -> Unit): StorageMaintenanceResult = tracedSnapshotMonitor("storageReclaim") {
+    internal fun reclaimUnusedStorage(workspaceKey: String, baselineBytes: Long, onStage: (StorageMaintenancePhase) -> Unit): StorageMaintenanceResult = tracedSnapshotMonitor("storageReclaim") {
         val database = writableDatabase
         check(!database.inTransaction())
         fun scalar(pragma: String): Long = database.rawQuery("PRAGMA $pragma", null).use {
             check(it.moveToFirst()); it.getLong(0)
         }
-        fun bytesOnDisk(): Long = databaseFile.length() + java.io.File(databaseFile.path + "-wal").length()
         fun checkpoint() {
             database.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use {
                 check(it.moveToFirst() && it.getInt(0) == 0) { "SQLite checkpoint is busy." }
             }
         }
-        val before = bytesOnDisk()
+        val before = baselineBytes
         onStage(StorageMaintenancePhase.CHECKPOINT)
         checkpoint()
         onStage(StorageMaintenancePhase.MEASURING)
@@ -758,8 +760,10 @@ const STORAGE_DATABASE: &str = r####"    // Only physical allocation changes. No
             onStage(StorageMaintenancePhase.FINAL_CHECKPOINT)
             checkpoint()
         }
+        withSnapshotWriteTransaction { finishStorageSweep(workspaceKey) }
+        checkpoint()
         onStage(StorageMaintenancePhase.FINAL_MEASURE)
-        val after = bytesOnDisk()
+        val after = storageBytesOnDisk()
         android.util.Log.i("StorageReclaim", "beforeBytes=$before afterBytes=$after freePageBytes=$freeBytes")
         StorageMaintenanceResult(before, after, freeBytes)
     }
@@ -773,36 +777,80 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
     internal fun startStorageMaintenance() {
         if (mutableStorageMaintenance.value.phase.running) return
         mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.WAITING)
+        val owner = activeWorkspaceKey
         scope.launch {
-            var acquired = false
             var terminal = StorageMaintenanceState(StorageMaintenancePhase.FAILED)
+            var progress: StorageSweepProgress? = null
+            var previousProof: PersistPreflightStamp? = null
             try {
                 initializationJob.join()
-                acquired = writeMutex.tryLock()
-                if (!acquired) {
-                    terminal = StorageMaintenanceState(StorageMaintenancePhase.BUSY)
-                } else if (futureSchemaVersion != null || persistenceWriteBlockedReason != null ||
-                    loadedFromRecoveryCandidate) {
-                    terminal = StorageMaintenanceState(StorageMaintenancePhase.BLOCKED)
-                } else {
-                    val result = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                        verifiedWritePreflight = null
-                        stateDatabase.reclaimUnusedStorage { phase ->
-                            mutableStorageMaintenance.value = StorageMaintenanceState(phase)
+                var first = true
+                while (true) {
+                    if (first) {
+                        first = false
+                        if (!writeMutex.tryLock()) {
+                            terminal = StorageMaintenanceState(StorageMaintenancePhase.BUSY)
+                            break
                         }
+                    } else writeMutex.lock()
+                    try {
+                        if (activeWorkspaceKey != owner || futureSchemaVersion != null ||
+                            persistenceWriteBlockedReason != null || loadedFromRecoveryCandidate) {
+                            terminal = StorageMaintenanceState(StorageMaintenancePhase.BLOCKED)
+                            break
+                        }
+                        val files = workspaceFiles(owner)
+                        fun stamp() = PersistPreflightStamp(stateDatabase.snapshotWriteStamp(),
+                            persistFileStamp(files.state), persistFileStamp(files.backup))
+                        val fullProof = verifiedWritePreflight?.takeIf { it.first == owner }?.second
+                        verifiedWritePreflight = null
+                        var nextFull: PersistPreflightStamp? = null
+                        val current = stateDatabase.withSnapshotWriteTransaction {
+                            val before = stamp()
+                            if (before != fullProof && before != previousProof) {
+                                futureSchemaVersionOnAnySurface(owner, currentOnlyForLocalWrite = true)?.let {
+                                    throw LocalSnapshotSchemaException(it)
+                                }
+                            }
+                            val batch = stateDatabase.advanceStorageSweep(owner)
+                            val after = stamp()
+                            previousProof = after.takeIf { before.primary == it.primary && before.backup == it.backup }
+                            // A current-only preflight never becomes a global write receipt.
+                            if (before == fullProof) nextFull = previousProof
+                            batch
+                        }
+                        nextFull?.let { verifiedWritePreflight = owner to it }
+                        progress = current
+                        mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.HISTORY, progress = current)
+                        if (current.complete) {
+                            verifiedWritePreflight = null
+                            val result = stateDatabase.reclaimUnusedStorage(owner, current.baselineBytes) { phase ->
+                                mutableStorageMaintenance.value = StorageMaintenanceState(phase, progress = current)
+                            }
+                            terminal = StorageMaintenanceState(
+                                if (result.afterBytes < result.beforeBytes) StorageMaintenancePhase.DONE
+                                else StorageMaintenancePhase.NO_GAIN, result, current)
+                            break
+                        }
+                    } finally {
+                        writeMutex.unlock()
                     }
-                    terminal = StorageMaintenanceState(
-                        if (result.afterBytes < result.beforeBytes) StorageMaintenancePhase.DONE
-                        else StorageMaintenancePhase.NO_GAIN, result)
+                    kotlinx.coroutines.yield()
                 }
             } catch (failure: StorageMaintenanceInsufficientSpace) {
-                terminal = StorageMaintenanceState(StorageMaintenancePhase.INSUFFICIENT_SPACE)
+                terminal = StorageMaintenanceState(StorageMaintenancePhase.INSUFFICIENT_SPACE, progress = progress)
+            } catch (failure: android.database.sqlite.SQLiteFullException) {
+                terminal = StorageMaintenanceState(StorageMaintenancePhase.INSUFFICIENT_SPACE, progress = progress)
+            } catch (failure: LocalSnapshotSchemaException) {
+                terminal = StorageMaintenanceState(StorageMaintenancePhase.BLOCKED, progress = progress)
+            } catch (failure: LocalSnapshotRecoveryException) {
+                terminal = StorageMaintenanceState(StorageMaintenancePhase.BLOCKED, progress = progress)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                terminal = StorageMaintenanceState(StorageMaintenancePhase.FAILED, progress = progress)
                 Log.w("StorageReclaim", "Storage maintenance deferred", failure)
             } finally {
-                if (acquired) writeMutex.unlock()
                 mutableStorageMaintenance.value = terminal
             }
         }
@@ -813,7 +861,7 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
 const STORAGE_STATE: &str = r####"
 
 internal enum class StorageMaintenancePhase(val running: Boolean) {
-    IDLE(false), WAITING(true), CHECKPOINT(true), MEASURING(true),
+    IDLE(false), WAITING(true), HISTORY(true), CHECKPOINT(true), MEASURING(true),
     VACUUM(true), FINAL_CHECKPOINT(true), FINAL_MEASURE(true),
     DONE(false), NO_GAIN(false), BUSY(false), BLOCKED(false),
     INSUFFICIENT_SPACE(false), FAILED(false)
@@ -825,9 +873,16 @@ internal data class StorageMaintenanceResult(
     val freePageBytes: Long
 )
 
+internal data class StorageSweepProgress(
+    val throughId: Long, val afterId: Long, val examined: Long, val rewritten: Long, val baselineBytes: Long
+) {
+    val complete: Boolean get() = afterId == throughId
+}
+
 internal data class StorageMaintenanceState(
     val phase: StorageMaintenancePhase = StorageMaintenancePhase.IDLE,
-    val result: StorageMaintenanceResult? = null
+    val result: StorageMaintenanceResult? = null,
+    val progress: StorageSweepProgress? = null
 )
 
 internal class StorageMaintenanceInsufficientSpace : IllegalStateException("Insufficient free space for safe SQLite compaction.")

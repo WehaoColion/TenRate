@@ -230,14 +230,30 @@ const MIGRATION: &str = r####"
             if (rekey || savedAfter == null) saveRekeyProgress(-1L)
             return null
         }
-        database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS, "id = ? AND workspace_key = ?",
+        compactHistoryRow(database, workspaceKey, id, manual = false)
+        // Checkpoint and payload update share the caller's pinned transaction.
+        // Failed/unsupported rows remain unchanged and still require verification.
+        if (rekey) {
+            saveRekeyProgress(id)
+            return afterId
+        }
+        return id
+    }
+
+    private fun compactHistoryRow(database: SQLiteDatabase, workspaceKey: String, id: Long, manual: Boolean): Boolean {
+        check(database.inTransaction())
+        val filter = if (manual) "id = ? AND workspace_key = ? AND length(CAST(app_data_json AS BLOB)) <= 4194304"
+            else "id = ? AND workspace_key = ?"
+        return database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS, filter,
             arrayOf(id.toString(), workspaceKey), null, null, null, "1").use { cursor ->
-            if (!cursor.moveToFirst()) return@use
+            if (!cursor.moveToFirst()) return@use false
             val stored = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
-            val raw = runCatching { SnapshotPayload.decode(stored) }.getOrElse {
+            val raw = if (manual && SnapshotPayload.isPacked(stored)) {
+                NativeSnapshotVerifier.decode(stored, 2 * 1024 * 1024) ?: return@use false
+            } else runCatching { SnapshotPayload.decode(stored) }.getOrElse {
                 // Do not alter an unreadable row. The original verified
                 // read path still applies its recovery/read-only barriers.
-                return@use
+                return@use false
             }
             val prefix = historyPrefix(id.toString(), workspaceKey,
                 cursor.getInt(cursor.getColumnIndexOrThrow("schema_version")),
@@ -249,8 +265,16 @@ const MIGRATION: &str = r####"
             // A future, corrupt or unrepresentable row stays untouched and
             // is handled by the original recovery / read-only barriers.
             if (NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,
-                    stored, raw, prefix, digest, envelope)) return@use
-            val packed = NativeSnapshotVerifier.seal(raw, prefix, digest, envelope) ?: return@use
+                    stored, raw, prefix, digest, envelope)) return@use true
+            if (manual && SnapshotPayload.isPacked(stored)) return@use false
+            val storedBytes = if (manual) stored.toByteArray(Charsets.UTF_8).size else 0
+            if (manual && storedBytes > 2 * 1024 * 1024) return@use false
+            val packed = NativeSnapshotVerifier.seal(raw, prefix, digest, envelope) ?: return@use false
+            if (manual) {
+                if (packed.length >= storedBytes) return@use false
+                val available = android.os.StatFs(requireNotNull(databaseFile.parent)).availableBytes
+                if (available < 64L * 1024L * 1024L + 8L * packed.length) throw StorageMaintenanceInsufficientSpace()
+            }
             check(database.update(HISTORY_TABLE, ContentValues().apply {
                 put("app_data_json", packed)
                 put("storage_encoding", 1)
@@ -262,14 +286,8 @@ const MIGRATION: &str = r####"
                 check(it.moveToFirst()); it.getString(0)
             }
             check(roundTrip == packed) { "Compressed history write did not round-trip" }
+            true
         }
-        // Checkpoint and payload update share the caller's pinned transaction.
-        // Failed/unsupported rows remain unchanged and still require verification.
-        if (rekey) {
-            saveRekeyProgress(id)
-            return afterId
-        }
-        return id
     }
 "####;
 
@@ -298,8 +316,8 @@ const BRIDGE: &str = r####"
             nativeSeal(raw, prefix, digest, envelope, APP_DATA_SCHEMA_VERSION, key)
         }.getOrNull()
 
-    fun decode(packed: String): String? = if (!available) null else runCatching {
-        nativeDecode(packed, APP_DATA_SCHEMA_VERSION, key)
+    fun decode(packed: String, maxRawBytes: Int = Int.MAX_VALUE): String? = if (!available) null else runCatching {
+        nativeDecode(packed, APP_DATA_SCHEMA_VERSION, key, maxRawBytes)
     }.getOrNull()
 
     private fun historyChunkPlan(raw: ByteArray, prefix: String, expected: String, envelope: String): ByteArray? =
@@ -485,7 +503,7 @@ const BRIDGE: &str = r####"
 
     @JvmStatic private external fun nativeHistoryChunkPlan(raw: ByteArray, prefix: String, expected: String, envelope: String, supported: Int): ByteArray?
     @JvmStatic private external fun nativeSeal(raw: String, prefix: String, expected: String, envelope: String, supported: Int, key: ByteArray): String?
-    @JvmStatic private external fun nativeDecode(packed: String, supported: Int, key: ByteArray): String?
+    @JvmStatic private external fun nativeDecode(packed: String, supported: Int, key: ByteArray, maxRawBytes: Int): String?
     @JvmStatic private external fun nativeVerifyPacked(raw: ByteArray, length: Int, prefix: String, expected: String, envelope: String, supported: Int, key: ByteArray): Boolean
 "####;
 

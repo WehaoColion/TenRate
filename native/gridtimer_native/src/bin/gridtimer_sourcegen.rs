@@ -1065,7 +1065,14 @@ mod tests {
             assert!(db.contains("verifyNativeSnapshotRows(workspaceKey)"));
             // The migration producer must use the pinned payload reader for
             // both source and readback, even after its transaction shape changes.
-            let compaction = db.split_once("fun compactHistoryBatch(").unwrap().1
+            let background = db.split_once("fun compactHistoryBatch(").unwrap().1
+                .split_once("\n    }\n").unwrap().0;
+            assert!(background.contains("compactHistoryRow(database, workspaceKey, id, manual = false)"));
+            let manual = db.split_once("fun advanceStorageSweep(").unwrap().1
+                .split_once("\n    }\n").unwrap().0;
+            assert!(manual.contains("compactHistoryRow(db, workspaceKey, id, manual = true)"));
+            assert!(manual.contains("check(db.inTransaction())"));
+            let compaction = db.split_once("private fun compactHistoryRow(").unwrap().1
                 .split_once("\n    }\n").unwrap().0;
             assert!(compaction.contains("database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS"));
             assert!(compaction.contains("NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,"));

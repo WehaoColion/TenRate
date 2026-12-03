@@ -527,6 +527,7 @@ internal fun MyAccountScreen(
                     Text(
                         when (phase) {
                             StorageMaintenancePhase.WAITING -> if (chinese) "正在准备，检查保存状态" else "Preparing and checking save state"
+                            StorageMaintenancePhase.HISTORY -> if (chinese) "正在核对和整理历史记录" else "Checking and compacting history"
                             StorageMaintenancePhase.CHECKPOINT -> if (chinese) "正在合并数据库日志" else "Checkpointing database log"
                             StorageMaintenancePhase.MEASURING -> if (chinese) "正在测量可回收空闲页" else "Measuring reclaimable pages"
                             StorageMaintenancePhase.VACUUM -> if (chinese) "正在重写数据库，大数据库可能耗时较长" else "Rewriting database; large files may take longer"
@@ -537,6 +538,11 @@ internal fun MyAccountScreen(
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(if (chinese) "按实际执行阶段显示；SQLite 不提供准确剩余时间。" else "Shows actual stages; SQLite does not report an exact remaining time.", style = MaterialTheme.typography.bodySmall)
+                }
+                storageMaintenance.progress?.let { progress ->
+                    Text(if (chinese) "已检查 ${progress.examined} 条，已转换 ${progress.rewritten} 条"
+                        else "Checked ${progress.examined} records, converted ${progress.rewritten}",
+                        style = MaterialTheme.typography.bodySmall)
                 }
                 val terminalMessage = when (phase) {
                     StorageMaintenancePhase.DONE -> if (chinese) "整理完成" else "Maintenance complete"
