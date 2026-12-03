@@ -4,6 +4,9 @@ use rusqlite::{params, Connection};
 use std::{env, error::Error, fmt::Write, fs, path::Path};
 
 #[cfg(test)]
+#[path = "../../../../../tools/android_storage_growth_sql.rs"]
+mod growth_sql;
+#[cfg(test)]
 mod device_sql;
 #[cfg(feature = "device-readback")]
 mod readback;
@@ -160,5 +163,25 @@ mod tests {
             assert_eq!(receipt(), "97:96");
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod growth_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn actual_sql_separates_repeated_multibyte_content_from_live_and_version_bytes() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE current_snapshot(workspace_key TEXT, app_data_json TEXT)").unwrap();
+        let data = serde_json::json!({"notes":[{"title":"a'b","document":{"blocks":[{"text":"文😀"}]},
+            "versions":[{"document":{"blocks":[{"text":"文😀"}]}},{"content":"ab"}],
+            "revisions":[{"content":"ab"}]},{"title":"other","content":"unrelated"}]});
+        for owner in ["guest", "other"] {
+            db.execute("INSERT INTO current_snapshot VALUES(?1,?2)", params![owner, data.to_string()]).unwrap();
+        }
+        let got = db.query_row(&growth_sql::authored_bytes("a'b"), [], |row|
+            (0..7).map(|i| row.get::<_, i64>(i)).collect::<rusqlite::Result<Vec<_>>>()).unwrap();
+        assert_eq!(got, [1, 7, 2, 1, 18, 9, 9]);
     }
 }

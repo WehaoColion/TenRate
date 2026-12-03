@@ -503,7 +503,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           test -e /dev/kvm
-      - name: Measure fixed-size authored content over 2500 real saves
+      - name: Measure fixed-size authored content through 2500 and 3000 real saves
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}

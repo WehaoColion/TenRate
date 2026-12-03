@@ -1509,7 +1509,8 @@ fn run(root: &Path) -> Result<String, String> {
     ))
 }
 
-const STORAGE_ROUNDS: usize = 2500;
+const STORAGE_CHECKPOINTS: [usize; 5] = [100, 500, 1000, 2500, 3000];
+const STORAGE_ROUNDS: usize = STORAGE_CHECKPOINTS[STORAGE_CHECKPOINTS.len() - 1];
 
 fn storage_body_exact(expected: &str) -> Result<bool, String> {
     // The fixture has one text block. Compare the actual body, not a substring
@@ -1521,7 +1522,7 @@ fn storage_body_exact(expected: &str) -> Result<bool, String> {
 }
 
 fn storage_sample(root: &Path, stage: &str) -> Result<(), String> {
-    android_storage_growth_evidence::capture(root, stage, DATABASE,
+    android_storage_growth_evidence::capture(root, stage, DATABASE, NESTED_PAGE,
         |script| cmd(&["shell", script]))
 }
 
@@ -1565,10 +1566,10 @@ fn storage_growth(root: &Path) -> Result<String, String> {
         let elapsed = wait_storage_body(&body, started)
             .map_err(|error| format!("Storage edit round {round}: {error}"))?;
         elapsed_csv.push_str(&format!("{round},{elapsed},{}\n", body.len()));
-        if round % 25 == 0 || [100, 500, 1000, STORAGE_ROUNDS].contains(&round) {
+        if round % 25 == 0 || STORAGE_CHECKPOINTS.contains(&round) {
             fs::write(root.join("storage_edit_receipts.csv"), &elapsed_csv).map_err(|e| e.to_string())?;
         }
-        if [100, 500, 1000, STORAGE_ROUNDS].contains(&round) {
+        if STORAGE_CHECKPOINTS.contains(&round) {
             storage_sample(root, &format!("{round:04}"))?;
         }
     }
@@ -1581,7 +1582,7 @@ fn storage_growth(root: &Path) -> Result<String, String> {
     directory(root)?;
     if !storage_body_exact(&body)? { return Err("Fixed-length authored body lost after restart".into()); }
     storage_sample(root, "restarted")?;
-    Ok(format!("Measured Android {version}: {STORAGE_ROUNDS} real fixed-length edits, exact SQLite and UI receipts, and durable content after process death. Storage samples at 0/100/500/1000/2500 edits and restart. This is measurement evidence, not a claim that storage growth has plateaued."))
+    Ok(format!("Measured Android {version}: {STORAGE_ROUNDS} real fixed-length edits, exact SQLite and UI receipts, and durable content after process death. Storage samples at 0/100/500/1000/2500/3000 edits and restart. This is measurement evidence, not a claim that storage growth has plateaued."))
 }
 
 fn main() {

@@ -1,6 +1,9 @@
 //! Read-only physical and logical storage accounting for a real Android emulator.
 use std::{fs, path::Path};
 
+#[path = "android_storage_growth_sql.rs"]
+mod growth_sql;
+
 const APP_ROOT: &str = "/data/user/0/com.ofairyo.gridtimer";
 
 fn quote(value: &str) -> String {
@@ -14,6 +17,7 @@ pub fn capture(
     root: &Path,
     stage: &str,
     database: &str,
+    title: &str,
     shell: impl Fn(&str) -> Result<String, String>,
 ) -> Result<(), String> {
     let disk = shell(&format!("du -k -d 3 {}", quote(APP_ROOT)))?;
@@ -48,7 +52,17 @@ pub fn capture(
             return Err(format!("Missing actual SQLite storage metric: {key}"));
         }
     }
-    let report = format!("stage={stage}\n[sqlite_logical]\n{metrics}\n[database_file_bytes]\n{file_sizes}[allocated_kib_inclusive]\n{disk}");
+    let content = shell(&format!("sqlite3 -readonly -batch -bail -cmd '.timeout 8000' {} {}",
+        quote(database), quote(&growth_sql::authored_bytes(title))))?;
+    let counts = content.trim().split('|').map(str::parse::<u64>).collect::<Result<Vec<_>, _>>()
+        .map_err(|_| format!("Invalid authored-content storage receipt: {content}"))?;
+    let [notes, live, versions, revisions, total, unique, repeated] = counts.as_slice() else {
+        return Err("Incomplete authored-content storage receipt".into());
+    };
+    if (stage != "failure" && (*notes != 1 || *live == 0)) || unique.checked_add(*repeated) != Some(*total) {
+        return Err(format!("Inconsistent authored-content storage receipt: {content}"));
+    }
+    let report = format!("stage={stage}\n[authored_document_and_retained_versions]\nlive_body_bytes={live}\nversions={versions}\nrevisions={revisions}\ntotal_body_bytes={total}\ndistinct_body_bytes={unique}\nrepeated_body_bytes={repeated}\n[sqlite_logical]\n{metrics}\n[database_file_bytes]\n{file_sizes}[allocated_kib_inclusive]\n{disk}");
     fs::write(root.join(format!("storage_{stage}.txt")), &report).map_err(|e| e.to_string())?;
     println!("{report}");
     Ok(())
