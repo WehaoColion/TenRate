@@ -80,6 +80,22 @@ fn render_screen(base: &str) -> Result<String, String> {
         "knowledge backdrop overdraw",
     )?;
 
+    // The dock is a stationary sibling of the moving archive title. Cache
+    // its buttons, text, outlines and gradients as one bounded RenderNode
+    // layer only on the notebook, where the dock draws no exterior shadow.
+    // Android invalidates the layer when a label, selection or press changes.
+    replace_once(
+        &mut rendered,
+        "        modifier = modifier,\n        shape = RoundedCornerShape(32.dp),\n        color = dockSurfaceColor,",
+        r#"        modifier = if (selectedDestination == HomeNavigationDestination.NOTEBOOK)
+            modifier.graphicsLayer {
+                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+            } else modifier,
+        shape = RoundedCornerShape(32.dp),
+        color = dockSurfaceColor,"#,
+        "cache stationary knowledge dock within its own bounds",
+    )?;
+
     // Preserve the dock's rounded silhouette, outline and highlights, but
     // bound the dynamic shadow footprint while navigating knowledge pages.
     replace_once(
@@ -195,7 +211,7 @@ private fun AmbientBackdrop(hasRunningSlots: Boolean) {
     replace_once(
         &mut rendered,
         "    val runningPulse = rememberRunningEmphasis(enabled = activeCount > 0)\n    val dockSurfaceColor = MaterialTheme.colorScheme.panel\n    val selectedIndicatorColor = selectedAccent.mixOverDock(dockSurfaceColor, 0.16f + runningPulse * 0.04f)",
-        "    val runningPulse = rememberRunningEmphasis(enabled = activeCount > 0)\n    val dockSurfaceColor = MaterialTheme.colorScheme.panel\n    val selectedIndicatorColor = selectedAccent.mixOverDock(dockSurfaceColor, 0.16f)",
+        "    val runningPulse = rememberRunningEmphasis(enabled = activeCount > 0 && selectedDestination != HomeNavigationDestination.NOTEBOOK)\n    val dockSurfaceColor = MaterialTheme.colorScheme.panel\n    val selectedIndicatorColor = selectedAccent.mixOverDock(dockSurfaceColor, 0.16f)",
         "static dock indicator color",
     )?;
 

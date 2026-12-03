@@ -1075,6 +1075,13 @@ mod tests {
             assert!(db.contains("(isReadOnly || readOnlyCursor)"));
             assert!(db.contains("val ownsTransaction = !inTransaction() && (!isReadOnly || pinReadOnly)"));
             assert!(!compaction.contains("readOnlyCursor = true"));
+            let screen = fs::read_to_string(root.join("com/ofairyo/gridtimer/ui/GridTimerScreen.kt"))?;
+            let dock = screen.split_once("private fun HomeNavigationDock(").unwrap().1
+                .split_once("\n}\n").unwrap().0;
+            assert_eq!(dock.matches("CompositingStrategy.Offscreen").count(), 1);
+            assert!(dock.contains("modifier = if (selectedDestination == HomeNavigationDestination.NOTEBOOK)\n            modifier.graphicsLayer {"));
+            assert!(dock.contains("} else modifier,\n        shape = RoundedCornerShape(32.dp)"));
+            assert!(dock.contains("activeCount > 0 && selectedDestination != HomeNavigationDestination.NOTEBOOK"));
             let sticky = fs::read_to_string(root.join("com/ofairyo/gridtimer/ui/SmartisanNoteUi.kt"))?;
             assert!(sticky.contains("fun authoredBody(document: NoteDocument)"));
             Ok(())
