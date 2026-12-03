@@ -205,6 +205,14 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.18",
+        updatedAt = "",
+        summary = "为设备历史核验的构建任务配置 Java 17",
+        sections = listOf(AndroidUpdateSection("历史恢复验收", listOf(
+            "启动 Android 命令行工具前选择 Java 17，使固定版本 NDK 的安装能在 Linux 构建机上运行。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.17",
         updatedAt = "",
         summary = "在后台整理时逐条核验并复用历史数据块",
