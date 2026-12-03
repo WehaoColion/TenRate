@@ -96,11 +96,11 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             // Full production generation has the v5 history codec already installed.
             if source.contains("const val DATABASE_VERSION = 5") {
             // Migrate existing v5 history storage in place, retaining all payloads.
-            replace(&mut source, "const val DATABASE_VERSION = 5", "const val DATABASE_VERSION = 10")?;
+            replace(&mut source, "const val DATABASE_VERSION = 5", "const val DATABASE_VERSION = 11")?;
             replace(&mut source, "        createHistoryEncodingSchema(database)\n    }\n\n    override fun onUpgrade",
-                "        createHistoryEncodingSchema(database)\n        createHistoryGuardIndexes(database)\n    }\n\n    override fun onUpgrade")?;
+                "        createHistoryEncodingSchema(database)\n        createHistoryGuardIndexes(database)\n        NativeSnapshotVerifier.installHistoryChunkSchema(database)\n    }\n\n    override fun onUpgrade")?;
             replace(&mut source, "        if (oldVersion < 5) createHistoryEncodingSchema(database)",
-                "        if (oldVersion < 5) createHistoryEncodingSchema(database)\n        if (oldVersion < 9) {\n            createHistoryGuardIndexes(database)\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_schema_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_digest_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_envelope_guard\")\n        }")?;
+                "        if (oldVersion < 5) createHistoryEncodingSchema(database)\n        if (oldVersion < 9) {\n            createHistoryGuardIndexes(database)\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_schema_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_digest_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_envelope_guard\")\n        }\n        if (oldVersion < 11) NativeSnapshotVerifier.installHistoryChunkSchema(database)")?;
             replace(&mut source, "    private fun createHistoryEncodingSchema(database: SQLiteDatabase) {",
                 &format!("{}\n    private fun createHistoryEncodingSchema(database: SQLiteDatabase) {{", HISTORY_GUARD_INDEXES.replace("__HISTORY_GUARD_FLAGS__", HISTORY_GUARD_FLAGS).replace("__HISTORY_SCHEMA_COLUMNS__", HISTORY_SCHEMA_COLUMNS).replace("__HISTORY_SCHEMA_PREDICATE__", HISTORY_SCHEMA_PREDICATE).replace("__HISTORY_SCHEMA_FLOOR__", &HISTORY_SCHEMA_FLOOR.to_string())))?;
             // The attached export and the active database use one index definition.
@@ -108,7 +108,8 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             replace(&mut source,
                 "                database.execSQL(\"PRAGMA app_state_backup.user_version=$DATABASE_VERSION\")",
                 r####"                database.execSQL(historySchemaGuardIndexSql("app_state_backup."))
-                database.execSQL("PRAGMA app_state_backup.user_version=$DATABASE_VERSION")"####)?;
+                // The portable copy contains only v10 raw and single-row encodings.
+                database.execSQL("PRAGMA app_state_backup.user_version=10")"####)?;
             // Saves may bypass a legacy row's body, but must NEVER prune
             // unauthenticated history before an explicit recovery/verification.
             replace(&mut source,

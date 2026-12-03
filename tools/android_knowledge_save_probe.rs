@@ -689,8 +689,9 @@ fn persisted_after_restart(root: &Path, page_name: &str) -> Result<(usize, usize
     let schema_index = stopped_sqlite("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='snapshot_history_schema_v9';")?;
     let header_index = stopped_sqlite("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='snapshot_history_header_guard';")?;
     let obsolete = stopped_sqlite("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('snapshot_history_schema_guard','snapshot_history_digest_guard','snapshot_history_envelope_guard');")?;
-    if version != "10" || schema_index != "1" || header_index != "0" || obsolete != "0" {
-        return Err(format!("Legacy upgrade must install the schema guard without an eager payload header index: version={version}, schema={schema_index}, header={header_index}, obsolete={obsolete}"));
+    let chunk_tables = stopped_sqlite("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('history_chunk_payload','history_chunk_manifest','history_chunk_reference')")?;
+    if version != "11" || chunk_tables != "3" || schema_index != "1" || header_index != "0" || obsolete != "0" {
+        return Err(format!("Legacy upgrade must install the schema guard without an eager payload header index: version={version}, chunk_tables={chunk_tables}, schema={schema_index}, header={header_index}, obsolete={obsolete}"));
     }
     let packed = packed_legacy_rows()?;
     if packed == 0 || packed >= HISTORY_ROWS {
@@ -826,10 +827,10 @@ fn seed_history(root: &Path) -> Result<(), String> {
         require_stopped_app()?;
         Ok(result.trim().to_owned())
     };
-    write("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE; \
-           DROP INDEX IF EXISTS snapshot_history_header_guard; \
-           DROP INDEX IF EXISTS snapshot_history_schema_v9; \
-           PRAGMA user_version=5;")?;
+    write("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")?;
+    write(history_fixture_sql::EMPTY_CHUNK_FIXTURE_TO_V5)?;
+    let legacy_schema = stopped_sqlite("SELECT (SELECT user_version FROM pragma_user_version) || ':' || count(*) FROM sqlite_master WHERE name LIKE 'history_chunk_%' OR name LIKE 'history_manifest_%'")?;
+    if legacy_schema != "5:0" { return Err(format!("Fixture is not the original pre-chunk schema: {legacy_schema}")); }
     // Bounded transactions preserve the SQLite identity of every distinct row.
     for first in (1..=HISTORY_ROWS).step_by(HISTORY_BATCH_ROWS) {
         let last = (first + HISTORY_BATCH_ROWS - 1).min(HISTORY_ROWS);

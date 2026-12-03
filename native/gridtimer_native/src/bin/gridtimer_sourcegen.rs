@@ -1068,6 +1068,12 @@ mod tests {
             let compaction = db.split_once("fun compactHistoryBatch(").unwrap().1
                 .split_once("\n    }\n").unwrap().0;
             assert!(compaction.contains("database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS"));
+            assert!(compaction.contains("NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,"));
+            assert!(db.contains("if (oldVersion < 11) NativeSnapshotVerifier.installHistoryChunkSchema(database)"));
+            let publish = db.split_once("fun publishHistoryChunks(").unwrap().1.split_once("fun readPersistedHistoryChunks(").unwrap().0;
+            assert!(publish.find("check(restored.contentEquals(raw))").unwrap() < publish.find("put(\"storage_encoding\", 2)").unwrap());
+            assert!(db.contains("materializeBackupHistory(database)"));
+            assert!(db.contains("PRAGMA app_state_backup.user_version=10"));
             assert!(compaction.contains("val roundTrip = database.querySnapshotRows(HISTORY_TABLE, arrayOf(\"app_data_json\")"));
             assert!(!compaction.contains("val roundTrip = database.rawQuery("));
             // Read-only quarantined-current visitor must never reserve a writer on API 35+.

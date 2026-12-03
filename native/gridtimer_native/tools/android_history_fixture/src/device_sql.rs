@@ -1,3 +1,25 @@
+// The app is force-stopped on a fresh emulator fixture. Refuse to discard
+// any actual chunk data when reconstructing a pre-chunk Android schema.
+pub const EMPTY_CHUNK_FIXTURE_TO_V5: &str = "
+    BEGIN IMMEDIATE;
+    CREATE TEMP TABLE tenrate_empty_chunk_guard(n INTEGER NOT NULL CHECK(n=0));
+    INSERT INTO tenrate_empty_chunk_guard SELECT count(*) FROM history_chunk_reference;
+    INSERT INTO tenrate_empty_chunk_guard SELECT count(*) FROM history_chunk_manifest;
+    INSERT INTO tenrate_empty_chunk_guard SELECT count(*) FROM history_chunk_payload;
+    INSERT INTO tenrate_empty_chunk_guard SELECT count(*) FROM snapshot_history WHERE storage_encoding=2;
+    DROP TRIGGER history_chunk_deleted;
+    DROP TRIGGER history_chunk_rewritten;
+    DROP TRIGGER history_manifest_release;
+    DROP TRIGGER history_manifest_index;
+    DROP TRIGGER history_chunk_release;
+    DROP TABLE history_chunk_reference;
+    DROP TABLE history_chunk_manifest;
+    DROP TABLE history_chunk_payload;
+    DROP INDEX IF EXISTS snapshot_history_header_guard;
+    DROP INDEX IF EXISTS snapshot_history_schema_v9;
+    PRAGMA user_version=5;
+    COMMIT;";
+
 pub fn insert_history_sql(manifest: &str, rows: usize, first: usize, last: usize) -> String {
     // Record the source header and the first inserted row ID once, in the
     // same transaction as the first batch. Subsequent saves change current_snapshot.

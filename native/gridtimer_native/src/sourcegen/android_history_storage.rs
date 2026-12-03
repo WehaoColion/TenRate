@@ -9,6 +9,9 @@
 // v3.0.2.24 - Retain single-row deferred compaction contract of downstream sourcegen.
 // v3.0.2.15 - Defer large history compression, retaining the canonical authenticated row.
 // v2.22.49.8 - Authenticate compact canonical history without expanding it at launch.
+#[path = "android_history_chunk_schema.rs"]
+mod chunk_schema;
+
 const DATABASE: &str = "com/ofairyo/gridtimer/data/AppStateDatabase.kt";
 const DIAGNOSTICS: &str = "com/ofairyo/gridtimer/diagnostics/DiagnosticsExporter.kt";
 
@@ -121,7 +124,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     replace(
         &mut source,
         "private object NativeSnapshotVerifier {",
-        &format!("private object NativeSnapshotVerifier {{\n{BRIDGE}"),
+        &format!("private object NativeSnapshotVerifier {{\n{}\n{BRIDGE}", chunk_schema::android_installer()),
     )?;
     replace(&mut source, "nativeVerify(raw, length, prefix, digest, envelope, schema)",
         "if (raw.isNotEmpty() && raw[0] == 33.toByte()) nativeVerifyPacked(raw, length, prefix, digest, envelope, schema, key)\n            else nativeVerify(raw, length, prefix, digest, envelope, schema)")?;
@@ -245,6 +248,8 @@ const MIGRATION: &str = r####"
             val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
             // A future, corrupt or unrepresentable row stays untouched and
             // is handled by the original recovery / read-only barriers.
+            if (NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,
+                    stored, raw, prefix, digest, envelope)) return@use
             val packed = NativeSnapshotVerifier.seal(raw, prefix, digest, envelope) ?: return@use
             check(database.update(HISTORY_TABLE, ContentValues().apply {
                 put("app_data_json", packed)
@@ -297,37 +302,47 @@ const BRIDGE: &str = r####"
         nativeDecode(packed, APP_DATA_SCHEMA_VERSION, key)
     }.getOrNull()
 
-    // Native plan is inert until the production row/backup adapter is ready.
-    // It authorizes a plan only, not replacement of an existing history row.
-    fun historyChunkPlan(raw: ByteArray, prefix: String, expected: String, envelope: String): ByteArray? =
+    private fun historyChunkPlan(raw: ByteArray, prefix: String, expected: String, envelope: String): ByteArray? =
         if (!available) null else runCatching {
             nativeHistoryChunkPlan(raw, prefix, expected, envelope, APP_DATA_SCHEMA_VERSION)
         }.getOrNull()
 
-    // Production transaction adapter for the first migration stage. Do not call
-    // from the live migration queue until every reader, backup and privacy
-    // path can interpret chunk manifests. The original row remains untouched.
-    // Bound this first stage to ordinary rows so manifest reads fit CursorWindow.
-    fun stageHistoryChunks(database: SQLiteDatabase, workspaceKey: String, historyId: Long,
-        raw: ByteArray, prefix: String, expected: String, envelope: String) {
-        check(database.inTransaction()) { "History chunks require a pinned write transaction." }
-        require(workspaceKey.isNotEmpty() && historyId > 0L && raw.size in 1..2097152)
-        // The native verifier validates the original row digest and envelope.
-        // Bind the provided prefix to this exact workspace and row before staging.
+    private fun chunkHex(digest: ByteArray): String {
+        val alphabet = "0123456789abcdef"
+        return CharArray(digest.size * 2).also { out ->
+            digest.forEachIndexed { index, byte ->
+                val value = byte.toInt() and 255
+                out[2 * index] = alphabet[value ushr 4]
+                out[2 * index + 1] = alphabet[value and 15]
+            }
+        }.concatToString()
+    }
+
+    // Publish only a complete, authenticated row in this pinned transaction.
+    // Unsealed legacy records and already-small single-row encodings retain
+    // their existing read/pack behavior. Storage failures roll back the row.
+    fun publishHistoryChunks(database: SQLiteDatabase, workspaceKey: String, historyId: Long,
+        stored: String, canonical: String, prefix: String, expected: String, envelope: String): Boolean {
+        check(database.inTransaction())
+        if (envelope.length != 64 || canonical.length !in 4096..2097152) return false
+        val raw = canonical.toByteArray(Charsets.UTF_8)
+        if (raw.size !in 16384..2097152) return false
+        require(workspaceKey.isNotEmpty() && historyId > 0L)
         val fields = prefix.split('\u0000')
         require(fields.size == 9 && fields[1] == "snapshot_history" &&
             fields[2] == historyId.toString() && fields[3] == workspaceKey)
-        val plan = checkNotNull(historyChunkPlan(raw, prefix, expected, envelope))
+        val plan = historyChunkPlan(raw, prefix, expected, envelope) ?: return false
         check(plan.size >= 40)
+        // Even with perfect reuse, the manifest has a per-row cost. Keep a
+        // packed row when its whole representation is smaller than that cost.
+        if (SnapshotPayload.isPacked(stored) && stored.length <= plan.size + 128) return false
+        val availableBytes = android.os.StatFs(requireNotNull(File(database.path).parent)).availableBytes
+        if (availableBytes < 64L * 1024L * 1024L + 8L * raw.size) throw StorageMaintenanceInsufficientSpace()
         val buffer = java.nio.ByteBuffer.wrap(plan).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         check(buffer.int == raw.size)
         val manifestDigest = ByteArray(32).also { buffer.get(it) }
         val count = buffer.int
         check(count in 1..8192 && buffer.remaining() == count * 34)
-        // All DDL and writes participate in the caller's transaction. Any
-        // exception MUST abort that transaction; never catch and publish.
-        database.execSQL("CREATE TABLE IF NOT EXISTS history_chunk_payload (workspace_key TEXT NOT NULL, digest BLOB NOT NULL CHECK(length(digest)=32), payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 2048), PRIMARY KEY(workspace_key,digest)) WITHOUT ROWID")
-        database.execSQL("CREATE TABLE IF NOT EXISTS history_chunk_manifest (workspace_key TEXT NOT NULL, history_id INTEGER NOT NULL, raw_bytes INTEGER NOT NULL CHECK(raw_bytes BETWEEN 1 AND 134217728), raw_digest BLOB NOT NULL CHECK(length(raw_digest)=32), ordered_ids BLOB NOT NULL CHECK(length(ordered_ids)>0 AND length(ordered_ids)%32=0), PRIMARY KEY(workspace_key,history_id)) WITHOUT ROWID")
         // The source row must still exist in the exact workspace and retain
         // its original metadata. No other row can authorize this manifest.
         database.rawQuery("SELECT schema_version,revision,item_count,created_at_epoch_millis,sha256,envelope_sha256,app_data_json FROM snapshot_history WHERE id=? AND workspace_key=? AND length(CAST(app_data_json AS BLOB))<=4194304",
@@ -342,11 +357,16 @@ const BRIDGE: &str = r####"
                 cursor.getString(4) == expected && cursor.getString(5) == envelope)
             // Metadata alone cannot authorize staging if the persisted payload
             // changed or was damaged. Compare the actual canonical source bytes.
+            check(cursor.getString(6) == stored) { "History representation changed before compaction." }
             val persisted = SnapshotPayload.decode(cursor.getString(6))
             check(persisted.toByteArray(Charsets.UTF_8).contentEquals(raw)) {
                 "History source payload differs from authenticated staging input."
             }
         }
+        // Earlier staging builds may have a manifest beside the still-valid
+        // original. Replace just that row's staging in this transaction.
+        database.delete("history_chunk_manifest", "workspace_key=? AND history_id=?",
+            arrayOf(workspaceKey, historyId.toString()))
         val orderedIds = ByteArray(count * 32)
         var offset = 0
         for (i in 0 until count) {
@@ -361,7 +381,7 @@ const BRIDGE: &str = r####"
                 put("payload", payload)
             }, SQLiteDatabase.CONFLICT_IGNORE)
             // A duplicate digest is not proof: compare actual bytes before reuse.
-            val hex = digest.joinToString("") { "%02x".format(it.toInt() and 255) }
+            val hex = chunkHex(digest)
             database.rawQuery("SELECT payload FROM history_chunk_payload WHERE workspace_key=? AND digest=X'$hex' AND length(payload) BETWEEN 1 AND 2048",
                 arrayOf(workspaceKey)).use { cursor ->
                 check(cursor.moveToFirst() && cursor.getBlob(0).contentEquals(payload))
@@ -380,11 +400,19 @@ const BRIDGE: &str = r####"
         // authentication and exact byte comparison precede any future publication.
         val restored = readPersistedHistoryChunks(database, historyId)
         check(restored.contentEquals(raw)) { "History chunk readback differs from original." }
+        check(database.update("snapshot_history", ContentValues().apply {
+            put("app_data_json", SnapshotPayload.CHUNK_MARKER)
+            put("storage_encoding", 2)
+        }, "id=? AND workspace_key=? AND app_data_json=? AND sha256=? AND envelope_sha256=?",
+            arrayOf(historyId.toString(), workspaceKey, stored, expected, envelope)) == 1) {
+            "Original history changed before marker publication."
+        }
+        return true
     }
 
     // The persisted row owns the account and independent digest/envelope.
     // Staging readback and snapshot cursors use the same pinned reader.
-    // Marker publication remains disabled until all consumers are compatible.
+    // Recovery derives the proof from the source row in the same transaction.
     fun readPersistedHistoryChunks(database: SQLiteDatabase, historyId: Long): ByteArray {
         check(database.inTransaction()) { "History manifest requires a pinned SQLite transaction." }
         require(historyId > 0L)
@@ -436,7 +464,7 @@ const BRIDGE: &str = r####"
             } else {
                 // SQL arguments bind the owner. The only interpolated value is
                 // exactly 64 hexadecimal characters generated from native bytes.
-                val hex = digest.joinToString("") { "%02x".format(it.toInt() and 255) }
+                val hex = chunkHex(digest)
                 database.rawQuery(
                     "SELECT payload FROM history_chunk_payload WHERE workspace_key = ? AND digest = X'$hex' AND length(payload) BETWEEN 1 AND 2048",
                     arrayOf(workspaceKey)
