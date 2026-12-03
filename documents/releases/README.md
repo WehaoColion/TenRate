@@ -1,3 +1,5 @@
+[Android 3.0.3.7 Rust 压力历史生成及验证](android/release_notes_v3.0.3.7.md)。
+
 [Android 3.0.3.6 压力数据与保存回执逐项核对](android/release_notes_v3.0.3.6.md)。
 
 [Android 3.0.3.5 大型历史库缺摘要恢复](android/release_notes_v3.0.3.5.md)。

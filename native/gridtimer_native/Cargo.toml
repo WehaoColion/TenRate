@@ -1,5 +1,10 @@
 # v2.22.46 - Add opt-in native window visual review dependencies.
 # v2.22.25 - Require the Rust version used by the Windows release safety pipeline.
+[workspace]
+members = ["tools/android_history_fixture"]
+default-members = ["."]
+resolver = "2"
+
 [package]
 name="gridtimer_native"
 version="0.0.0"

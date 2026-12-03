@@ -52,6 +52,9 @@ const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
 mod android_save_probe_fixture;
 mod android_directory_evidence;
 mod android_stress_profile;
+#[path = "../native/gridtimer_native/tools/android_history_fixture/src/device_sql.rs"]
+mod history_fixture_sql;
+use history_fixture_sql::{insert_history_sql, verify_history_sql};
 use android_directory_evidence::prove_directory;
 use android_stress_profile::{ACTIVE, HISTORY_PADDING_BYTES, RECOVERY_BUDGET_SECONDS, SAVE_BUDGET_MS};
 use android_save_probe_fixture::{installed_version, SqliteWriter, DATABASE};
@@ -750,32 +753,13 @@ fn packed_legacy_rows() -> Result<usize, String> {
     packed.parse().map_err(|_| "Invalid packed legacy row count".into())
 }
 
-// Generate a compact independent oracle on the Actions host. Only the 20-byte
-// JSON whitespace suffix and SHA-256 differ per row. The full bodies are stored
-// in the app's real SQLite file on Android.
-const MANIFEST_SCRIPT: &str = r#"
-import hashlib, json, pathlib, sqlite3, sys
-base = pathlib.Path(sys.argv[1]).read_bytes()
-rows = int(sys.argv[3])
-if not isinstance(json.loads(base), dict) or not 0 < rows < (1 << 20):
-    raise ValueError("invalid AppData fixture or row count")
-whitespace = str.maketrans('01', ' \t')
-def entries():
-    for ordinal in range(1, rows + 1):
-        suffix = format(ordinal, '020b').translate(whitespace)
-        yield ordinal, suffix, hashlib.sha256(base + suffix.encode('ascii')).hexdigest()
-with sqlite3.connect(sys.argv[2]) as db:
-    db.execute("CREATE TABLE base(payload TEXT NOT NULL)")
-    db.execute("INSERT INTO base VALUES (?)", (base.decode('utf-8'),))
-    db.execute("CREATE TABLE entries(n INTEGER PRIMARY KEY, suffix TEXT NOT NULL, digest TEXT NOT NULL UNIQUE)")
-    db.executemany("INSERT INTO entries VALUES (?, ?, ?)", entries())
-"#;
-
 const DEVICE_MANIFEST: &str = "/data/local/tmp/tenrate_history_fixture.sqlite";
 
 fn build_history_manifest(sample: &Path, manifest: &Path, rows: usize) -> Result<(), String> {
-    let output = Command::new("python3").arg("-c").arg(MANIFEST_SCRIPT)
-        .arg(sample).arg(manifest).arg(rows.to_string()).output().map_err(|e| e.to_string())?;
+    let executable = env::current_exe().map_err(|e| e.to_string())?
+        .with_file_name(format!("android_history_fixture{}", env::consts::EXE_SUFFIX));
+    let output = Command::new(executable).arg(sample).arg(manifest).arg(rows.to_string())
+        .output().map_err(|e| format!("Cannot start the history fixture generator: {e}"))?;
     if !output.status.success() {
         return Err(format!("Cannot generate independent history digests: {}",
             String::from_utf8_lossy(&output.stderr)));
@@ -808,26 +792,6 @@ fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
     let bytes = payload.len() as u64 + 20;
     fs::write(root.join("history_payload_bytes.txt"), format!("{bytes}\n")).map_err(|e| e.to_string())?;
     Ok(bytes)
-}
-
-fn insert_history_sql(manifest: &str, rows: usize, first: usize, last: usize) -> String {
-    format!("ATTACH DATABASE '{manifest}' AS fixture; BEGIN IMMEDIATE; \
-         INSERT INTO snapshot_history (workspace_key, schema_version, revision, item_count, \
-             app_data_json, sha256, envelope_sha256, created_at_epoch_millis) \
-         SELECT c.workspace_key, c.schema_version, c.revision, c.item_count, \
-             b.payload || e.suffix, e.digest, '', c.updated_at_epoch_millis - {rows} + e.n \
-         FROM current_snapshot c CROSS JOIN fixture.base b CROSS JOIN fixture.entries e \
-         WHERE c.workspace_key='guest' AND e.n BETWEEN {first} AND {last}; COMMIT;")
-}
-
-fn verify_history_sql(manifest: &str, rows: usize, payload_bytes: u64) -> String {
-    format!("ATTACH DATABASE '{manifest}' AS fixture; \
-         SELECT count(*) || ':' || count(DISTINCT e.n) FROM snapshot_history h \
-         JOIN current_snapshot c ON c.workspace_key=h.workspace_key CROSS JOIN fixture.base b \
-         JOIN fixture.entries e ON e.n=h.created_at_epoch_millis-c.updated_at_epoch_millis+{rows} \
-         WHERE h.workspace_key='guest' AND h.envelope_sha256='' AND h.sha256=e.digest \
-         AND length(CAST(h.app_data_json AS BLOB))={payload_bytes} \
-         AND CAST(h.app_data_json AS BLOB)=CAST(b.payload || e.suffix AS BLOB);")
 }
 
 // The emulator is rooted only for seeding a true on-disk historical workload.
@@ -1656,58 +1620,4 @@ fn main() {
     fs::write(path.join("report.md"), &report).expect("report");
     println!("{report}");
     if result.is_err() { std::process::exit(1); }
-}
-
-#[cfg(test)]
-mod history_fixture_tests {
-    use super::*;
-
-    #[test]
-    fn independent_rows_round_trip_and_corruption_fails_the_device_query() {
-        let dir = env::temp_dir().join(format!("tenrate-fixture-test-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let sample = dir.join("sample.json");
-        let mut seed = r#"{"schemaVersion":15,"title":"换行\n😀"}"#.as_bytes().to_vec();
-        seed.resize(seed.len() + HISTORY_PADDING_BYTES, b' ');
-        fs::write(&sample, &seed).unwrap();
-        let expected = dir.join("expected.sqlite");
-        build_history_manifest(&sample, &expected, 97).unwrap();
-        let script = r#"
-import hashlib, json, pathlib, sqlite3, sys
-root, first, second, verify = sys.argv[1:]
-db = pathlib.Path(root) / 'app.sqlite'
-def connection():
-    return sqlite3.connect(db)
-with connection() as c:
-    c.executescript("CREATE TABLE snapshot_history(workspace_key,schema_version,revision,item_count,app_data_json,sha256,envelope_sha256,created_at_epoch_millis); CREATE TABLE current_snapshot(workspace_key,schema_version,revision,item_count,updated_at_epoch_millis); INSERT INTO current_snapshot VALUES('guest',15,1,0,1000);")
-for insert in (first, second):
-    with connection() as c:
-        c.executescript(insert)
-def receipt():
-    attach, query = verify.split(';', 1)
-    with connection() as c:
-        c.execute(attach)
-        return c.execute(query).fetchone()[0]
-assert receipt() == '97:97'
-with connection() as c:
-    for raw, digest in c.execute('SELECT app_data_json,sha256 FROM snapshot_history'):
-        assert json.loads(raw)['schemaVersion'] == 15 and len(raw.encode()) >= 16384
-        assert hashlib.sha256(raw.encode()).hexdigest() == digest
-    assert c.execute('SELECT count(DISTINCT sha256) FROM snapshot_history').fetchone()[0] == 97
-    c.execute('UPDATE snapshot_history SET app_data_json=app_data_json||char(9) WHERE rowid=1')
-assert receipt() == '96:96'
-with connection() as c:
-    c.execute('DELETE FROM snapshot_history WHERE rowid=1')
-    c.execute('INSERT INTO snapshot_history SELECT * FROM snapshot_history WHERE rowid=2')
-assert receipt() == '97:96'
-"#;
-        let manifest = expected.to_str().unwrap().replace('\'', "''");
-        let result = Command::new("python3").arg("-c").arg(script).arg(&dir)
-            .arg(insert_history_sql(&manifest, 97, 1, 48))
-            .arg(insert_history_sql(&manifest, 97, 49, 97))
-            .arg(verify_history_sql(&manifest, 97, seed.len() as u64 + 20))
-            .output().unwrap();
-        fs::remove_dir_all(dir).unwrap();
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    }
 }

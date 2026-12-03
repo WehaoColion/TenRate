@@ -323,6 +323,15 @@ jobs:
           esac
           rustc --edition=2021 -D warnings -O "${stress_flags[@]}" tools/android_knowledge_save_probe.rs -o knowledge_save_probe
           rustc --edition=2021 -D warnings -O tools/android_document_typing_probe.rs -o document_typing_probe
+      - name: Build and test the independent Rust history fixture
+        shell: bash
+        working-directory: native/gridtimer_native
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked -p android_history_fixture --release
+          cargo +stable build --locked -p android_history_fixture --release
+          cp target/release/android_history_fixture "$GITHUB_WORKSPACE/android_history_fixture"
       - name: Reserve host storage for the selected real history workload
         shell: bash
         run: |
