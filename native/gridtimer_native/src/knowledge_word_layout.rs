@@ -135,6 +135,39 @@ fn props(p: &Node, css: &mut Css) {
         }
     }
 }
+// Preserve standalone section geometry for the reading and PDF adapters. Values
+// are bounded twips from the document, converted to 1/72-inch PDF points.
+fn page_attributes(body: &Node) -> String {
+    let section = body.child("sectPr");
+    let size = section.and_then(|s| s.child("pgSz"));
+    let margin = section.and_then(|s| s.child("pgMar"));
+    let twips = |n: Option<&Node>, key, min, max, default| {
+        f64::from(num(n.and_then(|n| n.attr(key)), min, max).unwrap_or(default)) / 20.0
+    };
+    let w = twips(size, "w", 1440, 28800, 11906);
+    let h = twips(size, "h", 1440, 28800, 16838);
+    let m = |key| twips(margin, key, 0, 12000, 1440);
+    format!(r#"data-page-width="{w:.2}" data-page-height="{h:.2}" data-left="{:.2}" data-right="{:.2}" data-top="{:.2}" data-bottom="{:.2}""#, m("left"), m("right"), m("top"), m("bottom"))
+}
+
+fn print_border(edge: Option<&Node>) -> String {
+    let Some(edge) = edge.filter(|edge| !matches!(edge.attr("val"), None | Some("nil" | "none"))) else { return "0".into() };
+    let width = f64::from(num(edge.attr("sz"), 1, 96).unwrap_or(4))/8.0;
+    let color = color(edge.attr("color")).unwrap_or_else(|| "#000000".into());
+    let stroke = match edge.attr("val") { Some("dashed") => "dashed", Some("dotted") => "dotted", Some("double") => "double", _ => "solid" };
+    format!("{width:.2}pt {stroke} {color}")
+}
+
+fn drawing_size(n: &Node) -> Option<(f64, f64)> {
+    if n.name == "extent" && matches!(n.ns.as_str(),
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" |
+        "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing") {
+        let points = |key| n.attr(key)?.parse::<u32>().ok().filter(|v| (1..=18288000).contains(v)).map(|v| f64::from(v)/12700.0);
+        return Some((points("cx")?,points("cy")?));
+    }
+    n.children.iter().find_map(drawing_size)
+}
+
 fn style(css: &Css) -> String {
     let value = css.iter().map(|(k,v)| format!("{k}:{v}")).collect::<Vec<_>>().join(";");
     format!(" style=\"{}\"", escape(&value))
@@ -225,7 +258,7 @@ impl Renderer<'_, '_> {
         }
         self.push(&style(&p))?;
         self.push(">")?;
-        if n.children.iter().all(|c| c.w("pPr")) { self.push("<br>")?; }
+        if n.children.iter().all(|c| c.w("pPr")) { self.push("<br/>")?; }
         for child in &n.children { if !child.w("pPr") { self.inline(child, &r)?; } }
         self.push(&format!("</{tag}>"))
     }
@@ -243,7 +276,7 @@ impl Renderer<'_, '_> {
         if n.w("t") { return self.push(&escape(&n.text)); }
         if n.w("tab") { return self.push("&#9;"); }
         if n.w("br") || n.w("cr") {
-            return self.push(if n.attr("type") == Some("page") {"<span class=\"page-break\"></span>"} else {"<br>"});
+            return self.push(if n.attr("type") == Some("page") {"<span class=\"page-break\"></span>"} else {"<br/>"});
         }
         if n.w("drawing") || n.w("pict") {
             return self.picture(n);
@@ -274,18 +307,36 @@ impl Renderer<'_, '_> {
             else if data.starts_with(&[0xff,0xd8,0xff]) {"image/jpeg"}
             else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {"image/gif"}
             else { return self.push("<span class=\"missing\">[未支持的图片格式]</span>"); };
-        self.push(&format!("<img alt=\"文档图片\" src=\"data:{mime};base64,{}\">", STANDARD.encode(data)))
+        let dimensions = drawing_size(n).map(|(w,h)|format!(r#" style="width:{w:.2}pt;height:{h:.2}pt""#)).unwrap_or_default();
+        self.push(&format!(r#"<img alt="文档图片"{dimensions} src="data:{mime};base64,{}"/>"#, STANDARD.encode(data)))
     }
     fn block(&mut self, n: &Node) -> Result<(), WordError> {
         if n.w("p") { return self.paragraph(n); }
         if n.w("tbl") {
-            self.push("<table><tbody>")?;
-            for row in n.children.iter().filter(|n| n.w("tr")) {
+            let columns = n.child("tblGrid").map(|grid| {
+                grid.children.iter().filter(|c| c.w("gridCol")).take(64)
+                    .map(|c| num(c.attr("w"), 1, 30000).unwrap_or(0).to_string()).collect::<Vec<_>>().join(",")
+            }).unwrap_or_default();
+            self.push(&format!(r#"<table><tbody data-grid="{columns}">"#))?;
+            let borders=n.child("tblPr").and_then(|p|p.child("tblBorders"));
+            let rows: Vec<_> = n.children.iter().filter(|n|n.w("tr")).collect();
+            for (r,row) in rows.iter().enumerate() {
                 self.push("<tr>")?;
-                for cell in row.children.iter().filter(|n| n.w("tc")) {
+                let cells: Vec<_> = row.children.iter().filter(|n|n.w("tc")).collect();
+                for (c,cell) in cells.iter().enumerate() {
                     let pr = cell.child("tcPr");
                     let span = pr.and_then(|p| p.val("gridSpan")).and_then(|v| num(Some(v), 1, 100)).unwrap_or(1);
                     let mut css = Css::new();
+                    for (css_name,side,table_side) in [
+                        ("border-left","left",if c==0 {"left"} else {"insideV"}),
+                        ("border-right","right",if c+1==cells.len() {"right"} else {"insideV"}),
+                        ("border-top","top",if r==0 {"top"} else {"insideH"}),
+                        ("border-bottom","bottom",if r+1==rows.len() {"bottom"} else {"insideH"}),
+                    ] {
+                        let edge=pr.and_then(|p|p.child("tcBorders")).and_then(|b|b.child(side))
+                            .or_else(||borders.and_then(|b|b.child(table_side)));
+                        css.insert(css_name,print_border(edge));
+                    }
                     if let Some(pr) = pr {
                         props(pr, &mut css);
                         if let Some(w) = pr.child("tcW").filter(|w| w.attr("type") == Some("dxa")) {
@@ -306,7 +357,21 @@ impl Renderer<'_, '_> {
         Ok(())
     }
 }
-pub(super) fn render(source: &mut WordPackage<'_>) -> Result<String, WordError> {
+fn limitations(n: &Node, out: &mut std::collections::BTreeSet<&'static str>, inside_table: bool) {
+    let feature = if n.w("headerReference") || n.w("footerReference") { Some("header_footer") }
+        else if n.w("footnoteReference") || n.w("endnoteReference") { Some("footnote") }
+        else if matches!(n.ns.as_str(),"http://schemas.openxmlformats.org/officeDocument/2006/math" |
+            "http://purl.oclc.org/ooxml/officeDocument/math") { Some("equation") }
+        else if n.w("fldSimple") || n.w("fldChar") || n.w("instrText") { Some("field") }
+        else if n.w("pict") || n.name == "wsp" || n.name == "anchor" || n.w("object") { Some("shape") }
+        else if n.w("vMerge") || (inside_table && n.w("tbl")) { Some("complex_table") }
+        else if n.w("pPr") && n.child("sectPr").is_some() { Some("sections") }
+        else { None };
+    if let Some(f) = feature { out.insert(f); }
+    for child in &n.children { limitations(child, out, inside_table || n.w("tbl")); }
+}
+
+pub(super) fn render(source: &mut WordPackage<'_>) -> Result<(String, Vec<&'static str>), WordError> {
     let doc = parse(&source.document)?;
     if !doc.w("document") { return Err(WordError::Unsupported); }
     let body = doc.child("body").ok_or(WordError::Xml)?;
@@ -345,8 +410,11 @@ pub(super) fn render(source: &mut WordPackage<'_>) -> Result<String, WordError> 
         }
     }
     let mut r = Renderer { source, styles, default_p, default_r, images, html: String::new() };
-    r.push(r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><style>html{background:#e9e9e9}body{box-sizing:border-box;margin:12px auto;background:white;color:#161616;max-width:794px;min-height:95vh;padding:24px;font:12pt serif}p,h1,h2,h3,h4,h5,h6{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 8pt;font:inherit}table{border-collapse:collapse;width:100%;margin:8pt 0}td{border:1px solid #888;padding:5pt;vertical-align:top}img{max-width:100%;height:auto}.missing{color:#666}.page-break{display:block;border-top:1px dashed #bbb;margin:20pt 0;break-after:page}@media print{html{background:white}body{margin:0;max-width:none;padding:0}.page-break{border:0}}</style></head><body>"#)?;
+    r.push(r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><style>html{background:#e9e9e9}body{box-sizing:border-box;margin:12px auto;background:white;color:#161616;max-width:794px;min-height:95vh;padding:24px;font:12pt serif}p,h1,h2,h3,h4,h5,h6{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 8pt;font:inherit}table{border-collapse:collapse;width:100%;margin:8pt 0}td{border:1px solid #888;padding:5pt;vertical-align:top}img{max-width:100%;height:auto}.missing{color:#666}.page-break{display:block;border-top:1px dashed #bbb;margin:20pt 0;break-after:page}@media print{html{background:white}body{margin:0;max-width:none;padding:0}.page-break{border:0}}</style></head>"#)?;
+    r.push(&format!("<body {}>", page_attributes(body)))?;
     for child in &body.children { r.block(child)?; }
     r.push("</body></html>")?;
-    Ok(r.html)
+    let mut limits = std::collections::BTreeSet::new();
+    limitations(body, &mut limits, false);
+    Ok((r.html, limits.into_iter().collect()))
 }

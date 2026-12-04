@@ -1,3 +1,4 @@
+[Android 3.0.3.24 保留知识页 Word 的 PDF 版式](android/release_notes_v3.0.3.24.md)。
 [Android 3.0.3.23 增加双版本旧库整理验收](android/release_notes_v3.0.3.23.md)。
 [Android 3.0.3.22 保留设备恢复核验的原始清单](android/release_notes_v3.0.3.22.md)。
 [Android 3.0.3.21 从存储整理分批转换保留历史](android/release_notes_v3.0.3.21.md)。

@@ -29,13 +29,14 @@ pub struct WordPreview {
     // Layout HTML is a bounded local approximation, never an executable document.
     pub text_only: bool,
     pub layout_html: String,
+    pub layout_limits: Vec<&'static str>,
     pub editable_paragraphs: Vec<usize>,
 }
 
 pub fn preview_docx(bytes: &[u8]) -> Result<WordPreview, WordError> {
     let mut source = open_docx(bytes)?;
     let mut preview = parse_body(&source.document)?;
-    preview.layout_html = knowledge_word_layout::render(&mut source)?;
+    (preview.layout_html, preview.layout_limits) = knowledge_word_layout::render(&mut source)?;
     preview.text_only = false;
     if !source.signed && preview.paragraphs.len() <= MAX_EDIT_PARAGRAPHS {
         if let Ok(spans) = simple_paragraph_spans(&source.document) {
@@ -241,7 +242,7 @@ fn parse_body(raw: &[u8]) -> Result<WordPreview, WordError> {
         }
     }
     if !seen_document || !seen_body || depth != 0 || paragraph.is_some() { return Err(WordError::Xml); }
-    Ok(WordPreview { paragraphs, text_only: true, layout_html: String::new(), editable_paragraphs: Vec::new() })
+    Ok(WordPreview { paragraphs, text_only: true, layout_html: String::new(), layout_limits: Vec::new(), editable_paragraphs: Vec::new() })
 }
 
 const MAX_EDIT_BYTES: usize = 512 * 1024;
@@ -658,6 +659,25 @@ mod tests {
         assert_eq!(preview.paragraphs, vec![" 中文 & A \tB\n下一行", ""]);
         assert!(!preview.text_only);
         assert!(preview.layout_html.contains("中文 &amp; A"));
+    }
+
+    #[test]
+    fn print_geometry_page_breaks_and_feature_limits_survive_a_real_formatted_edit() {
+        let doc = format!(r#"<w:document xmlns:w="{WORD_NS}" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>标题</w:t></w:r></w:p>
+            <w:tbl><w:tblGrid><w:gridCol w:w="2600"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>表格</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:br w:type="page"/><w:t>日本語</w:t><w:footnoteReference w:id="1"/></w:r></w:p>
+            <w:p><m:oMath/><w:fldSimple w:instr="PAGE"/><w:r><w:pict/></w:r></w:p>
+            <w:sectPr><w:headerReference/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:left="1080" w:right="1080" w:top="900" w:bottom="900"/></w:sectPr>
+            </w:body></w:document>"#);
+        let original=package(&doc,None);
+        let copy=create_formatted_copy(&original,&[ParagraphEdit { index:0,text:"标题更新".into() }]).unwrap();
+        let p=preview_docx(&copy).unwrap();
+        assert_eq!(p.layout_limits,["equation","field","footnote","header_footer","shape"]);
+        for token in [r#"data-page-width="595.30""#, r#"data-page-height="841.90""#, r#"data-left="54.00""#, r#"data-top="45.00""#,
+            r#"data-grid="2600""#,r#"class="page-break""#,"日本語","标题更新"] { assert!(p.layout_html.contains(token),"{token}"); }
+        let fragment=p.layout_html.split_once("<body ").unwrap().1.split_once("</body>").unwrap().0;
+        for event in EventReader::new(format!("<body {fragment}</body>").as_bytes()) {event.unwrap();}
     }
 
     #[test]

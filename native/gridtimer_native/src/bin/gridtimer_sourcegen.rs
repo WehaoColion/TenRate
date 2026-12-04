@@ -938,6 +938,16 @@ fn source_destination(output_root: &Path, relative_path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn release_hierarchy_source_includes_the_formatted_pdf_drawing_adapter() {
+        use super::android_knowledge_hierarchy_ui as hierarchy;
+        let source = hierarchy::render(hierarchy::PATH, hierarchy::CONTENTS).unwrap();
+        for token in ["private class WordPrintPages","private suspend fun drawWordLayoutPdf","drawWordLayoutPdf(html)","preserveFormatting = draft == null"] {
+            assert!(source.contains(token), "{token}");
+        }
+        assert!(!source.contains("__WORD_PDF_DRAWING__"));
+    }
+
+    #[test]
     fn public_android_discovery_preserves_the_existing_key_and_topic() {
         let key = "B_bNXMMqkLjbwJeFouOFQyODcdzRtjL-ApRdtVEFx14";
         let identity = super::public_discovery_identity(key.to_string()).unwrap();

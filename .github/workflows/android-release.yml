@@ -403,7 +403,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq sqlite3
           if [ "${{ matrix.history }}" = baseline ]; then
-            sudo apt-get install -y -qq zip unzip poppler-utils
+            sudo apt-get install -y -qq zip unzip poppler-utils libxml2-utils
           fi
       - name: Enable hardware-assisted Android emulator
         shell: bash

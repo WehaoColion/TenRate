@@ -38,6 +38,7 @@ mod android_storage_migration_probe;
 mod android_probe_root;
 mod android_share_cache_listing;
 mod android_word_acceptance;
+mod android_word_pdf_evidence;
 
 use std::{
     env, fs,

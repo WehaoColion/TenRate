@@ -8,6 +8,19 @@ const PDF: &str = "Word_正文.pdf";
 const TITLE: &str = "2894061935";
 const APPEND: &str = "7062108";
 const ATTACHMENT_PAGE: &str = "6147082539";
+const IMAGE_PART: &str = "word/media/fixture.png";
+const IMAGE_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13,
+    73, 72, 68, 82, 0, 0, 0, 32, 0, 0, 0, 16,
+    8, 2, 0, 0, 0, 248, 98, 234, 14, 0, 0, 0,
+    34, 73, 68, 65, 84, 120, 156, 99, 184, 172, 160, 79,
+    18, 226, 91, 24, 67, 18, 98, 24, 181, 96, 212, 130,
+    81, 11, 70, 45, 24, 181, 96, 40, 88, 0, 0, 79,
+    37, 45, 31, 161, 117, 70, 168, 0, 0, 0, 0, 73,
+    69, 78, 68, 174, 66, 96, 130,
+];
+const PAGE_TWO: &str = "第二页日本語 Page742";
+const DRAWING: &str = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1524000" cy="762000"/><wp:docPr id="1" name="Fixture image"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="fixture.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1524000" cy="762000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
 const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
 fn wait_for(description: &str, mut lookup: impl FnMut() -> Result<Option<Node>, String>) -> Result<Node, String> {
@@ -62,7 +75,7 @@ fn tap_target(id: &str) -> Result<(), String> {
     tap(&word_target(id)?)
 }
 
-fn host(command: &mut Command) -> Result<Vec<u8>, String> {
+pub(super) fn host(command: &mut Command) -> Result<Vec<u8>, String> {
     let result = command.output().map_err(|e| format!("{command:?}: {e}"))?;
     if !result.status.success() {
         return Err(format!("{command:?}: {}", String::from_utf8_lossy(&result.stderr)));
@@ -75,17 +88,19 @@ fn make_fixture(evidence: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(root.join("word/_rels")).map_err(|e| e.to_string())?;
     fs::create_dir_all(root.join("_rels")).map_err(|e| e.to_string())?;
     let body = (1..=96).map(|i| format!("<w:p><w:r><w:t>History sample {i:03}</w:t></w:r></w:p>")).collect::<String>();
+    fs::create_dir_all(root.join("word/media")).map_err(|e| e.to_string())?;
+    fs::write(root.join(IMAGE_PART), IMAGE_PNG).map_err(|e| e.to_string())?;
     let parts = [
-        ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#.to_owned()),
+        ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
-        ("word/_rels/document.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_owned()),
+        ("word/_rels/document.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/fixture.png"/></Relationships>"#.to_owned()),
         ("word/styles.xml", format!(r#"<w:styles xmlns:w="{WORD_NS}"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style></w:styles>"#)),
-        ("word/document.xml", format!(r#"<w:document xmlns:w="{WORD_NS}"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>{TITLE}</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2600"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>证据表格 Table207</w:t></w:r></w:p></w:tc></w:tr></w:tbl>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>"#)),
+        ("word/document.xml", format!(r#"<w:document xmlns:w="{WORD_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>{TITLE}</w:t></w:r></w:p><w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="6" w:color="444444"/><w:left w:val="single" w:sz="6" w:color="444444"/><w:bottom w:val="single" w:sz="6" w:color="444444"/><w:right w:val="single" w:sz="6" w:color="444444"/><w:insideH w:val="single" w:sz="6" w:color="444444"/><w:insideV w:val="single" w:sz="6" w:color="444444"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2600"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>证据表格 Table207</w:t></w:r></w:p></w:tc></w:tr></w:tbl>{DRAWING}<w:p><w:r><w:br w:type="page"/><w:t>{PAGE_TWO}</w:t></w:r></w:p>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr></w:body></w:document>"#)),
     ];
     for (name, text) in &parts { fs::write(root.join(name), text).map_err(|e| e.to_string())?; }
     let input = evidence.join(INPUT);
     let mut zip = Command::new("zip");
-    zip.current_dir(&root).args(["-q", "-X"]).arg(&input).args(parts.iter().map(|(name, _)| name));
+    zip.current_dir(&root).args(["-q", "-X"]).arg(&input).args(parts.iter().map(|(name, _)| name)).arg(IMAGE_PART);
     host(&mut zip)?;
     Ok(input)
 }
@@ -155,7 +170,8 @@ fn save_download(evidence: &Path, name: &str, ready_target: &str) -> Result<Path
         Ok(documents_save_button(&dump()?, name))
     })?)?;
     // The app unlocks this action after the provider write and byte readback.
-    word_target(ready_target)?;
+    word_target(ready_target).map_err(|e| format!("After saving {name} in DocumentsUI: {e}"))?;
+    println!("Word acknowledged provider save: {name}");
     pull_file(evidence, name)
 }
 
@@ -310,10 +326,27 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     if zip_part(&copy, "word/document.xml")? != expected.as_bytes() {
         return Err("Word copy changed bytes outside the selected heading or lost authored text".into());
     }
-    for part in ["[Content_Types].xml", "_rels/.rels", "word/_rels/document.xml.rels", "word/styles.xml"] {
+    // Validate the original and returned document with a parser independent
+    // of the app and compare every byte outside its one edited text node.
+    let part_path=evidence.join("returned_document.xml");
+    fs::write(&part_path,zip_part(&copy,"word/document.xml")?).map_err(|e|e.to_string())?;
+    let scalar=|expression:&str| -> Result<String,String> {
+        let data=host(Command::new("xmllint").args(["--nonet","--xpath",expression]).arg(&part_path))?;
+        Ok(String::from_utf8(data).map_err(|e|e.to_string())?.trim().to_owned())
+    };
+    if scalar("string((//*[local-name()='body']/*[local-name()='p'])[1]//*[local-name()='t'])")? != edited ||
+        scalar("count(//*[local-name()='tbl'])")? != "1" ||
+        scalar("count(//*[local-name()='drawing']//*[local-name()='blip' and @*[local-name()='embed']='rId2'])")? != "1" ||
+        scalar("count(//*[local-name()='br' and @*[local-name()='type']='page'])")? != "1" {
+        return Err("Independent OOXML parser could not recover the edited heading, table, image relationship and explicit page break".into());
+    }
+    for part in ["[Content_Types].xml", "_rels/.rels", "word/_rels/document.xml.rels", "word/styles.xml", IMAGE_PART] {
         if zip_part(&copy, part)? != zip_part(&input, part)? {
             return Err(format!("Word copy changed unchanged package part {part}"));
         }
+    }
+    if zip_part(&copy,IMAGE_PART)? != IMAGE_PNG {
+        return Err("Returned DOCX changed the original PNG bytes".into());
     }
     let copied_original = pull_file(&evidence.join("fixture"), INPUT)?;
     if fs::read(copied_original).map_err(|e| e.to_string())? != before {
@@ -332,15 +365,6 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     capture(&evidence, "04_word_pdf_preview_page_2");
     tap_target("word_pdf_save")?;
     let pdf = save_download(&evidence, PDF, "word_pdf_close")?;
-    let chooser = cmd(&["shell", "cmd", "package", "resolve-activity", "--brief", "-a",
-        "android.intent.action.CHOOSER"])?;
-    let chooser_package = chooser.lines().rev().find_map(|line| line.trim().split_once('/').map(|(pkg, _)| pkg))
-        .filter(|pkg| !pkg.is_empty()).ok_or("System PDF sharesheet could not be resolved")?;
-    tap_target("word_pdf_share")?;
-    wait_for("PDF filename in the system sharesheet", || Ok(exact_visible_label(&dump()?, chooser_package, PDF)))?;
-    capture(&evidence, "04_word_pdf_sharesheet");
-    cmd(&["shell", "input", "keyevent", "KEYCODE_BACK"])?;
-    word_target("word_pdf_close")?;
     let extracted = host(Command::new("pdftotext").args(["-layout", "-enc", "UTF-8"]).arg(&pdf).arg("-"))?;
     let extracted = String::from_utf8(extracted).map_err(|e| e.to_string())?;
     fs::write(evidence.join("pdf_text.txt"), &extracted).map_err(|e| e.to_string())?;
@@ -350,7 +374,17 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
         || !compact.contains("Historysample096") {
         return Err(format!("An independent PDF reader did not recover all expected text across multiple pages ({pages} pages)"));
     }
+    super::android_word_pdf_evidence::verify(&evidence,&pdf,&edited,PAGE_TWO)?;
     capture(&evidence, "04_word_pdf_saved");
+    let chooser = cmd(&["shell", "cmd", "package", "resolve-activity", "--brief", "-a",
+        "android.intent.action.CHOOSER"])?;
+    let chooser_package = chooser.lines().rev().find_map(|line| line.trim().split_once('/').map(|(pkg, _)| pkg))
+        .filter(|pkg| !pkg.is_empty()).ok_or("System PDF sharesheet could not be resolved")?;
+    tap_target("word_pdf_share")?;
+    wait_for("PDF filename in the system sharesheet", || Ok(exact_visible_label(&dump()?, chooser_package, PDF)))?;
+    capture(&evidence, "04_word_pdf_sharesheet");
+    cmd(&["shell", "input", "keyevent", "KEYCODE_BACK"])?;
+    word_target("word_pdf_close").map_err(|e| format!("Returning from the system PDF sharesheet: {e}"))?;
     tap_target("word_pdf_close")?;
     verify_persisted_attachment(&evidence, &copy)?;
     Ok(format!("Android {version} edited a styled heading, verified DOCX parts, rendered and saved the PDF, opened its system sharesheet, wrote the edit to the original knowledge page and verified byte-identical DOCX output across process death."))

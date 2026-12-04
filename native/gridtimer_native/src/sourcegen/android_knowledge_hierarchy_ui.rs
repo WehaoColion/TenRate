@@ -34,6 +34,9 @@
 // v2.23.2.32 - Use the knowledge hierarchy as the single page-location source.
 // v2.23.2.30 - Preserve hierarchy handoff and blank-child guards on untouched exits.
 // v2.23.2.29 - Navigate and edit knowledge containers without replacing page content.
+#[path = "android_word_pdf.rs"]
+mod android_word_pdf;
+
 const STUDIO: &str = "com/ofairyo/gridtimer/ui/NoteStudioSheet.kt";
 const EDITOR: &str = "com/ofairyo/gridtimer/ui/NoteDocumentEditor.kt";
 pub const PATH: &str = "com/ofairyo/gridtimer/ui/KnowledgeHierarchyUi.kt";
@@ -58,7 +61,9 @@ fn imports(source: &mut String) {
 }
 pub fn render(path: &str, base: &str) -> Result<String, String> {
     let mut source = base.to_owned();
-    if path.ends_with("/NativeOptimizerBridge.kt") {
+    if path == PATH {
+        replace(&mut source, "__WORD_PDF_DRAWING__", android_word_pdf::DRAW)?;
+    } else if path.ends_with("/NativeOptimizerBridge.kt") {
         replace(
             &mut source,
             "    fun createNoteFolderAppDataJson(",
@@ -940,6 +945,8 @@ private fun KnowledgeHierarchyInlineRow(
     }
 }
 
+__WORD_PDF_DRAWING__
+
 // Offline Word work scoped to the current directory.
 private object KnowledgeWordPreviewBridge {
     private val available by lazy {
@@ -969,6 +976,7 @@ private data class KnowledgeWordDocument(
     val uri: android.net.Uri?,
     val paragraphs: List<String>,
     val layoutHtml: String,
+    val layoutLimits: Set<String>,
     val editable: Set<Int>,
     val packageBytes: ByteArray
 )
@@ -1220,17 +1228,25 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
         job = scope.launch {
             try {
                 val copy = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    if (preserveFormatting && changes.isEmpty() && format == "docx") {
-                        source.packageBytes
-                    } else if (preserveFormatting) {
-                        val editsJson = kotlinx.serialization.json.JsonArray(changes.map { (index, value) ->
-                            check(value.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) == value)
-                            kotlinx.serialization.json.JsonObject(mapOf(
-                                "index" to kotlinx.serialization.json.JsonPrimitive(index),
-                                "text" to kotlinx.serialization.json.JsonPrimitive(value)
-                            ))
-                        }).toString().toByteArray(Charsets.UTF_8)
-                        checkNotNull(KnowledgeWordPreviewBridge.createFormattedCopy(source.packageBytes, editsJson))
+                    if (preserveFormatting) {
+                        val formatted = if (changes.isEmpty()) source.packageBytes else {
+                            val editsJson = kotlinx.serialization.json.JsonArray(changes.map { (index, value) ->
+                                check(value.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) == value)
+                                kotlinx.serialization.json.JsonObject(mapOf(
+                                    "index" to kotlinx.serialization.json.JsonPrimitive(index),
+                                    "text" to kotlinx.serialization.json.JsonPrimitive(value)
+                                ))
+                            }).toString().toByteArray(Charsets.UTF_8)
+                            checkNotNull(KnowledgeWordPreviewBridge.createFormattedCopy(source.packageBytes, editsJson))
+                        }
+                        if (format == "pdf") {
+                            val html = if (changes.isEmpty()) source.layoutHtml else {
+                                val preview = checkNotNull(KnowledgeWordPreviewBridge.preview(formatted,null))
+                                val root = kotlinx.serialization.json.Json.parseToJsonElement(preview) as kotlinx.serialization.json.JsonObject
+                                (root.getValue("layout_html") as kotlinx.serialization.json.JsonPrimitive).content
+                            }
+                            drawWordLayoutPdf(html)
+                        } else formatted
                     } else {
                         check(text.length <= 512 * 1024)
                         val input = text.toByteArray(Charsets.UTF_8)
@@ -1261,7 +1277,8 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
             } catch (_: Exception) {
                 pendingCopy = null
                 loading = false
-                if (latestActive) exportStatus = if (preserveFormatting) "无法保留格式另存，请检查段落文字。"
+                if (latestActive) exportStatus = if (preserveFormatting && format == "pdf") "无法按当前分页生成 PDF，请检查超高表格行或图片。"
+                    else if (preserveFormatting) "无法保留格式另存，请检查段落文字。"
                     else "无法生成副本，请检查正文格式和长度。"
             }
         }
@@ -1301,7 +1318,9 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                     check(layout.isNotBlank())
                     KnowledgeWordDocument(uri,
                         items.map { (it as kotlinx.serialization.json.JsonPrimitive).content },
-                        layout, editable, input)
+                        layout, (root["layout_limits"] as kotlinx.serialization.json.JsonArray).map {
+                            (it as kotlinx.serialization.json.JsonPrimitive).content
+                        }.toSet(), editable, input)
                 }
                 if (latestEnabled) document = result
             } catch (cancelled: CancellationException) {
@@ -1367,6 +1386,7 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                         TextButton(modifier = Modifier.wordDocumentTarget("word_close"), onClick = { closeDocument() }) { Text("关闭") }
                     }
                     Text("保留正文样式、表格与常见图片。复杂版式可能与 Word 不同。", style = MaterialTheme.typography.labelSmall)
+                    WordPrintLimitNotice(openedDocument.layoutLimits)
                     KnowledgeWordLayoutPreview(openedDocument.layoutHtml, Modifier.fillMaxWidth().weight(1f))
                     TextButton(modifier = Modifier.wordDocumentTarget("word_edit_mode"), onClick = { textMode = true }) { Text("编辑正文与导出") }
                 }
@@ -1421,6 +1441,7 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                                 }
                             }
                         }
+                        if (draft == null && openedDocument != null) WordPrintLimitNotice(openedDocument.layoutLimits)
                         if (exportStatus.isNotBlank()) Text(exportStatus, style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -1457,8 +1478,8 @@ internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttach
                             }) { Text("另存为 Word") }
                         }
                         TextButton(enabled = canAct, modifier = Modifier.wordDocumentTarget("word_save_pdf"), onClick = {
-                            startExport(draft ?: contents.joinToString("\n"), "pdf")
-                        }) { Text("正文转 PDF") }
+                            startExport(draft.orEmpty(), "pdf", preserveFormatting = draft == null)
+                        }) { if (draft == null) Text("版式转 PDF") else Text("正文转 PDF") }
                     }
                 }
             },
