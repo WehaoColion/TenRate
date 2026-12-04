@@ -820,9 +820,18 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
             replace(&mut source,
                 "Toast.makeText(context, \"知识页尚未确认保存：\" + (result.failure?.name ?: result.detail), Toast.LENGTH_LONG).show()",
                 "val message = \"知识页尚未确认保存：\" + (result.failure?.name ?: result.detail)\n                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()\n                            onComplete(false, message)")?;
+            for import in ["androidx.compose.ui.semantics.semantics",
+                "androidx.compose.ui.semantics.testTagsAsResourceId"] {
+                let line = format!("import {import}\n");
+                if !source.contains(&line) {
+                    let at=source.find("import ").ok_or("missing knowledge screen imports")?;
+                    source.insert_str(at,&line);
+                }
+            }
             let entry_start = source.find("@Composable\nprivate fun KnowledgeAskEntryCard(").ok_or("missing conversation entry")?;
             let entry_end = source[entry_start..].find("@OptIn(ExperimentalLayoutApi::class)\n@Composable\nprivate fun KnowledgeAiDialog(").map(|offset| entry_start + offset).ok_or("missing conversation entry end")?;
-            source.replace_range(entry_start..entry_end, r####"@Composable
+            source.replace_range(entry_start..entry_end, r####"@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
 private fun KnowledgeAskEntryCard(
     accent: Color,
     sourceCount: Int,
@@ -830,6 +839,7 @@ private fun KnowledgeAskEntryCard(
     onAskKnowledge: () -> Unit
 ) {
     FlowusPanel(accent = accent, modifier = Modifier.fillMaxWidth()
+        .semantics { testTagsAsResourceId = true }.testTag("knowledge_start_ai_chat")
         .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onAskKnowledge)) {
         Row(modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(16.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

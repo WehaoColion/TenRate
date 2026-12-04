@@ -4,10 +4,11 @@ pub const COMPOSER_LABELS: &[&str] = &[
     "继续追问…",
     "Enter a question",
     "Continue asking",
+    "Ask a follow-up…",
 ];
 
 pub fn composer_visible(ui: &str) -> bool {
-    ["输入问题", "继续追问", "Enter a question", "Continue asking"]
+    ["输入问题", "继续追问", "Enter a question", "Continue asking", "Ask a follow-up"]
         .iter()
         .any(|label| ui.contains(label))
 }

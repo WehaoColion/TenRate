@@ -205,6 +205,14 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.25",
+        updatedAt = "",
+        summary = "修正 AI 对话入口的设备验收导航",
+        sections = listOf(AndroidUpdateSection("AI 问答", listOf(
+            "从知识页定位真正可点击的对话卡片，按需滚动，并核对应用自己的对话、历史和新对话控件。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.24",
         updatedAt = "",
         summary = "保留知识页 Word 的 PDF 版式",
