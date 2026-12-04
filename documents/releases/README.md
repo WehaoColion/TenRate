@@ -1,3 +1,4 @@
+[Android 3.0.3.26 从知识页插入菜单定位上传文件操作](android/release_notes_v3.0.3.26.md)。
 [Android 3.0.3.25 修正 AI 对话入口的设备验收导航](android/release_notes_v3.0.3.25.md)。
 [Android 3.0.3.24 保留知识页 Word 的 PDF 版式](android/release_notes_v3.0.3.24.md)。
 [Android 3.0.3.23 增加双版本旧库整理验收](android/release_notes_v3.0.3.23.md)。

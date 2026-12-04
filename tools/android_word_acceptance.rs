@@ -220,16 +220,51 @@ fn edit_heading(evidence: &Path, step: &str) -> Result<String, String> {
     Ok(edited)
 }
 
+// Match the actionable controls in the running editor, including the separate
+// Compose dialog window. A glyph or a text field in the document is ambiguous.
+fn editor_control<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
+    let mut matches = nodes.iter().filter(|n| n.package == PACKAGE && n.enabled &&
+        n.resource_id.rsplit('/').next() == Some(id) &&
+        n.bounds[2] > n.bounds[0] && n.bounds[3] > n.bounds[1]);
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn upload_command<'a>(nodes: &'a [Node], list: &Node) -> Option<&'a Node> {
+    let row = editor_control(nodes, "document_insert_file")?;
+    let [left, top, right, bottom] = row.bounds;
+    let [x1, y1, x2, y2] = list.bounds;
+    let (x, y) = ((left + right) / 2, (top + bottom) / 2);
+    (row.clickable && x >= x1 && x < x2 && y >= y1 && y < y2).then_some(row)
+}
+
+fn open_page_file_picker() -> Result<(), String> {
+    let toolbar = wait_for("document_insert on the page toolbar", || {
+        Ok(editor_control(&elements(&dump()?), "document_insert").filter(|n| n.clickable).cloned())
+    })?;
+    tap(&toolbar)?;
+    wait_for("document_insert_commands in the insert dialog", || {
+        Ok(editor_control(&elements(&dump()?), "document_insert_commands").cloned())
+    })?;
+    for swipe in 0..=12 {
+        let nodes = elements(&dump()?);
+        let list = editor_control(&nodes, "document_insert_commands")
+            .ok_or("Insert dialog command list disappeared before file selection")?;
+        if let Some(file) = upload_command(&nodes, list) { return tap(file); }
+        if !list.scrollable || swipe == 12 { break; }
+        let [left, top, right, bottom] = list.bounds;
+        let x = ((left + right) / 2).to_string();
+        let inset = (bottom - top) / 4;
+        cmd(&["shell", "input", "swipe", &x, &(bottom - inset).to_string(),
+            &x, &(top + inset).to_string(), "450"])?;
+        sleep(Duration::from_millis(350));
+    }
+    Err("The open insert dialog did not expose its enabled upload-file command".into())
+}
+
 fn attach_original_to_page(evidence: &Path) -> Result<(), String> {
     create_page(evidence, ATTACHMENT_PAGE, || Ok(()))?;
-    tap(&wait_for("knowledge page insert command", || find(&["插入", "Insert", "＋"]))?)?;
-    let search = wait_for("insert command search", || Ok(elements(&dump()?).into_iter().find(|node| {
-        node.class_name.ends_with("EditText") && node.bounds[2] - node.bounds[0] > 60
-    })))?;
-    tap(&search)?;
-    // The UI command matches its English search keywords, including Word.
-    cmd(&["shell", "input", "text", "Word"])?;
-    tap(&wait_for("upload file command", || find(&["上传文件", "Upload file"]))?)?;
+    open_page_file_picker().inspect_err(|_| capture(evidence, "missing_page_upload_command"))?;
     select_download(INPUT)?;
     Ok(())
 }
@@ -401,6 +436,27 @@ mod tests {
         assert!(super::exact_visible_label(xml, "android", "12").is_none());
         assert!(super::exact_visible_label(xml, "com.example", "123").is_none());
         assert!(super::exact_visible_label(&xml.replace("[8,9]", "[1,2]"), "android", "123").is_none());
+    }
+
+    #[test]
+    fn upload_requires_the_apps_clickable_row_inside_its_command_list() {
+        let xml = format!(r#"<hierarchy>
+            <node package="{0}" class="android.widget.EditText" enabled="true" text="Word" bounds="[0,0][300,80]"/>
+            <node package="{0}" resource-id="document_insert_commands" enabled="true" scrollable="true" bounds="[20,100][290,600]"/>
+            <node package="{0}" resource-id="document_insert_file" enabled="true" clickable="true" bounds="[20,400][290,470]"/>
+            </hierarchy>"#, super::PACKAGE);
+        let can_tap = |xml: &str| {
+            let nodes = super::elements(xml);
+            super::editor_control(&nodes, "document_insert_commands")
+                .and_then(|list| super::upload_command(&nodes, list)).is_some()
+        };
+        assert!(can_tap(&xml));
+        assert!(!can_tap(&xml.replace("document_insert_file", "document_insert_image")));
+        assert!(!can_tap(&xml.replace("clickable=\"true\"", "clickable=\"false\"")));
+        assert!(!can_tap(&xml.replace("[20,400][290,470]", "[20,600][290,680]")));
+        assert!(!can_tap(&xml.replace(&format!("{}\" resource-id=\"document_insert_file", super::PACKAGE),
+            "com.example\" resource-id=\"document_insert_file")));
+        assert!(!can_tap(&xml.replace("document_insert_commands", "other_list")));
     }
 
     #[test]

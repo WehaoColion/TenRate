@@ -185,12 +185,30 @@ pub fn project_after_debounce(path: &str, source: &mut String) -> Result<(), Str
         "modifier = Modifier.weight(1f).documentSaveReceipt(saveState).onSizeChanged { editorViewportHeightPx = it.height },")?;
     let helper = "private fun NoteDocument.ensureEditableBlocks(): NoteDocument {";
     replace_once(source, helper, &format!(r#"@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifier = semantics {{
+private fun Modifier.documentControlTarget(id: String): Modifier = semantics {{
     testTagsAsResourceId = true
-    testTag = "document_save_${{state.name.lowercase()}}"
+    testTag = id
 }}
 
+private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifier =
+    documentControlTarget("document_save_${{state.name.lowercase()}}")
+
 {helper}"#))?;
+    replace_once(source,
+        r#"DocumentToolbarAction("插入", "＋", accent, onClick = onOpenInsert)"#,
+        r#"DocumentToolbarAction("插入", "＋", accent, modifier = Modifier.documentControlTarget("document_insert"), onClick = onOpenInsert)"#)?;
+    replace_between(source, "private fun DocumentToolbarAction(", "private fun DocumentInsertCommandDialog(",
+        "    enabled: Boolean = true,", "    enabled: Boolean = true,\n    modifier: Modifier = Modifier,")?;
+    replace_between(source, "private fun DocumentToolbarAction(", "private fun DocumentInsertCommandDialog(",
+        "        modifier = Modifier\n", "        modifier = modifier\n")?;
+    replace_between(source, "private fun DocumentInsertCommandDialog(", "private fun DocumentCommandRow(",
+        "modifier = Modifier.weight(1f),",
+        r#"modifier = Modifier.weight(1f).documentControlTarget("document_insert_commands"),"#)?;
+    replace_once(source,
+        "            .clickable(onClick = onClick)\n            .padding(horizontal = 12.dp, vertical = 10.dp),",
+        r#"            .then(if (command.key == "file") Modifier.documentControlTarget("document_insert_file") else Modifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),"#)?;
     // Read the snapshot-map value at the leaf, not the parent LazyColumn
     // item invocation. A field invalidation can recompose the BasicTextField
     // directly and cannot feed it a previously captured parent projection.

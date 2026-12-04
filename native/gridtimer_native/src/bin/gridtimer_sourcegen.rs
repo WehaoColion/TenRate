@@ -1069,6 +1069,11 @@ mod tests {
             // when attachment support and the image insertion transform compose.
             assert_eq!(editor.matches("onInsertAfter = { insertTextBlockAfter(block.id) }").count(), 1);
             assert!(editor.contains(".clickable(onClick = onInsertAfter)"));
+            assert!(editor.contains(r#"modifier = Modifier.documentControlTarget("document_insert"), onClick = onOpenInsert"#));
+            assert!(editor.contains(r#"Modifier.weight(1f).documentControlTarget("document_insert_commands")"#));
+            assert!(editor.contains(r#"if (command.key == "file") Modifier.documentControlTarget("document_insert_file")"#));
+            assert!(editor.contains(r#"onPickFile?.let { DocumentInsertCommand("file", "#));
+            assert!(editor.contains("onPickFile = if (note.encryption == null)"));
             let db = fs::read_to_string(root.join("com/ofairyo/gridtimer/data/AppStateDatabase.kt"))?;
             assert!(db.contains("snapshot_history_header_guard"));
             assert!(db.contains("storage_encoding ASC, id ASC"));

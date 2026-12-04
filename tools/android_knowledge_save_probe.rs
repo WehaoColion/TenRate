@@ -87,6 +87,8 @@ struct Node {
     resource_id: String,
     package: String,
     enabled: bool,
+    clickable: bool,
+    scrollable: bool,
     class_name: String,
     bounds: [i32; 4],
 }
@@ -165,6 +167,8 @@ fn elements(xml: &str) -> Vec<Node> {
             resource_id: attr(head, "resource-id"),
             package: attr(head, "package"),
             enabled: attr(head, "enabled") == "true",
+            clickable: attr(head, "clickable") == "true",
+            scrollable: attr(head, "scrollable") == "true",
             class_name: attr(head, "class"),
             bounds: [bounds[0], bounds[1], bounds[2], bounds[3]],
         })
