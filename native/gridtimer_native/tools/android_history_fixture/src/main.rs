@@ -114,6 +114,15 @@ mod tests {
         assert_eq!(receipt(), "97:97");
         #[cfg(feature = "device-readback")]
         {
+            // Replay the signed API 35/36 failure: the database was intact but
+            // seeding had removed the independent manifest before readback.
+            let retained = dir.join("retained.sqlite");
+            fs::rename(&manifest, &retained).unwrap();
+            let missing = readback::verify(&app, &manifest, 97).err().expect("missing reference must fail");
+            assert!(matches!(missing.downcast_ref::<rusqlite::Error>(),
+                Some(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::CannotOpen));
+            assert!(!manifest.exists());
+            fs::rename(&retained, &manifest).unwrap();
             let plain = readback::verify(&app, &manifest, 97).unwrap();
             assert_eq!((plain.plain, plain.packed, plain.bytes), (97, 0, 97 * (seed.len() + 20) as u64));
             // Exercise the original app's sealed representation after changing

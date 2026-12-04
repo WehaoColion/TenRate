@@ -276,6 +276,16 @@ fn require_device_history_readback(yaml: &str, probe: &str) -> Result<(), String
         || !probe.contains("if readback.trim() != wanted") {
         return Err("All four signed device stress runs must execute and check the Android read-only history verifier after process death".into());
     }
+    let cleanup_command = r#"cmd(&["shell", "rm", DEVICE_MANIFEST])"#;
+    let seed = probe.find("let manifest_sha = seed_history(root)?");
+    let compare = probe.find("if device_manifest_sha256()? != manifest_sha");
+    let receipt = probe.find(r#"fs::write(root.join("stopped_history_readback.txt")"#);
+    let cleanup = probe.find(cleanup_command);
+    if !matches!((seed, compare, receipt, cleanup),
+        (Some(a), Some(b), Some(c), Some(d)) if a < b && b < c && c < d)
+        || probe.matches(cleanup_command).count() != 1 {
+        return Err("Retain the original manifest until exact post-restart readback completes".into());
+    }
     Ok(())
 }
 
@@ -599,6 +609,9 @@ mod tests {
     fn history_readback_cannot_be_replaced_by_a_host_check_or_skipped() {
         assert!(require_device_history_readback(WORKFLOW, SAVE_PROBE).is_ok());
         assert!(require_device_history_readback(&WORKFLOW.replace("--target x86_64-linux-android -p", "-p"), SAVE_PROBE).is_err());
+        let early_cleanup = SAVE_PROBE.replace("let manifest_sha = device_manifest_sha256()?",
+            r#"cmd(&["shell", "rm", DEVICE_MANIFEST])?; let manifest_sha = device_manifest_sha256()?"#);
+        assert!(require_device_history_readback(WORKFLOW, &early_cleanup).is_err());
         let old_java = WORKFLOW.replacen("java-version: '17'", "java-version: '11'", 1);
         assert!(require_device_history_readback(&old_java, SAVE_PROBE).is_err());
         let missing_sdk = WORKFLOW.replacen("android-actions/setup-android@v3", "actions/checkout@v4", 1);

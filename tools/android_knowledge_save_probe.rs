@@ -767,6 +767,17 @@ fn build_history_manifest(sample: &Path, manifest: &Path, rows: usize) -> Result
     Ok(())
 }
 
+fn device_manifest_sha256() -> Result<String, String> {
+    let output = cmd(&["shell", "sha256sum", DEVICE_MANIFEST])?;
+    let mut fields = output.split_whitespace();
+    let digest = fields.next().ok_or("Missing device reference digest")?;
+    if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit())
+        || fields.next() != Some(DEVICE_MANIFEST) || fields.next().is_some() {
+        return Err("Invalid checksum receipt for the device reference manifest".into());
+    }
+    Ok(digest.to_owned())
+}
+
 fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
     let encoded = stopped_sqlite(
         "SELECT hex(app_data_json) FROM current_snapshot WHERE workspace_key = 'guest';")?;
@@ -796,7 +807,7 @@ fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
 
 // The emulator is rooted only for seeding a true on-disk historical workload.
 // Production APK still runs with its normal signature, sandbox and persistence code.
-fn seed_history(root: &Path) -> Result<(), String> {
+fn seed_history(root: &Path) -> Result<String, String> {
     cmd(&["shell", "am", "force-stop", PACKAGE])?;
     ensure_emulator_root()?;
     require_stopped_app()?;
@@ -846,7 +857,10 @@ fn seed_history(root: &Path) -> Result<(), String> {
     if count < HISTORY_ROWS || exact != format!("{HISTORY_ROWS}:{HISTORY_ROWS}") {
         return Err(format!("Historical fixture mismatch: total={count}, exact:distinct={exact}, expected={HISTORY_ROWS}"));
     }
-    cmd(&["shell", "rm", DEVICE_MANIFEST])?;
+    // The digest database includes the generated first row ID. Pin the
+    // completed reference before launching the app and keep it through restart.
+    let manifest_sha = device_manifest_sha256()?;
+    fs::write(root.join("reference_manifest.sha256"), &manifest_sha).map_err(|e| e.to_string())?;
     let fixture_bytes = cmd(&["shell","stat","-c","%s",DATABASE])?;
     let capacity = cmd(&["shell","df","-k","/data"])?;
     fs::write(root.join("fixture_storage.txt"),format!("history_rows={count}\nexact_fixture_rows={exact}\npayload_bytes={payload_bytes}\nfixture_bytes={}\n{capacity}",fixture_bytes.trim()))
@@ -857,7 +871,7 @@ fn seed_history(root: &Path) -> Result<(), String> {
     cmd(&["shell", "restorecon", DATABASE])?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(7));
-    Ok(())
+    Ok(manifest_sha)
 }
 
 fn inspect_preflight_logs(root: &Path) -> Result<&'static str, String> {
@@ -1352,7 +1366,7 @@ fn run(root: &Path) -> Result<String, String> {
     create_page(root, SEED, || Ok(()))?;
     cmd(&["logcat", "-c"])?;
     let startup = std::time::Instant::now();
-    seed_history(root)?;
+    let manifest_sha = seed_history(root)?;
     let ready = directory(root);
     let elapsed = startup.elapsed().as_millis();
     println!("{HISTORY_ROWS} historical rows fixture preparation plus startup navigation: {elapsed} ms; ready={}", ready.is_ok());
@@ -1490,6 +1504,9 @@ fn run(root: &Path) -> Result<String, String> {
     }
     // The app has reopened its real legacy store, quarantined the fault and
     // resumed packing. Inspect the same live database after process death.
+    if device_manifest_sha256()? != manifest_sha {
+        return Err("Original history reference changed between seeding and process death".into());
+    }
     require_stopped_app()?;
     let readback = cmd(&["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped",
         DATABASE, DEVICE_MANIFEST, &HISTORY_ROWS.to_string()])?;
@@ -1502,6 +1519,7 @@ fn run(root: &Path) -> Result<String, String> {
         return Err(format!("Unexpected on-device history readback receipt: {}", readback.trim()));
     }
     fs::write(root.join("stopped_history_readback.txt"), &readback).map_err(|e| e.to_string())?;
+    cmd(&["shell", "rm", DEVICE_MANIFEST])?;
     println!("{wanted}");
     let sticky_report = sticky_version_pressure(root, STICKY_ROUNDS)?;
     println!("{sticky_report}");

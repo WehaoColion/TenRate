@@ -1,3 +1,4 @@
+[Android 3.0.3.22 保留设备恢复核验的原始清单](android/release_notes_v3.0.3.22.md)。
 [Android 3.0.3.21 从存储整理分批转换保留历史](android/release_notes_v3.0.3.21.md)。
 [Android 3.0.3.20 复用知识目录操作区绘制](android/release_notes_v3.0.3.20.md)。
 [Android 3.0.3.19 Word 标题层级与朗读名称](android/release_notes_v3.0.3.19.md)。
