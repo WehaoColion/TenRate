@@ -204,8 +204,7 @@ fn edit_heading(evidence: &Path, step: &str) -> Result<String, String> {
     Ok(edited)
 }
 
-fn verify_persisted_attachment(evidence: &Path, reference: &Path) -> Result<(), String> {
-    tap_target("word_close")?;
+fn attach_original_to_page(evidence: &Path) -> Result<(), String> {
     create_page(evidence, ATTACHMENT_PAGE, || Ok(()))?;
     tap(&wait_for("knowledge page insert command", || find(&["插入", "Insert", "＋"]))?)?;
     let search = wait_for("insert command search", || Ok(elements(&dump()?).into_iter().find(|node| {
@@ -216,6 +215,40 @@ fn verify_persisted_attachment(evidence: &Path, reference: &Path) -> Result<(), 
     cmd(&["shell", "input", "text", "Word"])?;
     tap(&wait_for("upload file command", || find(&["上传文件", "Upload file"]))?)?;
     select_download(INPUT)?;
+    Ok(())
+}
+
+// Prepare two real content-addressed attachments through the signed app. The
+// migration oracle subsequently checks their files, hashes and version metadata.
+pub(super) fn prepare_migration_page(root: &Path) -> Result<String, String> {
+    let evidence = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let input = make_fixture(&evidence)?;
+    let file = format!("/sdcard/Download/{INPUT}");
+    cmd(&["shell", "mkdir", "-p", "/sdcard/Download"])?;
+    cmd(&["push", input.to_str().ok_or("Invalid media fixture path")?, &file])?;
+    let digest = cmd(&["shell", "sha256sum", &file])?.split_whitespace().next()
+        .ok_or("Missing original file digest")?.to_owned();
+    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
+    directory(&evidence)?;
+    attach_original_to_page(&evidence)?;
+    tap(&wait_for("attached Word file on migration page", || find(&[INPUT]))?)?;
+    tap_target("word_open_attachment")?;
+    tap_target("word_edit_mode")?;
+    edit_heading(&evidence, "migration_source_edit")?;
+    tap_target("word_save_to_page")?;
+    word_target("word_open_attachment")?;
+    Ok(digest)
+}
+
+pub(super) fn reopen_migration_page(evidence: &Path) -> Result<(),String> {
+    cmd(&["shell","rm",&format!("/sdcard/Download/{INPUT}")])?;
+    restart_into_attachment_page(evidence)?;
+    open_page_attachment(evidence,"migration_reopened_attachment",&format!("{TITLE}{APPEND}"))
+}
+
+fn verify_persisted_attachment(evidence: &Path, reference: &Path) -> Result<(), String> {
+    tap_target("word_close")?;
+    attach_original_to_page(evidence)?;
     open_page_attachment(evidence, "05_word_attachment_opened", TITLE)?;
 
     // Remove the test fixture from the external picker so only the persisted

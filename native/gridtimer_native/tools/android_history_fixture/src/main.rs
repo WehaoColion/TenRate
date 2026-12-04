@@ -10,6 +10,8 @@ mod growth_sql;
 mod device_sql;
 #[cfg(feature = "device-readback")]
 mod readback;
+#[cfg(feature = "device-readback")]
+mod migration_fixture;
 
 fn build(sample: &Path, manifest: &Path, rows: u32) -> Result<(), Box<dyn Error>> {
     let base = fs::read_to_string(sample)?;
@@ -54,8 +56,20 @@ fn build(sample: &Path, manifest: &Path, rows: u32) -> Result<(), Box<dyn Error>
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(all(target_os = "android", feature = "device-readback"))]
+    if let [mode, size] = args.as_slice() {
+        if mode == "--reserve-migration-space" {
+            return migration_fixture::reserve_space(size.to_str().ok_or("Invalid size")?.parse()?);
+        }
+    }
     #[cfg(feature = "device-readback")]
     if let [mode, database, manifest, rows] = args.as_slice() {
+        if mode == "--seed-migration" {
+            return migration_fixture::seed(Path::new(database), Path::new(manifest), rows.to_str().ok_or("Invalid original digest")?);
+        }
+        if mode == "--verify-migration" {
+            return migration_fixture::verify(Path::new(database), Path::new(manifest), rows.to_str().ok_or("Invalid recovery stage")?);
+        }
         if mode == "--verify-stopped" {
             let count = rows.to_str().ok_or("Invalid history row count")?.parse()?;
             let receipt = readback::verify(Path::new(database), Path::new(manifest), count)?;

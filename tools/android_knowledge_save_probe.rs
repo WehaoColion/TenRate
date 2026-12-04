@@ -34,6 +34,7 @@
 mod android_ime_paced_text;
 use android_ime_paced_text::ImeStableText;
 mod android_storage_growth_evidence;
+mod android_storage_migration_probe;
 mod android_probe_root;
 mod android_share_cache_listing;
 mod android_word_acceptance;
@@ -1614,6 +1615,8 @@ fn main() {
     let mode = env::args().nth(2);
     let result = if mode.as_deref() == Some("--storage-growth") {
         storage_growth(&path)
+    } else if mode.as_deref() == Some("--storage-migration") {
+        android_storage_migration_probe::run(&path)
     } else if mode.as_deref() == Some("--word") {
         android_word_acceptance::run(&path)
     } else if mode.as_deref() == Some("--sticky-newlines") {

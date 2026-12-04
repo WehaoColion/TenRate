@@ -137,6 +137,21 @@ fn require_stress_profiles(yaml: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn require_device_reclaim_gate(yaml: &str) -> Result<(),String> {
+    let job=job_lines(yaml,"knowledge-save-emulator")?;
+    for expected in [
+        r#"test "${{ matrix.history }}" != baseline || ./knowledge_save_probe migration_evidence --storage-migration || touch migration_failed"#,
+        "test ! -f migration_failed",
+        r#"test "${{ matrix.history }}" != baseline || test -s migration_evidence/verified_complete.txt"#,
+        "migration_evidence/",
+    ] {
+        if !job.iter().any(|line| line.trim() == expected) {
+            return Err(format!("Missing mandatory dual-API legacy storage evidence: {expected}"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn require_emulator_command_syntax(yaml: &str) -> Result<(), String> {
     let mut script_indent = None;
@@ -339,6 +354,7 @@ fn check_repository() -> Result<(), String> {
     require_core_job(WORKFLOW, "ai-conversation-emulator", true)?;
     require_core_job(WORKFLOW, "localization-emulator", true)?;
     require_stress_profiles(WORKFLOW)?;
+    require_device_reclaim_gate(WORKFLOW)?;
     #[cfg(unix)]
     require_emulator_command_syntax(WORKFLOW)?;
     require_knowledge_motion_architecture(HIERARCHY_UI_SOURCE)?;
@@ -368,6 +384,13 @@ mod tests {
     use super::*;
     use android_release_identity::parse_android_release;
     use android_directory_evidence::prove_directory;
+
+    #[test]
+    fn both_baselines_must_reach_actual_physical_reclaim() {
+        assert!(require_device_reclaim_gate(WORKFLOW).is_ok());
+        assert!(require_device_reclaim_gate(&WORKFLOW.replace("test ! -f migration_failed","true")).is_err());
+        assert!(require_device_reclaim_gate(&WORKFLOW.replace("verified_complete.txt","verified_initial.txt")).is_err());
+    }
 
     #[test]
     fn historical_stale_release_index_is_rejected() {
