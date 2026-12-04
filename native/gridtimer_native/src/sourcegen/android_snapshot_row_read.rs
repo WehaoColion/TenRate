@@ -1,3 +1,9 @@
+// v3.0.2.103 - Use pinned read-only transactions for verified read-only cursor scopes on API 35+.
+// v3.0.2.93 - Pin read-only backup history cursors on API 35+ without acquiring a writer.
+// v3.0.2.92 - Recognize the exact legacy startup history scan table alias.
+// v3.0.2.91 - Route bounded history manifest markers through authenticated pinned recovery.
+// v3.0.2.28 - Trace legacy synchronized DB methods without changing lock semantics.
+// v3.0.2.15 - Read fallback history payloads in one pinned API35 statement.
 // v3.0.2.2 - Use bounded 512-KiB verified SQLite payload chunks to reduce round-trips.
 // v2.23.2.36 - Read large snapshot payloads outside Android's bounded CursorWindow.
 const DATABASE: &str = "com/ofairyo/gridtimer/data/AppStateDatabase.kt";
@@ -46,15 +52,10 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             arrayOf("id", "workspace_key", "schema_version", "revision", "item_count", "app_data_json",
                 "observed_sha256 AS sha256", "source_timestamp_epoch_millis AS created_at_epoch_millis"),
             "workspace_key = ? AND source_table = ?", arrayOf(workspaceKey, CURRENT_TABLE),
-            null, null, "quarantined_at_epoch_millis DESC, id DESC"
+            null, null, "quarantined_at_epoch_millis DESC, id DESC", readOnlyCursor = true
         ).use { cursor ->"####,
     )?;
-    replace(
-        &mut source,
-        r####"                        val roundTrip = database.rawQuery("SELECT app_data_json FROM $HISTORY_TABLE WHERE id = ?", arrayOf(id.toString())).use {"####,
-        r####"                        val roundTrip = database.querySnapshotRows(HISTORY_TABLE, arrayOf("app_data_json"),
-                            "id = ?", arrayOf(id.toString()), null, null, null, "1").use {"####,
-    )?;
+    // History compaction owns its querySnapshotRows calls in its producer.
     let union_start = source
         .find("            backup.rawQuery(\n                \"\"\"\n                SELECT '$CURRENT_TABLE' AS source_table")
         .ok_or("missing backup envelope union")?;
@@ -92,10 +93,99 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     // Close the per-table iteration after the original envelope verification.
     envelope.push_str("            }\n");
     source.replace_range(union_start..union_end, &envelope);
+    // The real device reported a 399536ms monitor wait with an untracked
+    // owner. Install coverage after the complete repository/database pipeline
+    // so prior privacy, recovery and row-reader rewrites remain intact.
+    if source.contains("private var snapshotWriteOwner: String? = null") {
+        trace_snapshot_monitor_owners(&mut source)?;
+    }
     source.push_str(ROW_CURSOR);
     source.push_str(CHUNKS);
     Ok(source)
 }
+
+// All these methods previously used @Synchronized on this exact helper
+// instance. Replace the annotation with an inline synchronized wrapper
+// retaining the same reentrant monitor, nonlocal returns, and exceptions.
+fn trace_snapshot_monitor_owners(source: &mut String) -> Result<(), String> {
+    for (method, operation) in [
+        ("fun currentSnapshotMatches(", "currentSnapshotMatches"),
+        ("fun redactEncryptedNoteFromRetainedSnapshots(", "privacyRedaction"),
+        ("fun sealLegacyCurrentSnapshot(", "sealLegacyCurrentSnapshot"),
+        ("fun createVerifiedBackup(", "createVerifiedBackup"),
+        ("private fun quarantineDigestMismatches(", "quarantineDigestMismatches"),
+        ("fun compactHistoryBatch(", "compactHistoryBatch"),
+    ] {
+        let anchor = format!("    @Synchronized\n    {method}");
+        if source.matches(&anchor).count() != 1 {
+            return Err(format!("snapshot monitor coverage anchor changed: {method}"));
+        }
+        let start = source.find(&anchor).unwrap();
+        // The first body brace follows the parameter list. A top-level
+        // method-closing brace has exactly four spaces and its own line.
+        let body = start + source[start..].find(" {\n")
+            .ok_or_else(|| format!("missing monitor body: {method}"))? + 3;
+        let end = body + source[body..].find("\n    }\n")
+            .ok_or_else(|| format!("missing monitor body end: {method}"))?;
+        let original = &source[start..end];
+        let relative_body = body - start;
+        let header = original[..relative_body].strip_prefix("    @Synchronized\n")
+            .ok_or("missing synchronized annotation")?;
+        let expression = if operation == "quarantineDigestMismatches" {
+            "\"quarantineDigestMismatches(includeHistory=$includeHistory)\"".to_owned()
+        } else {
+            format!("\"{operation}\"")
+        };
+        let replaced = format!("{header}        return tracedSnapshotMonitor({expression}) {{\n{}\n        }}",
+            &original[relative_body..]);
+        source.replace_range(start..end, &replaced);
+    }
+    let anchor = "    fun writeSnapshot(";
+    replace(source, anchor, &format!("{MONITOR_OWNER_TRACE}{anchor}"))
+}
+
+const MONITOR_OWNER_TRACE: &str = r####"    // Same monitor as the original synchronized methods. A nested trace
+    // restores the outer owner. No file logging while a monitor is held.
+    private inline fun <T> tracedSnapshotMonitor(operation: String, action: () -> T): T {
+        val queuedAt = android.os.SystemClock.elapsedRealtime()
+        var acquiredAt = queuedAt
+        var releasedAt = queuedAt
+        val thread = Thread.currentThread()
+        val caller = thread.stackTrace.firstOrNull {
+            it.className.contains("TimerRepository")
+        }?.let { it.className.substringAfterLast('.') + "." + it.methodName } ?: "unknown"
+        try {
+            return synchronized(this) {
+                acquiredAt = android.os.SystemClock.elapsedRealtime()
+                val previousOwner = snapshotWriteOwner
+                snapshotWriteOwner = "${thread.name}:$operation"
+                try {
+                    action()
+                } finally {
+                    releasedAt = android.os.SystemClock.elapsedRealtime()
+                    snapshotWriteOwner = previousOwner
+                }
+            }
+        } finally {
+            val heldMs = releasedAt - acquiredAt
+            val queuedMs = acquiredAt - queuedAt
+            if (heldMs >= 1_000L || queuedMs >= 1_000L) {
+                val message = "operation=$operation caller=$caller thread=${thread.name} threadId=${android.os.Process.myTid()} waitMs=$queuedMs heldMs=$heldMs"
+                android.util.Log.w("NoteSaveLatency", "database_monitor_owner $message")
+                if (!Thread.holdsLock(this)) {
+                    runCatching {
+                        com.ofairyo.gridtimer.diagnostics.DiagnosticLogStore.record(
+                            context = snapshotDiagnosticContext,
+                            category = "notes.local_save.monitor_owner",
+                            message = message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+"####;
 
 const ROW_CURSOR: &str = r####"
 
@@ -110,7 +200,8 @@ private fun android.database.sqlite.SQLiteDatabase.querySnapshotRows(
     groupBy: String?,
     having: String?,
     orderBy: String?,
-    limit: String? = null
+    limit: String? = null,
+    readOnlyCursor: Boolean = false
 ): android.database.Cursor {
     val payloadIndices = columns.indices.filter { index ->
         val expression = columns[index].trim()
@@ -125,10 +216,18 @@ private fun android.database.sqlite.SQLiteDatabase.querySnapshotRows(
     val payloadIndex = payloadIndices.single()
     val blob = columns[payloadIndex].trim().startsWith("CAST(", ignoreCase = true)
     val metadataColumns = columns.copyOf().also { it[payloadIndex] = "NULL AS app_data_json" }
-    // Read-only backup files are private completed copies and have no writer.
-    // Active databases pin the metadata row and all its byte slices until close.
-    val ownsTransaction = !isReadOnly && !inTransaction()
-    if (ownsTransaction) beginTransactionNonExclusive()
+    // Read-only database handles and explicitly read-only visitor scopes
+    // need a pinned snapshot, not a writer reservation. Reuse an enclosing
+    // transaction unchanged: migration, quarantine and privacy writers own
+    // their write transaction before querying payloads. API 26-34 keep their
+    // existing behavior, including the legacy read-only backup fallback.
+    val pinReadOnly = android.os.Build.VERSION.SDK_INT >= 35 &&
+        (isReadOnly || readOnlyCursor)
+    val ownsTransaction = !inTransaction() && (!isReadOnly || pinReadOnly)
+    if (ownsTransaction) {
+        if (pinReadOnly && android.os.Build.VERSION.SDK_INT >= 35) beginTransactionReadOnly()
+        else beginTransactionNonExclusive()
+    }
     try {
         val metadata = query(table, arrayOf(*metadataColumns, "rowid AS snapshot_payload_row_id"),
             selection, selectionArgs, null, null, orderBy, limit)
@@ -159,6 +258,16 @@ private class SnapshotPayloadCursor(
         if (loadedPosition == position) return
         check(position >= 0 && position < count) { "Snapshot cursor is not on a row." }
         payloadRowId = super.getLong(visibleColumns)
+        payloadBytes = null
+        payloadText = null
+        // API 35 exposes the pinned SQLite statement directly. The legacy
+        // fallback used separate length and SUBSTR queries for every row,
+        // which is especially expensive when quarantining a large history.
+        if (android.os.Build.VERSION.SDK_INT >= 35 && database.inTransaction()) {
+            readPinnedPayload()
+            loadedPosition = position
+            return
+        }
         payloadLength = database.rawQuery(
             "SELECT length(CAST(app_data_json AS BLOB)) FROM $table WHERE rowid = ?",
             arrayOf(payloadRowId.toString())
@@ -171,11 +280,36 @@ private class SnapshotPayloadCursor(
         loadedPosition = position
     }
 
+    @androidx.annotation.RequiresApi(35)
+    private fun readPinnedPayload() {
+        database.createRawStatement(
+            "SELECT app_data_json IS NULL, CAST(app_data_json AS BLOB) FROM $table WHERE rowid = ?"
+        ).use { statement ->
+            statement.bindLong(1, payloadRowId)
+            check(statement.step()) { "Snapshot row disappeared during its pinned read." }
+            if (statement.getColumnInt(0) != 0) {
+                payloadLength = null
+                payloadBytes = null
+            } else {
+                val size = statement.getColumnLength(1)
+                check(size >= 0) { "Invalid snapshot payload length." }
+                val bytes = ByteArray(size)
+                if (size != 0) {
+                    check(statement.readColumnBlob(1, bytes, 0, size, 0) == size) {
+                        "Snapshot payload was not read completely."
+                    }
+                }
+                payloadLength = size.toLong()
+                payloadBytes = bytes
+            }
+            check(!statement.step()) { "Snapshot row identity is not unique." }
+        }
+    }
+
     private fun bytes(): ByteArray? {
         inspectPayload()
         val size = payloadLength ?: return null
-        payloadBytes?.let { return it }
-        return readSnapshotPayloadChunks(size) { offset, count ->
+        val stored = payloadBytes ?: readSnapshotPayloadChunks(size) { offset, count ->
             database.rawQuery(
                 "SELECT substr(CAST(app_data_json AS BLOB), ?, ?) FROM $table WHERE rowid = ?",
                 arrayOf((offset + 1L).toString(), count.toString(), payloadRowId.toString())
@@ -185,10 +319,18 @@ private class SnapshotPayloadCursor(
                 }
                 cursor.getBlob(0)
             }
-        }.also {
-            payloadBytes = it
-            payloadText = null
         }
+        // Existing JSON and sealed compressed rows retain their behavior.
+        // A manifest marker never becomes a canonical payload without proof.
+        val canonical = if (SnapshotPayload.isChunkMarker(stored)) {
+            check(table == "snapshot_history" || table == "snapshot_history NOT INDEXED") {
+                "Unexpected chunk marker outside history."
+            }
+            NativeSnapshotVerifier.readPersistedHistoryChunks(database, payloadRowId)
+        } else stored
+        payloadBytes = canonical
+        payloadText = null
+        return canonical
     }
 
     override fun getString(columnIndex: Int): String? {

@@ -1,3 +1,6 @@
+// v3.0.2.119 - Check the live draft contract on the complete generated editor.
+// v3.0.2.38 - Compose component-local hook and production source-generation regression.
+// v3.0.2.33 - Canonical Android release identity and checked update history.
 // v3.0.2.3 - Bound the sticky home preview through the Rust-generated UI.
 // v2.23.2.56 - Open existing sticky notes in editable source by default.
 // v2.23.2.6 - Generate offline Markdown and formula reading with safe render boundaries.
@@ -187,6 +190,8 @@ fn main() {
 }
 
 fn run() -> io::Result<()> {
+    let checked_update_history = android_update_history_source::checked_contents()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let output_root = env::args_os()
         .nth(1)
         .map(PathBuf::from)
@@ -454,103 +459,7 @@ fn run() -> io::Result<()> {
         android_knowledge_compat::EDIT_CONTENTS,
     )?;
 
-    for source in kotlin_sources::SOURCES {
-        let rendered = render_source(
-            source.contents,
-            &rendezvous_identity,
-            &bootstrap_public_sync_server_url,
-        )?;
-        let rendered = android_performance_override::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_responsiveness::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = diagnostics_export_backend::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = diagnostics_collection_backend::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = diagnostics_export_ui::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_snapshot_memory::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_backup_availability::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_timer_latency::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_note_latency::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_test_fixes::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_startup_loading::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_privacy_generation::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_timer_action::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_timer_layout::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_note_background::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_local_startup::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_note_save_performance::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_note_save_queue::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_device_timer_sync::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_knowledge_compat::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_canvas_ui::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_rest_bell::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_startup_stream::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        // Consume the verified hydration guard before later screen rewrites
-        // change the exact textual anchors of the startup loader.
-        let rendered = android_startup_shell::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_history_storage::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_startup_decode::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_note_list_performance::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_ui_localization::render(source.path, &rendered);
-        let rendered = android_legal_integration::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_note_collection_recovery::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_sticky_home_summary::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_knowledge_filters::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_ai_workflow::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_sync_failure::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = legal_report_sync_source::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_note_persist_debounce::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_note_persist_preflight::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_cold_start::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_local_read_efficiency::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_image_import_performance::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_trash_retention::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_english_home::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_header_single_row::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let rendered = android_knowledge_save_v2::render(source.path, &rendered)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        write_source(&output_root, source.path, &rendered)?;
-    }
+    write_base_sources(&output_root, &rendezvous_identity, &bootstrap_public_sync_server_url)?;
 
     write_source(
         &output_root,
@@ -628,7 +537,7 @@ fn run() -> io::Result<()> {
     write_source(
         &output_root,
         android_update_history_source::PATH,
-        android_update_history_source::CONTENTS,
+        checked_update_history,
     )?;
 
     write_source(
@@ -752,6 +661,113 @@ fn read_android_discovery_identity() -> io::Result<AndroidDiscoveryIdentity> {
             "CI requires the existing Android discovery public key",
         )),
     }
+}
+
+// The release build and its pre-signing regression use the same full source
+// generation pipeline, including every transform before write_source.
+fn write_base_sources(
+    output_root: &Path,
+    rendezvous_identity: &AndroidDiscoveryIdentity,
+    bootstrap_public_sync_server_url: &str,
+) -> io::Result<()> {
+    for source in kotlin_sources::SOURCES {
+        let rendered = render_source(
+            source.contents,
+            &rendezvous_identity,
+            &bootstrap_public_sync_server_url,
+        )?;
+        let rendered = android_performance_override::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_responsiveness::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = diagnostics_export_backend::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = diagnostics_collection_backend::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = diagnostics_export_ui::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_snapshot_memory::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_backup_availability::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_timer_latency::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_note_latency::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_test_fixes::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_startup_loading::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_privacy_generation::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_timer_action::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_timer_layout::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_note_background::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_local_startup::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_note_save_performance::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_note_save_queue::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_device_timer_sync::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_knowledge_compat::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_canvas_ui::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_rest_bell::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_startup_stream::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        // Consume the verified hydration guard before later screen rewrites
+        // change the exact textual anchors of the startup loader.
+        let rendered = android_startup_shell::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_history_storage::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_startup_decode::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_note_list_performance::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_ui_localization::render(source.path, &rendered);
+        let rendered = android_legal_integration::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_note_collection_recovery::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_sticky_home_summary::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_knowledge_filters::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_ai_workflow::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_sync_failure::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = legal_report_sync_source::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_note_persist_debounce::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_note_persist_preflight::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_cold_start::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_local_read_efficiency::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_image_import_performance::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_trash_retention::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_english_home::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_header_single_row::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_knowledge_save_v2::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        write_source(&output_root, source.path, &rendered)?;
+    }
+    Ok(())
 }
 
 fn render_source(
@@ -905,6 +921,9 @@ fn write_source(output_root: &Path, relative_path: &str, contents: &str) -> io::
         .replace("十倍率", "tenfold")
         .replace("grid_timer_data_", "tenfold_data_")
         .replace("grid_timer_log_", "tenfold_log_");
+    let contents = android_local_read_efficiency::finalize_storage(relative_path, &contents)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let contents = android_ui_localization::finalize_ui(relative_path, &contents);
     fs::write(destination, contents.trim_start())
 }
 
@@ -918,6 +937,16 @@ fn source_destination(output_root: &Path, relative_path: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_hierarchy_source_includes_the_formatted_pdf_drawing_adapter() {
+        use super::android_knowledge_hierarchy_ui as hierarchy;
+        let source = hierarchy::render(hierarchy::PATH, hierarchy::CONTENTS).unwrap();
+        for token in ["private class WordPrintPages","private suspend fun drawWordLayoutPdf","drawWordLayoutPdf(html)","preserveFormatting = draft == null"] {
+            assert!(source.contains(token), "{token}");
+        }
+        assert!(!source.contains("__WORD_PDF_DRAWING__"));
+    }
+
     #[test]
     fn public_android_discovery_preserves_the_existing_key_and_topic() {
         let key = "B_bNXMMqkLjbwJeFouOFQyODcdzRtjL-ApRdtVEFx14";
@@ -967,6 +996,126 @@ mod tests {
             .and_then(|value| value.split('"').next())
             .expect("first Android history entry version");
         assert_eq!(first_version, release_version);
+    }
+
+    #[test]
+    fn production_base_source_pipeline_generates_release_editor_and_database() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let root = std::env::temp_dir().join(format!(
+            "tenrate-sourcegen-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let identity = super::public_discovery_identity(
+            "B_bNXMMqkLjbwJeFouOFQyODcdzRtjL-ApRdtVEFx14".to_owned()
+        ).unwrap();
+        let generated = (|| -> std::io::Result<()> {
+            // This is the exact release path, not a hand-selected subset of
+            // transforms. 3.0.2.37 passed unit tests yet failed this path.
+            super::write_base_sources(&root, &identity, "")?;
+            let editor = fs::read_to_string(super::source_destination(
+                &root, super::android_document_typing_stability::SCREEN
+            ))?;
+            assert_eq!(editor.matches("onCompositionCommit: () -> Unit,").count(), 1);
+            assert_eq!(editor.matches("onCompositionCommit = {").count(), 1);
+            assert!(editor.contains("onCompositionCommit()"));
+            assert!(!editor.contains("onTextChanged(textFieldState.copy(composition = null))"));
+            assert!(editor.contains("document_body_cursor_"));
+            assert!(editor.contains("KeyboardOptions(autoCorrect = false)"));
+            assert_eq!(editor.matches(".auditBodyBeforeIme(preImeKeyCounts)").count(), 1);
+            assert!(editor.contains("if (counts == null) return this"));
+            let pre_ime = editor.split("return onPreInterceptKeyBeforeSoftKeyboard { event ->").nth(1).unwrap()
+                .split("\n}").next().unwrap();
+            assert!(pre_ime.contains("ACTION_DOWN -> counts[0]++"));
+            assert!(pre_ime.contains("ACTION_UP -> counts[1]++"));
+            assert!(pre_ime.trim_end().ends_with("false\n    }"));
+            assert!(editor.contains("preImeBodyDowns="));
+            // 3.0.2.118 regression: the early typing fixture does not run
+            // project_after_debounce. Only the release pipeline owns the
+            // complete workspace/restore gates and the final draft projection.
+            let capture_marker = "fun captureLiveDocumentDraft(): NoteEntry {";
+            assert_eq!(editor.matches(capture_marker).count(), 1,
+                "Release editor must have exactly one live draft capture");
+            let (before_capture, after_capture) = editor.split_once(capture_marker)
+                .expect("Run project_after_debounce in the release source pipeline");
+            assert!(!before_capture.contains("captureLiveDocumentDraft()"),
+                "Declare the live draft before any caller");
+            let (capture, consumers) = after_capture.split_once("\n    }")
+                .expect("Live draft capture body");
+            assert!(capture.contains("pinned = pinned, folderId = folderId"));
+            assert!(capture.contains("blocks = materializedTextBlocks()"));
+            assert!(capture.contains("title = titleText"));
+            assert!(capture.contains("accentSeed = accentSeed"));
+            let (autosave, preview) = consumers.split_once("val previewNote by remember(editorSession)")
+                .expect("Preview must use the live draft projection");
+            assert!(autosave.contains("val draft = captureLiveDocumentDraft()"));
+            assert!(autosave.contains("folderId == draft.folderId"));
+            assert!(!autosave.contains("folderId == base.folderId"));
+            assert!(autosave.contains("materializedTextBlocks() == draft.document.blocks"));
+            assert!(preview.contains("val draft = captureLiveDocumentDraft()"));
+            assert!(preview.contains("draft.document.toStorageContent()"));
+            // The production editor and its Activity must both expose the
+            // non-consuming aggregate; the body focus boundary is distinct
+            // from the whole-session counter (numeric titles are allowed).
+            let activity = fs::read_to_string(root.join("com/ofairyo/gridtimer/MainActivity.kt"))?;
+            assert_eq!(activity.matches("override fun dispatchKeyEvent(").count(), 1);
+            assert!(activity.contains("EmulatorNumericInputAudit.observe(event)\n        return super.dispatchKeyEvent(event)"));
+            assert!(activity.contains("if (enabled && event.action == android.view.KeyEvent.ACTION_DOWN"));
+            assert!(activity.contains("if (owner != block) return"));
+            assert!(editor.contains("windowBodyAudit?.focused(block.id)"));
+            assert!(editor.contains("windowBodyAudit?.blurred(block.id)"));
+            assert!(editor.contains("bodyFocusedActivityNumericDowns="));
+            assert!(editor.contains("activitySessionNumericDowns="));
+            // The actual release pipeline must preserve the insertion action
+            // when attachment support and the image insertion transform compose.
+            assert_eq!(editor.matches("onInsertAfter = { insertTextBlockAfter(block.id) }").count(), 1);
+            assert!(editor.contains(".clickable(onClick = onInsertAfter)"));
+            assert!(editor.contains(r#"modifier = Modifier.documentControlTarget("document_insert"), onClick = onOpenInsert"#));
+            assert!(editor.contains(r#"Modifier.weight(1f).documentControlTarget("document_insert_commands")"#));
+            assert!(editor.contains(r#"if (command.key == "file") Modifier.documentControlTarget("document_insert_file")"#));
+            assert!(editor.contains(r#"onPickFile?.let { DocumentInsertCommand("file", "#));
+            assert!(editor.contains("onPickFile = if (note.encryption == null)"));
+            let db = fs::read_to_string(root.join("com/ofairyo/gridtimer/data/AppStateDatabase.kt"))?;
+            assert!(db.contains("snapshot_history_header_guard"));
+            assert!(db.contains("storage_encoding ASC, id ASC"));
+            assert!(db.contains("verifyNativeSnapshotRows(workspaceKey)"));
+            // The migration producer must use the pinned payload reader for
+            // both source and readback, even after its transaction shape changes.
+            let background = db.split_once("fun compactHistoryBatch(").unwrap().1
+                .split_once("\n    }\n").unwrap().0;
+            assert!(background.contains("compactHistoryRow(database, workspaceKey, id, manual = false)"));
+            let manual = db.split_once("fun advanceStorageSweep(").unwrap().1
+                .split_once("\n    }\n").unwrap().0;
+            assert!(manual.contains("compactHistoryRow(db, workspaceKey, id, manual = true)"));
+            assert!(manual.contains("check(db.inTransaction())"));
+            let compaction = db.split_once("private fun compactHistoryRow(").unwrap().1
+                .split_once("\n    }\n").unwrap().0;
+            assert!(compaction.contains("database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS"));
+            assert!(compaction.contains("NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,"));
+            assert!(db.contains("if (oldVersion < 11) NativeSnapshotVerifier.installHistoryChunkSchema(database)"));
+            let publish = db.split_once("fun publishHistoryChunks(").unwrap().1.split_once("fun readPersistedHistoryChunks(").unwrap().0;
+            assert!(publish.find("check(restored.contentEquals(raw))").unwrap() < publish.find("put(\"storage_encoding\", 2)").unwrap());
+            assert!(db.contains("materializeBackupHistory(database)"));
+            assert!(db.contains("PRAGMA app_state_backup.user_version=10"));
+            assert!(compaction.contains("val roundTrip = database.querySnapshotRows(HISTORY_TABLE, arrayOf(\"app_data_json\")"));
+            assert!(!compaction.contains("val roundTrip = database.rawQuery("));
+            // Read-only quarantined-current visitor must never reserve a writer on API 35+.
+            assert!(db.contains("null, null, \"quarantined_at_epoch_millis DESC, id DESC\", readOnlyCursor = true"));
+            assert!(db.contains("(isReadOnly || readOnlyCursor)"));
+            assert!(db.contains("val ownsTransaction = !inTransaction() && (!isReadOnly || pinReadOnly)"));
+            assert!(!compaction.contains("readOnlyCursor = true"));
+            let screen = fs::read_to_string(root.join("com/ofairyo/gridtimer/ui/GridTimerScreen.kt"))?;
+            let dock = screen.split_once("private fun HomeNavigationDock(").unwrap().1
+                .split_once("\n}\n").unwrap().0;
+            assert_eq!(dock.matches("CompositingStrategy.Offscreen").count(), 1);
+            assert!(dock.contains("modifier = if (selectedDestination == HomeNavigationDestination.NOTEBOOK)\n            modifier.graphicsLayer {"));
+            assert!(dock.contains("} else modifier,\n        shape = RoundedCornerShape(32.dp)"));
+            assert!(dock.contains("activeCount > 0 && selectedDestination != HomeNavigationDestination.NOTEBOOK"));
+            let sticky = fs::read_to_string(root.join("com/ofairyo/gridtimer/ui/SmartisanNoteUi.kt"))?;
+            assert!(sticky.contains("fun authoredBody(document: NoteDocument)"));
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&root);
+        generated.expect("all production base sources must generate before signing");
     }
 
     #[test]

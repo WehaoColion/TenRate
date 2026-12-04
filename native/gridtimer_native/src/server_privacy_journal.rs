@@ -474,7 +474,7 @@ pub(super) fn publish_initial_journal(temporary: &Path, destination: &Path) -> S
     {
         fs::hard_link(temporary, destination)?;
         fs::remove_file(temporary)?;
-        File::open(
+        fs::File::open(
             destination
                 .parent()
                 .ok_or_else(|| failure("journal has no parent"))?,

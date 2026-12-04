@@ -1,3 +1,5 @@
+// v3.0.2.110 - Retain Markdown derivations across ordinary input; the calculation observes live draft state.
+// v3.0.2.15 - Preserve authored sticky TXT lines in share images; formatted sticky uses its own renderer.
 // v3.0.2.11 - Render knowledge share images from authored Markdown blocks.
 // v2.23.2.41 - Require a painted, nonblank body before accepting share-image raster output.
 // v2.23.2.40 - Render share-image Markdown and formulas before rasterizing the knowledge page body.
@@ -70,6 +72,13 @@ import com.ofairyo.gridtimer.data.presentationDocument
             "private fun buildStaticLayout(text: CharSequence,",
         )?;
 
+        // StaticLayout must measure a body consisting solely of authored
+        // blank lines instead of replacing it with a single space.
+        replace(
+            &mut source,
+            r#"    val safeText = text.ifBlank { " " }"#,
+            r#"    val safeText = text.ifEmpty { " " }"#,
+        )?;
         source.push_str(KNOWLEDGE_SHARE_CONTENT);
         source.push_str(SHARE_IMAGE_HELPER);
         source.push_str(SHARE_RASTER_POLICY);
@@ -144,10 +153,10 @@ import com.ofairyo.gridtimer.data.presentationDocument
 
 const PREVIEW: &str = r####"    // Reading the snapshot map inside derivedStateOf tracks IME text changes.
     // Save-state and transition frames do not reparse the complete Markdown body.
-    val markdownPreviewAvailable by remember(initialDocument, blocks, textFieldStates) {
+    val markdownPreviewAvailable by remember(initialDocument, textFieldStates) {
         derivedStateOf { documentMarkdownPreviewAvailable(initialDocument, blocks, textFieldStates) }
     }
-    val markdownPreviewText by remember(initialDocument, blocks, textFieldStates, markdownPreview) {
+    val markdownPreviewText by remember(initialDocument, textFieldStates, markdownPreview) {
         derivedStateOf {
             if (markdownPreview) documentMarkdownPreviewText(initialDocument, blocks, textFieldStates) else null
         }
@@ -195,10 +204,17 @@ const SAVE_FEEDBACK: &str = r####"    // Block new edits after capturing the exi
 const SHARE_BODY_LAYOUT_BEFORE: &str =
     r####"    val bodyLayout = buildStaticLayout(note.plainContent(), bodyPaint, contentWidth)"####;
 const SHARE_BODY_LAYOUT_AFTER: &str = r####"    val knowledgeMarkdown = knowledgeShareMarkdown(note)
-    val bodyText = knowledgeMarkdown ?: note.plainContent()
+    val stickyBody = stickyShareBody(note)
+    val bodyText = knowledgeMarkdown ?: stickyBody?.text ?: note.plainContent()
     val html = when {
         bodyText.isBlank() -> null
         knowledgeMarkdown != null -> NativeOptimizerBridge.renderAndroidKnowledgeShareHtml(bodyText)
+        stickyBody != null && stickyBody.markdown ->
+            NativeOptimizerBridge.renderAndroidStickyNoteHtml(bodyText, false)
+        // TXT and rich-text plain projections contain authored newlines.
+        // StaticLayout renders each of them, including consecutive blank lines.
+        // Never send sticky TXT through CommonMark's soft-break normalization.
+        stickyBody != null -> null
         else -> NativeOptimizerBridge.renderAndroidAiAnswerHtml(bodyText, false)
     }
     val renderedBody = try {
@@ -241,6 +257,23 @@ const SHARE_BODY_DRAW_AFTER: &str = r####"    if (renderedBody != null) {
     top += bodyHeight + 24f"####;
 
 const KNOWLEDGE_SHARE_CONTENT: &str = r####"
+
+private data class StickyShareBody(val text: String, val markdown: Boolean)
+
+private fun stickyShareBody(note: NoteEntry): StickyShareBody? {
+    if (note.kind != NoteEntryKind.STICKY || note.isEncryptionLocked()) return null
+    val document = note.presentationDocument()
+    val (textBlocks, otherBlocks) = document.blocks.partition { it.type == NoteBlockType.TEXT }
+    val text = if (document.richTextEnabled) {
+        document.richTextPlainText.ifEmpty { document.copy(blocks = textBlocks).plainText() }
+    } else {
+        textBlocks.joinToString("\n\n") { it.text }
+    }.replace("\r\n", "\n").replace('\r', '\n')
+    val summaries = if (otherBlocks.isEmpty()) "" else
+        document.copy(richTextEnabled = false, richTextPlainText = "", blocks = otherBlocks).plainText()
+    val body = if (summaries.isBlank()) text else if (text.isEmpty()) summaries else "$text\n\n$summaries"
+    return StickyShareBody(body, document.markdownEnabled && !document.richTextEnabled)
+}
 
 private fun knowledgeShareMarkdown(note: NoteEntry): String? {
     if (note.kind != NoteEntryKind.DOCUMENT || note.isEncryptionLocked()) return null

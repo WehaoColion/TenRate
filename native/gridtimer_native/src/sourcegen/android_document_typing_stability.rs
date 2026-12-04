@@ -1,3 +1,12 @@
+// v3.0.2.120 - Distinguish activity dispatch from body preview input without consuming any key.
+// v3.0.2.119 - Verify late draft projection in the actual release pipeline, not the early transform fixture.
+// v3.0.2.118 - One live draft snapshot for autosave and explicit document actions.
+// v3.0.2.111 - Measure emulator input at the physical-key boundary and preserve pre-edit undo content.
+// v3.0.2.110 - Read the live field directly at the leaf editor and avoid rebuilding Markdown derivations on each key.
+// v3.0.2.85 - Authorize editor input and merge against live block identity and selection.
+// v3.0.2.65 - Invalidate stale save receipts in the text input event and verify live captured content.
+// v3.0.2.38 - Compose component-local hook and production source-generation regression.
+// v3.0.2.37 - Current editor state owns composition, exact selection evidence, same-instant timer comparison.
 // v3.0.2.13 - Retain exact autosave receipts for the full-entry exit guard.
 //! Android document editing: keep keystrokes stationary and avoid phantom heading blocks.
 //! This Rust source transform runs after the document drag and caret transforms.
@@ -153,6 +162,10 @@ pub fn render(path: &str, input: &str) -> Result<String, String> {
 
 // Apply to the fully assembled editor, after its workspace handoff and restore gates.
 pub fn project_after_debounce(path: &str, source: &mut String) -> Result<(), String> {
+    if path == "com/ofairyo/gridtimer/MainActivity.kt" {
+        replace_once(source, "class MainActivity : AppCompatActivity() {", ACTIVITY_INPUT_AUDIT)?;
+        return Ok(());
+    }
     if path != SCREEN { return Ok(()); }
     let effect = source.find("        if (hierarchyHandedOff || isSavingDraft || pendingRevisionRestore != null) return@LaunchedEffect")
         .ok_or("missing document autosave effect")?;
@@ -161,24 +174,161 @@ pub fn project_after_debounce(path: &str, source: &mut String) -> Result<(), Str
     let end = source[start..].find("    val lastDurableExitDraft = editorSession.lastDurableExitDraft")
         .map(|index| start + index).ok_or("missing document autosave boundary")?;
     source.replace_range(start..end, AUTOSAVE_AND_PREVIEW);
+    // Declare the single live capture before its first caller. Use the
+    // current draft fields, not the last published NoteEntry properties.
+    let effect = source[..start].rfind("    LaunchedEffect(")
+        .ok_or("missing autosave effect for live draft capture")?;
+    source.insert_str(effect, LIVE_DOCUMENT_DRAFT);
     replace_once(source, "import androidx.compose.ui.semantics.semantics\n",
         "import androidx.compose.ui.semantics.semantics\nimport androidx.compose.ui.semantics.testTag\nimport androidx.compose.ui.semantics.testTagsAsResourceId\n")?;
     replace_once(source, "modifier = Modifier.weight(1f).onSizeChanged { editorViewportHeightPx = it.height },",
         "modifier = Modifier.weight(1f).documentSaveReceipt(saveState).onSizeChanged { editorViewportHeightPx = it.height },")?;
     let helper = "private fun NoteDocument.ensureEditableBlocks(): NoteDocument {";
     replace_once(source, helper, &format!(r#"@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifier = semantics {{
+private fun Modifier.documentControlTarget(id: String): Modifier = semantics {{
     testTagsAsResourceId = true
-    testTag = "document_save_${{state.name.lowercase()}}"
+    testTag = id
 }}
 
+private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifier =
+    documentControlTarget("document_save_${{state.name.lowercase()}}")
+
 {helper}"#))?;
+    replace_once(source,
+        r#"DocumentToolbarAction("插入", "＋", accent, onClick = onOpenInsert)"#,
+        r#"DocumentToolbarAction("插入", "＋", accent, modifier = Modifier.documentControlTarget("document_insert"), onClick = onOpenInsert)"#)?;
+    replace_between(source, "private fun DocumentToolbarAction(", "private fun DocumentInsertCommandDialog(",
+        "    enabled: Boolean = true,", "    enabled: Boolean = true,\n    modifier: Modifier = Modifier,")?;
+    replace_between(source, "private fun DocumentToolbarAction(", "private fun DocumentInsertCommandDialog(",
+        "        modifier = Modifier\n", "        modifier = modifier\n")?;
+    replace_between(source, "private fun DocumentInsertCommandDialog(", "private fun DocumentCommandRow(",
+        "modifier = Modifier.weight(1f),",
+        r#"modifier = Modifier.weight(1f).documentControlTarget("document_insert_commands"),"#)?;
+    replace_once(source,
+        "            .clickable(onClick = onClick)\n            .padding(horizontal = 12.dp, vertical = 10.dp),",
+        r#"            .then(if (command.key == "file") Modifier.documentControlTarget("document_insert_file") else Modifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),"#)?;
+    // Read the snapshot-map value at the leaf, not the parent LazyColumn
+    // item invocation. A field invalidation can recompose the BasicTextField
+    // directly and cannot feed it a previously captured parent projection.
+    replace_once(source,
+        "                textFieldState = textFieldStates[block.id] ?: TextFieldValue(block.text),",
+        "                readTextFieldState = { textFieldStates[block.id] ?: TextFieldValue(block.text) },")?;
+    replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
+        "    textFieldState: TextFieldValue,",
+        "    readTextFieldState: () -> TextFieldValue,")?;
+    replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
+        "    val focusWorkspaceKey = LocalNoteMediaWorkspaceKey.current",
+        "    val textFieldState = readTextFieldState()\n    val focusWorkspaceKey = LocalNoteMediaWorkspaceKey.current")?;
+    // Raw Markdown/source text is authoritative. Predictive autocorrection on
+    // Enter previously changed the literal heading (StableHeading -> Stable heading).
+    // Use the Compose 1.6 KeyboardOptions API from the pinned BOM.
+    replace_once(source, "                            value = textFieldState,\n                            onValueChange = onTextChanged,",
+        "                            value = textFieldState,\n                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),\n                            onValueChange = onTextChanged,")?;
+    // The editor owns the latest TextFieldValue; a block's recomposed value is
+    // only a projection. Focus loss must never replay that potentially stale
+    // projection, especially after splitting a block or finishing an IME edit.
+    replace_once(source, "                onFocused = { activeTextBlockId = block.id },",
+        r#"                onFocused = { activeTextBlockId = block.id },
+                onCompositionCommit = {
+                    windowBodyAudit?.blurred(block.id)
+                    if (documentTransitionActive && !isSavingDraft) {
+                        val latest = textFieldStates[block.id]
+                        if (latest?.composition != null) {
+                            textFieldStates[block.id] = latest.copy(composition = null)
+                            updateTextBlock(block.id, latest.text)
+                        }
+                    }
+                },"#)?;
+    // Image insertion and drag reorder legitimately extend the parameter list.
+    // Only the stable focus parameter inside this component owns the new hook.
+    replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
+        "    onFocused: () -> Unit,\n",
+        "    onFocused: () -> Unit,\n    onCompositionCommit: () -> Unit,\n")?;
+    replace_once(source, "                                    } else if (textFieldState.composition != null) {\n                                        onTextChanged(textFieldState.copy(composition = null))\n                                    }",
+        "                                    } else {\n                                        onCompositionCommit()\n                                    }")?;
+    // AndroidComposeView delivers this event before the soft keyboard; both
+    // this callback and the existing post-IME observer always delegate.
+    replace_once(source, "import androidx.compose.ui.input.key.onPreviewKeyEvent",
+        "import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard\nimport androidx.compose.ui.input.key.onPreviewKeyEvent")?;
+    source.push_str(r#"
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.auditBodyBeforeIme(counts: LongArray?): Modifier {
+    if (counts == null) return this
+    return onPreInterceptKeyBeforeSoftKeyboard { event ->
+        val key = event.nativeKeyEvent
+        if (key.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {
+            when (key.action) {
+                android.view.KeyEvent.ACTION_DOWN -> counts[0]++
+                android.view.KeyEvent.ACTION_UP -> counts[1]++
+            }
+        }
+        false
+    }
+}
+"#);
+    // Observe the physical input boundary without consuming or replaying keys.
+    replace_once(source, "                onFocused = { activeTextBlockId = block.id },",
+        "                onFocused = { activeTextBlockId = block.id; windowBodyAudit?.focused(block.id) },\n                preImeKeyCounts = preImeKeyCounts,\n                onNumericKeyDown = { if (auditPhysicalKeys) editorPhysicalKeyDowns[0]++ },")?;
+    replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
+        "    onCompositionCommit: () -> Unit,",
+        "    onCompositionCommit: () -> Unit,\n    preImeKeyCounts: LongArray?,\n    onNumericKeyDown: () -> Unit,")?;
+    replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
+        "                                .onPreviewKeyEvent { event ->",
+        r#"                                .auditBodyBeforeIme(preImeKeyCounts)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown &&
+                                        event.nativeKeyEvent.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {
+                                        onNumericKeyDown()
+                                    }"#)?;
+    replace_once(source,
+        r#"        android.util.Log.i("NoteSaveLatency", "phase=document_exit_requested")"#,
+        r#"        android.util.Log.i("NoteSaveLatency", "phase=document_exit_requested")
+        if (auditPhysicalKeys) android.util.Log.i("NoteSaveLatency",
+            "phase=document_exit_input_boundary numericKeyDowns=${editorPhysicalKeyDowns[0]} " +
+                "bodyFocusedActivityNumericDowns=${windowBodyAudit?.count() ?: -1L} " +
+                "preImeBodyDowns=${preImeKeyCounts?.get(0)} preImeBodyUps=${preImeKeyCounts?.get(1)} " +
+                "bodyFocusSegments=${windowBodyAudit?.segments ?: 0} " +
+                "activitySessionNumericDowns=${com.ofairyo.gridtimer.EmulatorNumericInputAudit.numericDowns - activityInputBaseline}")"#)?;
+    // Hardware Backspace must be authorized by the live editor field, not
+    // the block's last composed selection. Reject events from removed blocks.
+    replace_once(source, "                onMergeBackward = { mergeTextBlockBackward(block.id) },",
+        r#"                onMergeBackward = {
+                    val live = textFieldStates[block.id]
+                    if (!documentTransitionActive || isSavingDraft || live == null ||
+                        live.composition != null || !live.selection.collapsed ||
+                        live.selection.start != 0) false
+                    else mergeTextBlockBackward(block.id)
+                },"#)?;
+    replace_once(source, "                    activeTextBlockId = block.id\n                    val previous = textFieldStates[block.id] ?: TextFieldValue(block.text)",
+        r#"                    // A queued IME callback for a removed block cannot recreate
+                    // its field or switch the active editor back to a dead block.
+                    if (blocks.none { it.id == block.id && it.type == NoteBlockType.TEXT }) return@textChange
+                    activeTextBlockId = block.id
+                    val previous = textFieldStates[block.id] ?: TextFieldValue(block.text)"#)?;
+    // Expose only offsets/length, not contents, via the existing semantics ID
+    // system. The field itself remains the authority for accessibility text.
+    replace_once(source, "                                .onFocusChanged { focusState ->\n                                    caretVisibility.focused = focusState.isFocused",
+        r#"                                .semantics {
+                                    testTag = "document_body_cursor_${textFieldState.selection.start}_${textFieldState.selection.end}_${textFieldState.text.length}_${if (textFieldState.composition == null) "committed" else "composing"}"
+                                }
+                                .onFocusChanged { focusState ->
+                                    caretVisibility.focused = focusState.isFocused"#)?;
     replace_once(source, "encrypted = previewNote.encryption != null,", "encrypted = note.encryption != null,")?;
     replace_between(source, "            DocumentCanvasBlock(", "                active = ",
         "note = previewNote,", "note = note,")?;
     replace_once(source, "    fun ensureTextStates(currentBlocks: List<NoteBlock>) {",
         r#"    val reconciledBlocks = remember(editorSession) { java.util.concurrent.atomic.AtomicReference<List<NoteBlock>?>() }
     val lastTextIndex = remember(editorSession) { intArrayOf(-1) }
+    // Emulator-only aggregate: no key values, text, IDs or per-key logging.
+    val auditPhysicalKeys = remember { com.ofairyo.gridtimer.EmulatorNumericInputAudit.enabled }
+    val editorPhysicalKeyDowns = remember(editorSession) { longArrayOf(0L) }
+    val preImeKeyCounts = remember(editorSession) { if (auditPhysicalKeys) longArrayOf(0L, 0L) else null }
+    val activityInputBaseline = remember(editorSession) { com.ofairyo.gridtimer.EmulatorNumericInputAudit.numericDowns }
+    val windowBodyAudit = remember(editorSession) {
+        if (auditPhysicalKeys) com.ofairyo.gridtimer.EmulatorBodyInputWindow() else null
+    }
 
     fun ensureTextStates(currentBlocks: List<NoteBlock>) {"#)?;
     replace_once(source, "    LaunchedEffect(blocks) {\n        ensureTextStates(blocks)\n    }",
@@ -193,11 +343,91 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         r#"        val cached = lastTextIndex[0]
         val index = if (blocks.getOrNull(cached)?.let { it.id == blockId && it.type == NoteBlockType.TEXT } == true) cached
             else blocks.indexOfFirst { it.id == blockId && it.type == NoteBlockType.TEXT }.also { lastTextIndex[0] = it }"#)?;
+    // The live field is already updated when the text-block callback runs.
+    // Reconstruct the previous committed text for the undo batch; never store
+    // the just-entered text as the state that Undo is supposed to restore.
+    replace_between(source, "    fun updateTextBlock(", "    fun insertBlockAfterActive(",
+        "            pushUndoState()",
+        r#"            val prior = currentDraftState()
+            val committed = blocks[index]
+            val selection = prior.selections[blockId]
+            val previousSelection = TextRange(
+                (selection?.start ?: committed.text.length).coerceIn(0, committed.text.length),
+                (selection?.end ?: committed.text.length).coerceIn(0, committed.text.length)
+            )
+            pushUndoState(prior.copy(
+                blocks = prior.blocks.map { if (it.id == blockId) committed else it },
+                selections = prior.selections + (blockId to previousSelection)
+            ))"#)?;
+    // An IME edit and a previous asynchronous save callback can arrive
+    // before the next composition/effect. Invalidate the old receipt in the
+    // input event itself, not only when the debounce effect starts.
     replace_between(source, "    fun updateTextBlock(", "    fun insertBlockAfterActive(",
         "        blocks = nextBlocks",
-        "        reconciledBlocks.compareAndSet(blocks, nextBlocks)\n        blocks = nextBlocks")?;
+        "        saveRequestGeneration += 1L\n        saveState = DocumentEditorSaveState.SAVING\n        reconciledBlocks.compareAndSet(blocks, nextBlocks)\n        blocks = nextBlocks")?;
+    replace_between(source, "    fun recordTitleChange(", "    fun updateBlock(",
+        "        titleText = nextTitle",
+        "        saveRequestGeneration += 1L\n        saveState = DocumentEditorSaveState.SAVING\n        titleText = nextTitle")?;
     Ok(())
 }
+
+// Counts are main-thread, process-local and emulator-only. No text or individual
+// key values are retained. Activity dispatch is downstream of system/IME
+// routing; it is not proof that every injected key reached the app window.
+const ACTIVITY_INPUT_AUDIT: &str = r#"internal object EmulatorNumericInputAudit {
+    val enabled = android.os.Build.HARDWARE == "ranchu" || android.os.Build.HARDWARE == "goldfish"
+    var numericDowns: Long = 0L
+        private set
+
+    fun observe(event: android.view.KeyEvent) {
+        if (enabled && event.action == android.view.KeyEvent.ACTION_DOWN &&
+            event.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {
+            numericDowns++
+        }
+    }
+}
+
+// Per-editor focus intervals exclude title digits and other windows when the
+// body is not focused. A late blur from another block cannot close this one.
+internal class EmulatorBodyInputWindow {
+    private var owner: String? = null
+    private var start: Long = 0L
+    private var total: Long = 0L
+    var segments: Int = 0
+        private set
+
+    fun focused(block: String) {
+        if (owner == block) return
+        if (owner != null) total += EmulatorNumericInputAudit.numericDowns - start
+        owner = block
+        start = EmulatorNumericInputAudit.numericDowns
+        segments++
+    }
+
+    fun blurred(block: String) {
+        if (owner != block) return
+        total += EmulatorNumericInputAudit.numericDowns - start
+        owner = null
+    }
+
+    fun count(): Long = total + if (owner == null) 0L else EmulatorNumericInputAudit.numericDowns - start
+}
+
+class MainActivity : AppCompatActivity() {
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        EmulatorNumericInputAudit.observe(event)
+        return super.dispatchKeyEvent(event)
+    }
+"#;
+
+const LIVE_DOCUMENT_DRAFT: &str = r#"    fun captureLiveDocumentDraft(): NoteEntry {
+        val base = latestNote
+        val document = base.document.copy(markdownEnabled = markdownEnabled, blocks = materializedTextBlocks().ifEmpty { listOf(NoteBlock(type = NoteBlockType.TEXT)) })
+        return base.copy(title = titleText, document = document, accentSeed = accentSeed,
+            pinned = pinned, folderId = folderId)
+    }
+
+"#;
 
 const AUTOSAVE_AND_PREVIEW: &str = r#"        val entry = editorSession.initialContentSnapshot
         if (saveRequestGeneration == 0L && editorSession.canLeaveUnmodified(
@@ -212,11 +442,15 @@ const AUTOSAVE_AND_PREVIEW: &str = r#"        val entry = editorSession.initialC
         delay(520L)
         if (hierarchyHandedOff || isSavingDraft || pendingRevisionRestore != null ||
             generation != saveRequestGeneration || viewModel.currentWorkspaceKey() != editorWorkspaceKey) return@LaunchedEffect
-        val base = latestNote
-        val document = base.document.copy(markdownEnabled = markdownEnabled, blocks = blocks.ifEmpty { listOf(NoteBlock(type = NoteBlockType.TEXT)) })
-        val draft = base.copy(title = titleText, document = document, accentSeed = accentSeed, pinned = pinned)
+        val draft = captureLiveDocumentDraft()
+        // A generation alone cannot prove the live draft still matches the
+        // captured entry (e.g. another UI mutation before its effect runs).
+        fun capturedContentStillCurrent(): Boolean =
+            titleText == draft.title && accentSeed == draft.accentSeed &&
+                pinned == draft.pinned && markdownEnabled == draft.document.markdownEnabled &&
+                folderId == draft.folderId && materializedTextBlocks() == draft.document.blocks
         val nextNote = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            draft.copy(content = document.toStorageContent())
+            draft.copy(content = draft.document.toStorageContent())
         }
         if (hierarchyHandedOff || isSavingDraft || pendingRevisionRestore != null ||
             generation != saveRequestGeneration || viewModel.currentWorkspaceKey() != editorWorkspaceKey) return@LaunchedEffect
@@ -224,6 +458,7 @@ const AUTOSAVE_AND_PREVIEW: &str = r#"        val entry = editorSession.initialC
             onDurableEpoch = { epoch ->
                 if (editorSaveCallbackActive.get() && !isSavingDraft && !hierarchyHandedOff &&
                     pendingRevisionRestore == null && generation == saveRequestGeneration &&
+                    capturedContentStillCurrent() &&
                     viewModel.currentWorkspaceKey() == editorWorkspaceKey &&
                     editorSession.exitSaveGate.recordAutosaveReceipt(epoch, viewModel.noteMutationEpoch())) {
                     editorSession.lastDurableExitDraft.value = nextNote
@@ -231,7 +466,7 @@ const AUTOSAVE_AND_PREVIEW: &str = r#"        val entry = editorSession.initialC
             }
         ) { saved ->
             if (editorSaveCallbackActive.get() && viewModel.currentWorkspaceKey() == editorWorkspaceKey &&
-                generation == saveRequestGeneration) {
+                generation == saveRequestGeneration && capturedContentStillCurrent()) {
                 saveState = if (saved) DocumentEditorSaveState.LOCAL_SAVED else DocumentEditorSaveState.FAILED
             }
         }
@@ -240,10 +475,8 @@ const AUTOSAVE_AND_PREVIEW: &str = r#"        val entry = editorSession.initialC
     val editorAccent = accentFor(accentSeed)
     val previewNote by remember(editorSession) {
         derivedStateOf {
-            val base = latestNote
-            val document = base.document.copy(markdownEnabled = markdownEnabled, blocks = blocks)
-            base.copy(title = titleText, content = document.toStorageContent(), document = document,
-                accentSeed = accentSeed, pinned = pinned)
+            val draft = captureLiveDocumentDraft()
+            draft.copy(content = draft.document.toStorageContent())
         }
     }
 "#;
@@ -295,6 +528,10 @@ mod tests {
         assert!(output.contains(".heightIn(min = 36.dp)"));
         assert!(output.contains("height = if (block.type == NoteBlockType.TEXT) 30.dp else 44.dp"));
         assert!(!output.contains(".animateItemPlacement()"));
+        // Late draft projection requires workspace handoff and restore gates.
+        // Its contract is verified against the actual generated release editor
+        // by production_base_source_pipeline_generates_release_editor_and_database.
+        // This fixture deliberately covers only the early typing transform.
         assert_eq!(render("other.kt", &output).unwrap(), output);
         assert!(render(SCREEN, &output).is_err());
     }

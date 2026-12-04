@@ -1,3 +1,4 @@
+// v3.0.2.104 - Retain a bounded WebView export receipt and recover missed IPC delivery.
 // v2.22.47 - Copy and export selected note versions as text or a generated PNG.
 
 #[derive(Default)]
@@ -7,6 +8,10 @@ struct NoteImageExport {
     workspace: String,
     started: Option<Instant>,
     receiver: Option<mpsc::Receiver<String>>,
+    #[cfg(target_os = "windows")]
+    receipt_sender: Option<mpsc::Sender<String>>,
+    #[cfg(target_os = "windows")]
+    last_receipt_probe: Option<Instant>,
     #[cfg(target_os = "windows")]
     view: Option<wry::WebView>,
     #[cfg(target_os = "windows")]
@@ -42,7 +47,16 @@ fn note_image_page(html: &str) -> String {
     // Only embedded, verified images are loaded. Output has a bounded pixel area.
     format!(
         r##"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-note-export'; img-src data:; font-src data:; style-src 'unsafe-inline'"></head><body><style id="math-font-css">{math_css}</style><script nonce="note-export">{math_js}</script><script nonce="note-export">
-    (async()=>{{try{{
+    (async()=>{{
+    // Persist the terminal result inside this isolated page before notifying Rust.
+    // A missing or late IPC bridge must not discard a completed render.
+    const publish=(result)=>{{
+      let receipt=JSON.stringify(result);
+      if(receipt.length>48*1024*1024)receipt=JSON.stringify({{error:'长图文件超过上限'}});
+      window.__tenrateNoteExportReceipt=receipt;
+      try{{window.ipc?.postMessage(receipt);}}catch(_){{}}
+    }};
+    try{{
     const doc=new DOMParser().parseFromString({data},'text/html');
     doc.querySelectorAll('script,style,nav').forEach(x=>x.remove());
     doc.querySelectorAll('br').forEach(x=>x.replaceWith(doc.createTextNode('\n')));
@@ -110,8 +124,8 @@ fn note_image_page(html: &str) -> String {
     await walk(root);c.width=width;c.height=Math.ceil(y+64);
     g.fillStyle='#fffdf7';g.fillRect(0,0,c.width,c.height);g.textBaseline='top';g.fillStyle='#242424';
     for(const op of ops){{if(op.img)g.drawImage(op.img,pad,op.y,op.w,op.h);else{{g.font=op.font;g.fillText(op.text,pad,op.y);}}}}
-    window.ipc.postMessage(JSON.stringify({{png:c.toDataURL('image/png').split(',')[1]}}));
-    }}catch(e){{window.ipc.postMessage(JSON.stringify({{error:String(e.message||e)}}));}}}})();
+    publish({{png:c.toDataURL('image/png').split(',')[1]}});
+    }}catch(e){{publish({{error:String(e.message||e)}});}}}})();
     </script></body></html>"##
     )
 }
@@ -308,14 +322,6 @@ impl TimerWindowsClient {
             return;
         }
         let export = &mut self.desktop_ui.parity.image_export;
-        if export
-            .started
-            .is_some_and(|t| t.elapsed() > Duration::from_secs(45))
-        {
-            *export = NoteImageExport::default();
-            self.status = "长图生成超时，可重试或导出 HTML".into();
-            return;
-        }
         if let Some(raw) = export.receiver.as_ref().and_then(|r| r.try_recv().ok()) {
             let path = export.path.clone().unwrap();
             let result = decode_note_image(&raw).and_then(|bytes| {
@@ -336,9 +342,42 @@ impl TimerWindowsClient {
             }
             return;
         }
+        if export
+            .started
+            .is_some_and(|t| t.elapsed() > Duration::from_secs(45))
+        {
+            *export = NoteImageExport::default();
+            self.status = "长图生成超时，可重试或导出 HTML".into();
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if let (Some(view), Some(sender)) = (&export.view, &export.receipt_sender) {
+            // IPC is the fast path; periodically recover a retained receipt
+            // through WebView2's independent script-result channel.
+            if export.started.is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+                && export.last_receipt_probe.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+            {
+                export.last_receipt_probe = Some(Instant::now());
+                let sender = sender.clone();
+                let repaint = ctx.clone();
+                let result = view.evaluate_script_with_callback(
+                    "window.__tenrateNoteExportReceipt ?? null",
+                    move |value| {
+                        if let Ok(Some(receipt)) = serde_json::from_str::<Option<String>>(&value) {
+                            let _ = sender.send(receipt);
+                            repaint.request_repaint();
+                        }
+                    },
+                );
+                if let Err(error) = result {
+                    append_client_runtime_log(&format!("NOTE_PNG_RECEIPT_PROBE_FAILED {error}"));
+                }
+            }
+        }
         #[cfg(target_os = "windows")]
         if let Some(page) = export.page.take() {
             let (tx, rx) = mpsc::channel();
+            let receipt_sender = tx.clone();
             let repaint = ctx.clone();
             let cache = self
                 .state_path
@@ -379,14 +418,22 @@ impl TimerWindowsClient {
                 .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
                 .with_download_started_handler(|_, _| false)
                 .with_ipc_handler(move |request| {
+                    if request.uri().host() != Some("note-export.localhost")
+                        && request.uri().scheme_str() != Some("note-export")
+                    {
+                        return;
+                    }
                     append_client_runtime_log(&format!(
                         "NOTE_PNG_RECEIVED bytes={}",
                         request.body().len()
                     ));
-                    if request.body().len() <= 48 * 1024 * 1024 {
-                        let _ = tx.send(request.body().clone());
-                        repaint.request_repaint();
-                    }
+                    let receipt = if request.body().len() <= 48 * 1024 * 1024 {
+                        request.body().clone()
+                    } else {
+                        json!({"error": "长图文件超过上限"}).to_string()
+                    };
+                    let _ = tx.send(receipt);
+                    repaint.request_repaint();
                 })
                 .build_as_child(frame);
             match built {
@@ -394,6 +441,7 @@ impl TimerWindowsClient {
                     export.view = Some(view);
                     export.context = Some(context);
                     export.receiver = Some(rx);
+                    export.receipt_sender = Some(receipt_sender);
                 }
                 Err(e) => {
                     *export = NoteImageExport::default();

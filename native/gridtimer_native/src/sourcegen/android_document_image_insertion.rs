@@ -106,7 +106,7 @@ pub fn render(path: &str, original: &str) -> Result<String, String> {
                     }"####,
         r####"                        DocumentInlineField(
                             value = block.caption,
-                            placeholder = "添加图片说明",
+                            placeholder = "添加附件说明",
                             onValueChange = onCaptionChanged
                         )
                         Text(
