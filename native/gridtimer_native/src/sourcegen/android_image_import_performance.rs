@@ -303,6 +303,7 @@ internal fun NoteEntry.withImportedImageAttachment(
             onImported(if (currentWorkspaceKey() == expectedWorkspaceKey) imported else null)"####)?;
         }
         "com/ofairyo/gridtimer/ui/NoteMediaUi.kt" => {
+            replace_once(&mut source, "import androidx.compose.foundation.Image\n", "import androidx.compose.foundation.Image\nimport androidx.compose.foundation.gestures.transformable\nimport androidx.compose.ui.graphics.graphicsLayer\nimport androidx.compose.ui.layout.onSizeChanged\nimport kotlinx.coroutines.flow.collect\n")?;
             replace_once(&mut source, r####"    val workspaceKey = LocalNoteMediaWorkspaceKey.current
     val bitmap = rememberAttachmentBitmap(workspaceKey, attachment, maxDimension = 680)"####, r####"    val workspaceKey = LocalNoteMediaWorkspaceKey.current
     if (attachment.kind != NoteAttachmentKind.IMAGE) {
@@ -400,8 +401,190 @@ internal fun NoteEntry.withImportedImageAttachment(
         }
         _ => {}
     }
+    if path == "com/ofairyo/gridtimer/ui/NoteMediaUi.kt" {
+        replace_once(&mut source, "    val scope = rememberCoroutineScope()\n    val initialPage", r####"    val scope = rememberCoroutineScope()
+    val pdfSelection = androidx.compose.runtime.remember(workspaceKey, note?.id) {
+        androidx.compose.runtime.mutableStateOf<NoteAttachment?>(null)
+    }
+    val selectedPdf = pdfSelection.value
+    if (selectedPdf != null && note?.encryption == null && attachments.contains(selectedPdf)) {
+        LocalPdfAttachmentReader(context, workspaceKey, selectedPdf) { pdfSelection.value = null }
+        return
+    }
+    val initialPage"####)?;
+        replace_once(&mut source, r####"text = "第 ${pagerState.currentPage.coerceIn(0, attachments.lastIndex) + 1} 张，共 ${attachments.size} 张","####, r####"text = "附件 ${pagerState.currentPage.coerceIn(0, attachments.lastIndex) + 1} / ${attachments.size}","####)?;
+        replace_once(&mut source, r####"if (!attachment.isKnowledgeWordDocument()) Text("使用下方打开文件按钮")"####, r####"if (attachment.isLocalPdfDocument()) Text("在应用内阅读 PDF")
+                                else if (!attachment.isKnowledgeWordDocument()) Text("使用下方打开文件按钮")"####)?;
+        replace_once(&mut source, r####"                    } else if (currentAttachment.kind != NoteAttachmentKind.IMAGE) {
+                        PhysicalButton("####, r####"                    } else if (currentAttachment.isLocalPdfDocument()) {
+                        if (note?.encryption == null) PhysicalButton(
+                            label = "打开文件", icon = Icons.Rounded.Collections,
+                            accent = accentFor("green"), filled = false,
+                            modifier = Modifier.weight(1f),
+                            onClick = { pdfSelection.value = currentAttachment }
+                        )
+                    } else if (currentAttachment.kind != NoteAttachmentKind.IMAGE) {
+                        PhysicalButton("####)?;
+        replace_once(&mut source, "@Composable\nprivate fun rememberAttachmentBitmap(", &format!("{}@Composable\nprivate fun rememberAttachmentBitmap(", LOCAL_PDF_READER))?;
+    }
     Ok(source)
 }
+
+const LOCAL_PDF_READER: &str = r####"
+private fun NoteAttachment.isLocalPdfDocument(): Boolean =
+    kind != NoteAttachmentKind.IMAGE &&
+        (mimeType.substringBefore(';').trim().equals("application/pdf", ignoreCase = true) ||
+            displayName.endsWith(".pdf", ignoreCase = true))
+
+private data class LocalPdfPage(val index: Int, val count: Int, val image: ImageBitmap)
+
+@Composable
+private fun LocalPdfAttachmentReader(context: Context, workspaceKey: String,
+    attachment: NoteAttachment, onClose: () -> Unit) {
+    val requested = androidx.compose.runtime.remember(workspaceKey, attachment) {
+        androidx.compose.runtime.mutableStateOf(0)
+    }
+    val count = androidx.compose.runtime.remember(workspaceKey, attachment) {
+        androidx.compose.runtime.mutableStateOf(0)
+    }
+    val page = androidx.compose.runtime.remember(workspaceKey, attachment) {
+        androidx.compose.runtime.mutableStateOf<LocalPdfPage?>(null)
+    }
+    val failure = androidx.compose.runtime.remember(workspaceKey, attachment) {
+        androidx.compose.runtime.mutableStateOf<String?>(null)
+    }
+    val retry = androidx.compose.runtime.remember(workspaceKey, attachment) {
+        androidx.compose.runtime.mutableStateOf(0)
+    }
+    val zoom = androidx.compose.runtime.remember(requested.value) { androidx.compose.runtime.mutableStateOf(1f) }
+    val pan = androidx.compose.runtime.remember(requested.value) {
+        androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Offset.Zero)
+    }
+    val viewport = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val gesture = androidx.compose.foundation.gestures.rememberTransformableState { magnification, movement, _ ->
+        val next = (zoom.value * magnification).coerceIn(1f, 4f)
+        val maxX = viewport.value.width * (next - 1f) / 2f
+        val maxY = viewport.value.height * (next - 1f) / 2f
+        zoom.value = next
+        pan.value = androidx.compose.ui.geometry.Offset(
+            (pan.value.x + movement.x).coerceIn(-maxX, maxX),
+            (pan.value.y + movement.y).coerceIn(-maxY, maxY))
+    }
+    LaunchedEffect(workspaceKey, attachment, retry.value) {
+        var renderer: android.graphics.pdf.PdfRenderer? = null
+        page.value = null
+        count.value = 0
+        failure.value = null
+        try {
+            withContext(Dispatchers.IO) {
+                // Verify the private workspace attachment before opening the read-only
+                // descriptor. Never grant a URI or dispatch an external activity.
+                val file = NoteMediaStore.verifiedAttachmentFile(context, workspaceKey, attachment)
+                    ?: throw java.io.FileNotFoundException("Missing or unverified attachment")
+                val fd = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                try {
+                    renderer = android.graphics.pdf.PdfRenderer(fd)
+                } catch (error: Exception) {
+                    runCatching { fd.close() }
+                    throw error
+                }
+            }
+            val source = checkNotNull(renderer)
+            count.value = withContext(Dispatchers.IO) { source.pageCount }
+            check(count.value > 0)
+            requested.value = requested.value.coerceIn(0, count.value - 1)
+            androidx.compose.runtime.snapshotFlow { requested.value }.collect { index ->
+                // Only the requested page is rendered. The previous bitmap becomes
+                // collectible on replacement; there is no document-sized bitmap cache.
+                page.value = withContext(Dispatchers.IO) {
+                    source.openPage(index).use { opened ->
+                        check(opened.width > 0 && opened.height > 0)
+                        val scale = 2048f / maxOf(opened.width, opened.height)
+                        val width = (opened.width * scale).roundToInt().coerceAtLeast(1)
+                        val height = (opened.height * scale).roundToInt().coerceAtLeast(1)
+                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        bitmap.eraseColor(android.graphics.Color.WHITE)
+                        opened.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        LocalPdfPage(index, source.pageCount, bitmap.asImageBitmap())
+                    }
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: java.io.FileNotFoundException) {
+            failure.value = "文件缺失或完整性校验失败，请重新导入。"
+        } catch (_: SecurityException) {
+            failure.value = "无法读取此 PDF，文件可能受密码或权限保护。"
+        } catch (_: Exception) {
+            failure.value = "无法解析或渲染此 PDF，请检查文件是否损坏。"
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                renderer?.close()
+            }
+        }
+    }
+    Dialog(onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(attachment.displayName, style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (count.value > 0) Text("第 "+(requested.value + 1)+" 页，共 "+count.value+" 页",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    androidx.compose.material3.TextButton(onClick = onClose) { Text("关闭 PDF") }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant).onSizeChanged { viewport.value = it },
+                    contentAlignment = Alignment.Center) {
+                    val problem = failure.value
+                    val current = page.value?.takeIf { it.index == requested.value }
+                    when {
+                        problem != null -> Column(Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(problem)
+                            androidx.compose.material3.TextButton(onClick = { retry.value++ }) { Text("重试") }
+                        }
+                        current == null -> CircularProgressIndicator()
+                        else -> Image(current.image,
+                            contentDescription = "PDF 第 "+(current.index + 1)+" 页，共 "+current.count+" 页",
+                            modifier = Modifier.fillMaxSize().transformable(gesture).graphicsLayer {
+                                scaleX = zoom.value; scaleY = zoom.value
+                                translationX = pan.value.x; translationY = pan.value.y
+                            }, contentScale = ContentScale.Fit)
+                    }
+                }
+                if (failure.value == null && count.value > 0) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.TextButton(enabled = requested.value > 0,
+                            onClick = { requested.value = 0 }) { Text("首页") }
+                        androidx.compose.material3.TextButton(enabled = requested.value > 0,
+                            onClick = { requested.value-- }) { Text("上一页") }
+                        androidx.compose.material3.TextButton(enabled = requested.value + 1 < count.value,
+                            onClick = { requested.value++ }) { Text("下一页") }
+                        androidx.compose.material3.TextButton(enabled = requested.value + 1 < count.value,
+                            onClick = { requested.value = count.value - 1 }) { Text("末页") }
+                    }
+                    if (count.value > 1) {
+                        val position = androidx.compose.runtime.remember(requested.value) {
+                            androidx.compose.runtime.mutableStateOf(requested.value.toFloat())
+                        }
+                        androidx.compose.material3.Slider(value = position.value,
+                            onValueChange = { position.value = it },
+                            onValueChangeFinished = { requested.value = position.value.roundToInt().coerceIn(0, count.value - 1) },
+                            valueRange = 0f..(count.value - 1).toFloat())
+                    }
+                }
+            }
+        }
+    }
+}
+
+"####;
 
 const IMAGE_PERSIST: &str = r####"    // One recovery-journal cleanup per picker batch, only after a successful
     // same-workspace snapshot. Failed/superseded commits retain journals.

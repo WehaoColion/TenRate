@@ -205,6 +205,14 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.27",
+        updatedAt = "",
+        summary = "知识页 PDF 附件内置阅读",
+        sections = listOf(AndroidUpdateSection("PDF 文档", listOf(
+            "校验本地附件后直接在应用中逐页渲染，支持缩放、翻页及跳转，不依赖第三方阅读器；区分附件校验、权限和解析失败。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.26",
         updatedAt = "",
         summary = "从知识页插入菜单定位上传文件操作",

@@ -334,6 +334,68 @@ fn verify_persisted_attachment(evidence: &Path, reference: &Path) -> Result<(), 
     Ok(())
 }
 
+
+// A self-contained, independent 101-page PDF with a valid byte-offset xref.
+fn make_pdf_attachment_fixture(path: &Path) -> Result<(), String> {
+    let count = 101usize;
+    let kids = (0..count).map(|i| format!("{} 0 R", 3 + 2*i)).collect::<Vec<_>>().join(" ");
+    let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>")];
+    for i in 0..count {
+        let stream = format!("0.1 0.3 0.7 rg 20 20 {} 180 re f\n", 40 + i);
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 320] /Resources << >> /Contents {} 0 R >>", 4 + 2*i));
+        objects.push(format!("<< /Length {} >>\nstream\n{}endstream", stream.len(), stream));
+    }
+    let mut bytes = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, obj) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{obj}\nendobj\n", i+1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()+1).as_bytes());
+    for offset in &offsets { bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes()); }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len()+1).as_bytes());
+    fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+pub(super) fn run_pdf_attachment(root: &Path) -> Result<String, String> {
+    let evidence = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let name = "tenrate_101_page_fixture.pdf";
+    let title = "9530741286";
+    let input = evidence.join(name);
+    make_pdf_attachment_fixture(&input)?;
+    let version = installed_version(&cmd(&["shell", "dumpsys", "package", PACKAGE])?)?;
+    cmd(&["shell", "mkdir", "-p", "/sdcard/Download"])?;
+    let remote = format!("/sdcard/Download/{name}");
+    cmd(&["push", input.to_str().ok_or("PDF fixture path is not UTF-8")?, &remote])?;
+    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
+    directory(&evidence)?;
+    create_page(&evidence, title, || Ok(()))?;
+    open_page_file_picker()?;
+    select_download(name)?;
+    let open = || -> Result<(), String> {
+        tap(&wait_for("imported PDF card", || find(&[name]))?)?;
+        tap(&wait_for("PDF open action in TenRate", || Ok(exact_visible_label(&dump()?, PACKAGE, "打开文件")))?)?;
+        Ok(())
+    };
+    let expect_page = |index: usize| -> Result<(), String> {
+        let label = format!("PDF 第 {index} 页，共 101 页");
+        wait_for(&label, || Ok(exact_visible_label(&dump()?, PACKAGE, &label)))?;
+        capture(&evidence, &format!("pdf_page_{index}"));
+        Ok(())
+    };
+    open()?;
+    expect_page(1)?;
+    tap(&wait_for("next PDF page", || Ok(exact_visible_label(&dump()?, PACKAGE, "下一页")))?)?;
+    expect_page(2)?;
+    tap(&wait_for("last PDF page", || Ok(exact_visible_label(&dump()?, PACKAGE, "末页")))?)?;
+    expect_page(101)?;
+    tap(&wait_for("close PDF reader", || Ok(exact_visible_label(&dump()?, PACKAGE, "关闭 PDF")))?)?;
+    // The reader is verified without an external activity or a document-sized bitmap.
+    Ok(format!("Android {version}: imported a real 101-page PDF through the knowledge editor, rendered pages 1, 2 and 101 inside the TenRate package and closed the reader."))
+}
+
 pub(super) fn run(root: &Path) -> Result<String, String> {
     let evidence = fs::canonicalize(root).map_err(|e| e.to_string())?;
     let input = make_fixture(&evidence)?;

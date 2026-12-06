@@ -1622,6 +1622,8 @@ fn main() {
         storage_growth(&path)
     } else if mode.as_deref() == Some("--storage-migration") {
         android_storage_migration_probe::run(&path)
+    } else if mode.as_deref() == Some("--pdf-attachment") {
+        android_word_acceptance::run_pdf_attachment(&path)
     } else if mode.as_deref() == Some("--word") {
         android_word_acceptance::run(&path)
     } else if mode.as_deref() == Some("--sticky-newlines") {

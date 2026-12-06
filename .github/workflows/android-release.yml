@@ -429,6 +429,9 @@ jobs:
             adb install -r signed_apk/tenfold_v*.apk
             adb push readback_probe/android_history_fixture /data/local/tmp/tenrate_history_readback
             test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
+            test "${{ matrix.history }}" != baseline || ./knowledge_save_probe pdf_attachment_evidence --pdf-attachment || touch pdf_attachment_failed
+            test "${{ matrix.history }}" != baseline || adb shell pm clear com.ofairyo.gridtimer
+            test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             test "${{ matrix.history }}" != baseline || ./knowledge_save_probe word_evidence --word || touch word_failed
             test "${{ matrix.history }}" != baseline || adb shell pm clear com.ofairyo.gridtimer
             ./document_typing_probe document_typing_evidence || touch document_typing_failed
@@ -445,6 +448,7 @@ jobs:
             test ! -f document_typing_failed
             test ! -f sticky_newlines_failed
             test ! -f knowledge_save_failed
+            test ! -f pdf_attachment_failed
             test ! -f word_failed
             test ! -f migration_failed
             test "${{ matrix.history }}" != baseline || test -s migration_evidence/verified_complete.txt
@@ -453,6 +457,7 @@ jobs:
         shell: bash
         run: |
           if test -f migration_evidence/report.md; then cat migration_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if test -f pdf_attachment_evidence/report.md; then cat pdf_attachment_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
           if test -f word_evidence/report.md; then cat word_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
           if test -f document_typing_evidence/report.md; then cat document_typing_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
           if test -f sticky_newline_evidence/report.md; then cat sticky_newline_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
@@ -467,6 +472,7 @@ jobs:
         with:
           name: android-knowledge-save-and-typing-api${{ matrix.api }}-${{ matrix.history }}-${{ github.sha }}
           path: |
+            pdf_attachment_evidence/
             word_evidence/
             migration_evidence/
             document_typing_evidence/
