@@ -53,6 +53,7 @@ const MOTION_PROBE: &str = include_str!("android_knowledge_motion_probe.rs");
 #[path = "android_save_exit_policy.rs"]
 mod android_save_exit_policy;
 const SAVE_PROBE: &str = include_str!("android_knowledge_save_probe.rs");
+const PDF_MEDIA_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_image_import_performance.rs");
 
 
 fn require_release_index_head(index: &str, version: &str) -> Result<(), String> {
@@ -343,7 +344,22 @@ fn require_snapshot_write_retry(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn require_pdf_semantics_opt_in(source: &str) -> Result<(), String> {
+    // Compose requires a scoped opt-in for testTagsAsResourceId. The previous
+    // candidate compiled the Rust generator but failed compileReleaseKotlin.
+    let reader = source.split_once("const LOCAL_PDF_READER: &str")
+        .map(|(_, rest)| rest).ok_or("Missing local PDF reader source")?;
+    let target = reader.split_once("private fun Modifier.localPdfTarget(")
+        .ok_or("Use the scoped localPdfTarget helper for PDF controls")?;
+    if !target.0.trim_end().ends_with("@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)")
+        || !target.1.starts_with("id: String): Modifier = semantics {\n    testTagsAsResourceId = true\n    testTag = id\n}") {
+        return Err("PDF resource IDs require @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class) on localPdfTarget; do not remove the resource IDs or globally suppress the experimental API".into());
+    }
+    Ok(())
+}
+
 fn check_repository() -> Result<(), String> {
+    require_pdf_semantics_opt_in(PDF_MEDIA_SOURCE)?;
     require_history_reclaim_gate(WORKFLOW, HISTORY_MIGRATION_SOURCE)?;
     require_device_history_readback(WORKFLOW, SAVE_PROBE)?;
     ANDROID_RELEASE.require_history_head(HISTORY)?;
@@ -384,6 +400,18 @@ mod tests {
     use super::*;
     use android_release_identity::parse_android_release;
     use android_directory_evidence::prove_directory;
+
+    #[test]
+    fn historical_pdf_resource_id_without_scoped_opt_in_is_rejected() {
+        assert!(require_pdf_semantics_opt_in(PDF_MEDIA_SOURCE).is_ok());
+        let historical = PDF_MEDIA_SOURCE.replace(
+            "@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)\nprivate fun Modifier.localPdfTarget",
+            "private fun Modifier.localPdfTarget");
+        assert_ne!(historical, PDF_MEDIA_SOURCE);
+        assert!(require_pdf_semantics_opt_in(&historical).unwrap_err().contains("require @OptIn"));
+        let no_ids = PDF_MEDIA_SOURCE.replace("testTagsAsResourceId = true", "testTagsAsResourceId = false");
+        assert!(require_pdf_semantics_opt_in(&no_ids).is_err());
+    }
 
     #[test]
     fn both_baselines_must_reach_actual_physical_reclaim() {

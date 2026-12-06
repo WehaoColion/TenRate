@@ -439,6 +439,7 @@ private fun NoteAttachment.isLocalPdfDocument(): Boolean =
 private data class LocalPdfPage(val index: Int, val count: Int, val image: ImageBitmap)
 
 // Control identity is independent of translated labels and image content descriptions.
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun Modifier.localPdfTarget(id: String): Modifier = semantics {
     testTagsAsResourceId = true
     testTag = id
