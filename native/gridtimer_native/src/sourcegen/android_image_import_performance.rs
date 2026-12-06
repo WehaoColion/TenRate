@@ -303,7 +303,7 @@ internal fun NoteEntry.withImportedImageAttachment(
             onImported(if (currentWorkspaceKey() == expectedWorkspaceKey) imported else null)"####)?;
         }
         "com/ofairyo/gridtimer/ui/NoteMediaUi.kt" => {
-            replace_once(&mut source, "import androidx.compose.foundation.Image\n", "import androidx.compose.foundation.Image\nimport androidx.compose.foundation.gestures.transformable\nimport androidx.compose.ui.graphics.graphicsLayer\nimport androidx.compose.ui.layout.onSizeChanged\nimport kotlinx.coroutines.flow.collect\n")?;
+            replace_once(&mut source, "import androidx.compose.foundation.Image\n", "import androidx.compose.foundation.Image\nimport androidx.compose.foundation.gestures.transformable\nimport androidx.compose.ui.graphics.graphicsLayer\nimport androidx.compose.ui.layout.onSizeChanged\nimport androidx.compose.ui.semantics.semantics\nimport androidx.compose.ui.semantics.testTag\nimport androidx.compose.ui.semantics.testTagsAsResourceId\nimport kotlinx.coroutines.flow.collect\n")?;
             replace_once(&mut source, r####"    val workspaceKey = LocalNoteMediaWorkspaceKey.current
     val bitmap = rememberAttachmentBitmap(workspaceKey, attachment, maxDimension = 680)"####, r####"    val workspaceKey = LocalNoteMediaWorkspaceKey.current
     if (attachment.kind != NoteAttachmentKind.IMAGE) {
@@ -420,7 +420,7 @@ internal fun NoteEntry.withImportedImageAttachment(
                         if (note?.encryption == null) PhysicalButton(
                             label = "打开文件", icon = Icons.Rounded.Collections,
                             accent = accentFor("green"), filled = false,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).localPdfTarget("local_pdf_open"),
                             onClick = { pdfSelection.value = currentAttachment }
                         )
                     } else if (currentAttachment.kind != NoteAttachmentKind.IMAGE) {
@@ -437,6 +437,12 @@ private fun NoteAttachment.isLocalPdfDocument(): Boolean =
             displayName.endsWith(".pdf", ignoreCase = true))
 
 private data class LocalPdfPage(val index: Int, val count: Int, val image: ImageBitmap)
+
+// Control identity is independent of translated labels and image content descriptions.
+private fun Modifier.localPdfTarget(id: String): Modifier = semantics {
+    testTagsAsResourceId = true
+    testTag = id
+}
 
 @Composable
 private fun LocalPdfAttachmentReader(context: Context, workspaceKey: String,
@@ -535,7 +541,8 @@ private fun LocalPdfAttachmentReader(context: Context, workspaceKey: String,
                         if (count.value > 0) Text("第 "+(requested.value + 1)+" 页，共 "+count.value+" 页",
                             style = MaterialTheme.typography.bodySmall)
                     }
-                    androidx.compose.material3.TextButton(onClick = onClose) { Text("关闭 PDF") }
+                    androidx.compose.material3.TextButton(modifier = Modifier.localPdfTarget("local_pdf_close"),
+                        onClick = onClose) { Text("关闭 PDF") }
                 }
                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant).onSizeChanged { viewport.value = it },
@@ -551,22 +558,29 @@ private fun LocalPdfAttachmentReader(context: Context, workspaceKey: String,
                         current == null -> CircularProgressIndicator()
                         else -> Image(current.image,
                             contentDescription = "PDF 第 "+(current.index + 1)+" 页，共 "+current.count+" 页",
-                            modifier = Modifier.fillMaxSize().transformable(gesture).graphicsLayer {
+                            modifier = Modifier.fillMaxSize().localPdfTarget("local_pdf_page_${current.index + 1}").transformable(gesture).graphicsLayer {
                                 scaleX = zoom.value; scaleY = zoom.value
                                 translationX = pan.value.x; translationY = pan.value.y
                             }, contentScale = ContentScale.Fit)
                     }
                 }
                 if (failure.value == null && count.value > 0) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically) {
+                    // Two equally sized controls per row preserve usable targets
+                    // even with narrow displays and longer localized button labels.
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.TextButton(enabled = requested.value > 0,
-                            onClick = { requested.value = 0 }) { Text("首页") }
-                        androidx.compose.material3.TextButton(enabled = requested.value > 0,
+                            modifier = Modifier.weight(1f).localPdfTarget("local_pdf_previous"),
                             onClick = { requested.value-- }) { Text("上一页") }
                         androidx.compose.material3.TextButton(enabled = requested.value + 1 < count.value,
+                            modifier = Modifier.weight(1f).localPdfTarget("local_pdf_next"),
                             onClick = { requested.value++ }) { Text("下一页") }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.TextButton(enabled = requested.value > 0,
+                            modifier = Modifier.weight(1f).localPdfTarget("local_pdf_first"),
+                            onClick = { requested.value = 0 }) { Text("首页") }
                         androidx.compose.material3.TextButton(enabled = requested.value + 1 < count.value,
+                            modifier = Modifier.weight(1f).localPdfTarget("local_pdf_last"),
                             onClick = { requested.value = count.value - 1 }) { Text("末页") }
                     }
                     if (count.value > 1) {

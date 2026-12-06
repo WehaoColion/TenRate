@@ -359,6 +359,26 @@ fn make_pdf_attachment_fixture(path: &Path) -> Result<(), String> {
     fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
+fn pdf_node(xml: &str, id: &str) -> Option<Node> {
+    elements(xml).into_iter().find(|node| node.package == PACKAGE
+        && node.resource_id.rsplit('/').next() == Some(id)
+        && node.enabled && node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1])
+}
+
+fn pdf_target(evidence: &Path, id: &str) -> Result<Node, String> {
+    wait_for(id, || Ok(pdf_node(&dump()?, id))).inspect_err(|_| {
+        capture(evidence, &format!("missing_{id}"));
+        if let Ok(xml) = dump() {
+            for node in elements(&xml).iter().filter(|n| n.package == PACKAGE
+                && (n.resource_id.contains("local_pdf_") || n.label.contains("页")
+                    || n.description.contains("PDF"))).take(24) {
+                println!("PDF observed id={:?} enabled={} bounds={:?} text={:?} desc={:?}",
+                    node.resource_id, node.enabled, node.bounds, node.label, node.description);
+            }
+        }
+    })
+}
+
 pub(super) fn run_pdf_attachment(root: &Path) -> Result<String, String> {
     let evidence = fs::canonicalize(root).map_err(|e| e.to_string())?;
     let name = "tenrate_101_page_fixture.pdf";
@@ -376,22 +396,40 @@ pub(super) fn run_pdf_attachment(root: &Path) -> Result<String, String> {
     select_download(name)?;
     let open = || -> Result<(), String> {
         tap(&wait_for("imported PDF card", || find(&[name]))?)?;
-        tap(&wait_for("PDF open action in TenRate", || Ok(exact_visible_label(&dump()?, PACKAGE, "打开文件")))?)?;
+        tap(&pdf_target(&evidence, "local_pdf_open")?)?;
         Ok(())
     };
     let expect_page = |index: usize| -> Result<(), String> {
         let label = format!("PDF 第 {index} 页，共 101 页");
-        wait_for(&label, || Ok(exact_visible_label(&dump()?, PACKAGE, &label)))?;
-        capture(&evidence, &format!("pdf_page_{index}"));
+        let id = format!("local_pdf_page_{index}");
+        // The tag and description exist only on the rendered Image, not the
+        // requested page counter or a loading placeholder.
+        let node = pdf_target(&evidence, &id)?;
+        if node.description != label && node.label != label {
+            return Err(format!("Rendered PDF page {index} has wrong page/count: {:?}", node.description));
+        }
+        let shot = format!("pdf_page_{index}");
+        capture(&evidence, &shot);
+        let png = fs::read(evidence.join(format!("{shot}.png"))).map_err(|e| e.to_string())?;
+        if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err(format!("Missing valid screenshot for rendered PDF page {index}"));
+        }
         Ok(())
     };
     open()?;
     expect_page(1)?;
-    tap(&wait_for("next PDF page", || Ok(exact_visible_label(&dump()?, PACKAGE, "下一页")))?)?;
+    tap(&pdf_target(&evidence, "local_pdf_next")?)?;
     expect_page(2)?;
-    tap(&wait_for("last PDF page", || Ok(exact_visible_label(&dump()?, PACKAGE, "末页")))?)?;
+    tap(&pdf_target(&evidence, "local_pdf_last")?)?;
     expect_page(101)?;
-    tap(&wait_for("close PDF reader", || Ok(exact_visible_label(&dump()?, PACKAGE, "关闭 PDF")))?)?;
+    tap(&pdf_target(&evidence, "local_pdf_close")?)?;
+    wait_for("closed PDF reader and restored attachment actions", || {
+        let xml = dump()?;
+        if pdf_node(&xml, "local_pdf_close").is_some()
+            || pdf_node(&xml, "local_pdf_page_101").is_some() { return Ok(None); }
+        Ok(pdf_node(&xml, "local_pdf_open"))
+    })?;
+    capture(&evidence, "pdf_closed");
     // The reader is verified without an external activity or a document-sized bitmap.
     Ok(format!("Android {version}: imported a real 101-page PDF through the knowledge editor, rendered pages 1, 2 and 101 inside the TenRate package and closed the reader."))
 }

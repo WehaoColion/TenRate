@@ -1,3 +1,4 @@
+[Android 3.0.3.28 PDF 阅读翻页与关闭验收](android/release_notes_v3.0.3.28.md)。
 [Android 3.0.3.27 知识页 PDF 附件内置阅读](android/release_notes_v3.0.3.27.md)。
 [Android 3.0.3.26 从知识页插入菜单定位上传文件操作](android/release_notes_v3.0.3.26.md)。
 [Android 3.0.3.25 修正 AI 对话入口的设备验收导航](android/release_notes_v3.0.3.25.md)。
