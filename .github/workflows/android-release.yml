@@ -10,6 +10,8 @@ on:
       - 'app/**'
       - 'native/gridtimer_native/**'
       - 'tools/android*'
+      - 'documents/releases/README.md'
+      - 'documents/releases/android/**'
       - 'gradle/**'
       - 'gradle.properties'
       - 'build.gradle*'
