@@ -1,3 +1,4 @@
+[Android 3.0.3.30 十倍率全新几何品牌图标](android/release_notes_v3.0.3.30.md)。
 [Android 3.0.3.29 修复 PDF 控件标识编译错误](android/release_notes_v3.0.3.29.md)。
 [Android 3.0.3.28 PDF 阅读翻页与关闭验收](android/release_notes_v3.0.3.28.md)。
 [Android 3.0.3.27 知识页 PDF 附件内置阅读](android/release_notes_v3.0.3.27.md)。

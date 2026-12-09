@@ -1,3 +1,4 @@
+// v3.0.3.30 - Finalized TenRate launcher icon and adaptive monochrome assets.
 // v3.0.2.93 - Pin read-only backup history cursor transaction on API 35+.
 // v3.0.2.92 - Authenticate history markers during pinned startup streaming.
 // v3.0.2.91 - Shared pinned persisted history manifest reader.
@@ -204,6 +205,14 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.30",
+        updatedAt = "",
+        summary = "启用十倍率全新几何品牌图标",
+        sections = listOf(AndroidUpdateSection("品牌视觉", listOf(
+            "桌面图标更新为曜石黑底色与暖瓷白几何标志，采用斜向交错切口；同步更新 Android 自适应图标、圆形入口及系统单色主题图标。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.29",
         updatedAt = "",

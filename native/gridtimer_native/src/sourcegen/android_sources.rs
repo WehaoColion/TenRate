@@ -1,3 +1,4 @@
+// v3.0.3.30 - Generate the finalized dark-and-ivory geometric Android launcher icon and monochrome layer.
 // v2.23.2.6 - Include the bundled offline mathematical engine license.
 // v2.22.38 - Use the tenfold application label in every Android locale.
 // v2.22.21 - Reduce the launcher mark to a flat clock ring and two hands.
@@ -120,7 +121,7 @@ pub const SOURCES: &[AndroidSource] = &[
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#F4EEE6"
+        android:fillColor="#0E0F12"
         android:pathData="M0,0h108v108h-108z" />
 </vector>
 "####,
@@ -134,15 +135,9 @@ pub const SOURCES: &[AndroidSource] = &[
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#C7463A"
+        android:fillColor="#F4EFE5"
         android:fillType="evenOdd"
-        android:pathData="M54,20a34,34 0,1 0,0 68a34,34 0,1 0,0 -68zM54,29a25,25 0,1 1,0 50a25,25 0,1 1,0 -50z" />
-    <path
-        android:fillColor="#292624"
-        android:pathData="M51.5,37h5v18.4l12.2,7.1 -2.6,4.3 -14.6,-8.5z" />
-    <path
-        android:fillColor="#292624"
-        android:pathData="M50,50a4,4 0,1 0,8 0a4,4 0,1 0,-8 0M49,11h10v9h-10z" />
+        android:pathData="M48,22 L58,22 L58,44 L81,44 L86,54 L58,54 L58,81 L48,86 L48,54 L22,54 L27,44 L48,44 Z M56,42 C59,42 62,43 64,46 L48,62 C46,64 43,66 40,66 L40,59 C42,59 43,58 45,56 L56,45 Z" />
 </vector>
 "####,
     },
@@ -157,13 +152,7 @@ pub const SOURCES: &[AndroidSource] = &[
     <path
         android:fillColor="#000000"
         android:fillType="evenOdd"
-        android:pathData="M54,20a34,34 0,1 0,0 68a34,34 0,1 0,0 -68zM54,29a25,25 0,1 1,0 50a25,25 0,1 1,0 -50z" />
-    <path
-        android:fillColor="#000000"
-        android:pathData="M52,36h4v18.5l11.2,7.1 -2.1,3.4L52,57.3V36z" />
-    <path
-        android:fillColor="#000000"
-        android:pathData="M49.5,49.5a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0" />
+        android:pathData="M48,22 L58,22 L58,44 L81,44 L86,54 L58,54 L58,81 L48,86 L48,54 L22,54 L27,44 L48,44 Z M56,42 C59,42 62,43 64,46 L48,62 C46,64 43,66 40,66 L40,59 C42,59 43,58 45,56 L56,45 Z" />
 </vector>
 "####,
     },
