@@ -114,8 +114,8 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             )?;
             replace(
                 &mut source,
-                "        persistNow(\"slot_reset\")\n        MicroBreakReminderNotifier.cancelSlot(appContext, slotId)",
-                "        persistNow(\"slot_reset\")\n        if (GameTimerModeStore.isGameSlot(slotId)) {\n            _appData.value.slots.firstOrNull { it.id == slotId }?.let { GameTimerModeStore.setBaseline(appContext, it.activeElapsedAt(now)) }\n        }\n        MicroBreakReminderNotifier.cancelSlot(appContext, slotId)",
+                "        if (!accepted || activeWorkspaceKey != expectedWorkspaceKey) return\n        persistNow(\"slot_reset\")\n        if (activeWorkspaceKey != expectedWorkspaceKey) return\n        MicroBreakReminderNotifier.cancelSlot(appContext, slotId)",
+                "        if (!accepted || activeWorkspaceKey != expectedWorkspaceKey) return\n        persistNow(\"slot_reset\")\n        if (activeWorkspaceKey != expectedWorkspaceKey) return\n        if (GameTimerModeStore.isGameSlot(slotId)) {\n            _appData.value.slots.firstOrNull { it.id == slotId }?.let { GameTimerModeStore.setBaseline(appContext, it.activeElapsedAt(now)) }\n        }\n        MicroBreakReminderNotifier.cancelSlot(appContext, slotId)",
             )?;
             replace(
                 &mut source,
