@@ -1,0 +1,700 @@
+// v3.0.3.32 - Add a persistent work/game timer mode and a ten-minute game rest reminder.
+const SCREEN: &str = "com/ofairyo/gridtimer/ui/GridTimerScreen.kt";
+const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
+const MICRO_BREAKS: &str = "com/ofairyo/gridtimer/data/MicroBreaks.kt";
+const APPLICATION: &str = "com/ofairyo/gridtimer/GridTimerApplication.kt";
+const MANIFEST: &str = "AndroidManifest.xml";
+
+fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
+    let count = source.matches(old).count();
+    if count != 1 {
+        return Err(format!("game timer source anchor must occur once (found {count}): {old}"));
+    }
+    *source = source.replacen(old, new, 1);
+    Ok(())
+}
+
+pub fn render(path: &str, base: &str) -> Result<String, String> {
+    let mut source = base.to_owned();
+    match path {
+        SCREEN => {
+            replace(
+                &mut source,
+                "package com.ofairyo.gridtimer.ui\n",
+                "package com.ofairyo.gridtimer.ui\n\nimport androidx.compose.foundation.gestures.detectTapGestures\nimport androidx.compose.ui.graphics.Path\nimport com.ofairyo.gridtimer.GridTimerApplication\nimport com.ofairyo.gridtimer.data.GameTimerMode\nimport com.ofairyo.gridtimer.data.GameTimerModeStore\n",
+            )?;
+            replace(
+                &mut source,
+                "    val contentPadding = if (compactLayout) 16.dp else 20.dp\n    val contentSpacing = if (compactLayout) 14.dp else 16.dp\n",
+                r####"    val contentPadding = if (compactLayout) 16.dp else 20.dp
+    val contentSpacing = if (compactLayout) 14.dp else 16.dp
+    val context = LocalContext.current
+    var gameTimerMode by remember(slot.id) {
+        mutableStateOf(GameTimerModeStore.read(context))
+    }
+    val gameModeScope = rememberCoroutineScope()
+    val modeHaptic = rememberHapticPerformer()
+    LaunchedEffect(slot.id) {
+        if (gameTimerMode == GameTimerMode.GAME &&
+            GameTimerModeStore.selectedSlotId(context) != slot.id
+        ) {
+            GridTimerApplication.timerRepository(context)
+                .setGameTimerMode(slot.id, GameTimerMode.GAME)
+        }
+    }
+"####,
+            )?;
+            replace(
+                &mut source,
+                "                Spacer(modifier = Modifier.width(12.dp))\n                SlotBadge(id = slot.id)",
+                r####"                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GameTimerModeFanSelector(
+                        mode = gameTimerMode,
+                        onSelect = { nextMode ->
+                            if (nextMode != gameTimerMode) {
+                                modeHaptic()
+                                gameTimerMode = nextMode
+                                gameModeScope.launch {
+                                    GridTimerApplication.timerRepository(context)
+                                        .setGameTimerMode(slot.id, nextMode)
+                                }
+                            }
+                        }
+                    )
+                    SlotBadge(id = slot.id)
+                }"####,
+            )?;
+            source.push_str(FAN_SELECTOR);
+        }
+        REPOSITORY => {
+            replace(
+                &mut source,
+                "    private val appContext = context.applicationContext\n",
+                "    private val appContext = context.applicationContext\n    init { GameTimerModeStore.install(appContext) }\n",
+            )?;
+            replace(
+                &mut source,
+                "    private val microBreakMonitorJob = scope.launch {\n        initializationJob.join()\n        monitorMicroBreaks()\n    }",
+                "    private val microBreakMonitorJob = scope.launch {\n        initializationJob.join()\n        GameTimerReminderScheduler.sync(appContext, _appData.value)\n        monitorMicroBreaks()\n    }",
+            )?;
+            replace(
+                &mut source,
+                "    suspend fun startSlot(slotId: Int) {\n        awaitInitialized()\n        val now = now()\n        var startedPhase: MicroBreakPhase? = null",
+                "    suspend fun startSlot(slotId: Int) {\n        awaitInitialized()\n        val now = now()\n        var startedPhase: MicroBreakPhase? = null",
+            )?;
+            replace(
+                &mut source,
+                "            decodeNativeAppData(\n                NativeOptimizerBridge.startSlotAppDataJson(",
+                "            if (!GameTimerModeStore.isGameSlot(slotId)) decodeNativeAppData(\n                NativeOptimizerBridge.startSlotAppDataJson(",
+            )?;
+            replace(
+                &mut source,
+                "        updateData { data ->\n            decodeNativeAppData(\n                NativeOptimizerBridge.pauseSlotsAppDataJson(",
+                "        updateData { data ->\n            if (targetSlotIds.none { GameTimerModeStore.isGameSlot(it) }) decodeNativeAppData(\n                NativeOptimizerBridge.pauseSlotsAppDataJson(",
+            )?;
+            replace(
+                &mut source,
+                "        updateData { data ->\n            decodeNativeAppData(\n                NativeOptimizerBridge.resetSlotAppDataJson(",
+                "        updateData { data ->\n            if (!GameTimerModeStore.isGameSlot(slotId)) decodeNativeAppData(\n                NativeOptimizerBridge.resetSlotAppDataJson(",
+            )?;
+            replace(
+                &mut source,
+                "            NativeOptimizerBridge.archiveSlotAppDataJson(\n                appDataJson = json.encodeToString(resolved),",
+                "            if (!GameTimerModeStore.isGameSlot(slotId)) NativeOptimizerBridge.archiveSlotAppDataJson(\n                appDataJson = json.encodeToString(resolved),",
+            )?;
+            replace(
+                &mut source,
+                "    private fun AppData.nextMicroBreakDelayMillis(now: Long): Long? {\n        NativeOptimizerBridge.nextMicroBreakDelayMillis(\n            slotIds = IntArray(slots.size) { index -> slots[index].id },\n            runningSinceEpochMillis = LongArray(slots.size) { index ->\n                slots[index].runningSinceEpochMillis ?: -1L\n            },\n            phaseCodes = IntArray(slots.size) { index ->\n                when (slots[index].microBreakPhase) {\n                    MicroBreakPhase.FOCUS -> 0\n                    MicroBreakPhase.BREAK -> 1\n                }\n            },\n            cycleIndices = IntArray(slots.size) { index -> slots[index].microBreakCycleIndex },\n            phaseProgressMillis = LongArray(slots.size) { index -> slots[index].microBreakPhaseProgressMillis },",
+                "    private fun AppData.nextMicroBreakDelayMillis(now: Long): Long? {\n        val workSlots = slots.filterNot { GameTimerModeStore.isGameSlot(it.id) }\n        if (workSlots.isEmpty()) return null\n        NativeOptimizerBridge.nextMicroBreakDelayMillis(\n            slotIds = IntArray(workSlots.size) { index -> workSlots[index].id },\n            runningSinceEpochMillis = LongArray(workSlots.size) { index ->\n                workSlots[index].runningSinceEpochMillis ?: -1L\n            },\n            phaseCodes = IntArray(workSlots.size) { index ->\n                when (workSlots[index].microBreakPhase) {\n                    MicroBreakPhase.FOCUS -> 0\n                    MicroBreakPhase.BREAK -> 1\n                }\n            },\n            cycleIndices = IntArray(workSlots.size) { index -> workSlots[index].microBreakCycleIndex },\n            phaseProgressMillis = LongArray(workSlots.size) { index -> workSlots[index].microBreakPhaseProgressMillis },",
+            )?;
+            replace(
+                &mut source,
+                "        return slots\n            .asSequence()\n            .filter { it.runningSinceEpochMillis != null }",
+                "        return workSlots\n            .asSequence()\n            .filter { it.runningSinceEpochMillis != null }",
+            )?;
+            replace(
+                &mut source,
+                "    private fun syncTimerLiveUpdate(snapshot: AppData = _appData.value) {\n        val runningSlots = snapshot.slots",
+                "    private fun syncTimerLiveUpdate(snapshot: AppData = _appData.value) {\n        GameTimerReminderScheduler.sync(appContext, snapshot)\n        val runningSlots = snapshot.slots",
+            )?;
+            let anchor = "    suspend fun resetSlot(slotId: Int) {";
+            let method = r####"    suspend fun setGameTimerMode(slotId: Int, mode: GameTimerMode) {
+        awaitInitialized()
+        val previousMode = GameTimerModeStore.read(appContext)
+        val previousGameSlotId = if (previousMode == GameTimerMode.GAME) {
+            GameTimerModeStore.selectedSlotId(appContext)
+        } else null
+        if (previousMode == mode &&
+            (mode == GameTimerMode.WORK || previousGameSlotId == slotId)
+        ) return
+
+        val affectedIds = setOfNotNull(previousGameSlotId, slotId)
+        val now = now()
+        val wasRunning = _appData.value.slots
+            .filter { it.id in affectedIds && it.runningSinceEpochMillis != null }
+            .map(TimerSlot::id)
+            .toSet()
+
+        if (affectedIds.isNotEmpty()) {
+            updateData { data ->
+                val resolved = data.resolveMicroBreaks(now).data
+                val sessions = mutableListOf<TimerSession>()
+                val pausedSlots = resolved.slots.map { current ->
+                    if (current.id !in affectedIds) current
+                    else current.pauseMicroBreak(now).let { result ->
+                        result.session?.let(sessions::add)
+                        result.slot
+                    }
+                }
+                resolved.copy(
+                    slots = pausedSlots,
+                    sessions = sessions.sortedByDescending(TimerSession::endedAtEpochMillis) + resolved.sessions
+                )
+            }
+            persistNow("timer_mode_switch_pause")
+        }
+
+        val pausedTarget = _appData.value.slots.firstOrNull { it.id == slotId }
+            ?: return
+        GameTimerModeStore.select(appContext, mode, pausedTarget, now)
+
+        updateData { data ->
+            data.copy(slots = data.slots.map { current ->
+                when {
+                    current.id == slotId && mode == GameTimerMode.GAME ->
+                        current.copy(
+                            microBreakPhase = MicroBreakPhase.FOCUS,
+                            microBreakCycleIndex = 0,
+                            microBreakPhaseProgressMillis = 0L
+                        ).let { if (current.id in wasRunning) it.resumeMicroBreak(now) else it }
+                    current.id == slotId && mode == GameTimerMode.WORK ->
+                        current.copy(
+                            microBreakPhase = MicroBreakPhase.FOCUS,
+                            microBreakCycleIndex = 0,
+                            microBreakPhaseProgressMillis = 0L
+                        ).let { if (current.id in wasRunning) it.resumeMicroBreak(now) else it }
+                    previousGameSlotId != null && previousGameSlotId != slotId && current.id == previousGameSlotId ->
+                        current.copy(
+                            microBreakPhase = MicroBreakPhase.FOCUS,
+                            microBreakCycleIndex = 0,
+                            microBreakPhaseProgressMillis = 0L
+                        ).let { if (current.id in wasRunning) it.resumeMicroBreak(now) else it }
+                    else -> current
+                }
+            })
+        }
+        persistNow("timer_mode_switch_resume")
+        affectedIds.forEach { MicroBreakReminderNotifier.cancelSlot(appContext, it) }
+        syncMicroBreakAlarm()
+        syncTimerLiveUpdate()
+    }
+
+"####;
+            replace(&mut source, anchor, &format!("{method}{anchor}"))?;
+        }
+        MICRO_BREAKS => {
+            replace(
+                &mut source,
+                "        val resolution = slot.resolveMicroBreak(now)\n        resolvedSlots += resolution.slot\n        generatedSessions += resolution.sessions\n        transitions += resolution.transitions",
+                r####"        if (GameTimerModeStore.isGameSlot(slot.id)) {
+            val normalized = slot.sanitizedMicroBreakState(now).copy(
+                microBreakPhase = MicroBreakPhase.FOCUS,
+                microBreakCycleIndex = 0,
+                microBreakPhaseProgressMillis = 0L
+            )
+            resolvedSlots += normalized
+        } else {
+            val resolution = slot.resolveMicroBreak(now)
+            resolvedSlots += resolution.slot
+            generatedSessions += resolution.sessions
+            transitions += resolution.transitions
+        }"####,
+            )?;
+            replace(
+                &mut source,
+                "    val runningSince = normalized.runningSinceEpochMillis ?: return TimerSlotPauseResolution(",
+                "    val runningSince = normalized.runningSinceEpochMillis ?: return TimerSlotPauseResolution(",
+            )?;
+            replace(
+                &mut source,
+                "    NativeOptimizerBridge.pauseMicroBreak(\n        now = now,\n        slotId = normalized.id,",
+                "    if (GameTimerModeStore.isGameSlot(normalized.id)) return normalized.pauseGameTimer(now)\n    NativeOptimizerBridge.pauseMicroBreak(\n        now = now,\n        slotId = normalized.id,",
+            )?;
+            source.push_str(PAUSE_GAME_HELPER);
+        }
+        APPLICATION => {
+            replace(
+                &mut source,
+                "import com.ofairyo.gridtimer.data.TimerRepository",
+                "import com.ofairyo.gridtimer.data.TimerRepository\nimport com.ofairyo.gridtimer.data.GameTimerModeStore",
+            )?;
+            replace(
+                &mut source,
+                "        TimerBellPlayer.preload(this)",
+                "        GameTimerModeStore.install(this)\n        TimerBellPlayer.preload(this)",
+            )?;
+        }
+        _ => {}
+    }
+    Ok(source)
+}
+
+
+pub fn render_manifest(path: &str, base: &str) -> Result<String, String> {
+    if path != MANIFEST {
+        return Ok(base.to_owned());
+    }
+    let mut source = base.to_owned();
+    replace(
+        &mut source,
+        "        <receiver\n            android:name=\".notifications.TimerNotificationActionReceiver\"",
+        "        <receiver android:name=\".data.GameTimerReminderReceiver\" android:exported=\"false\" />\n        <receiver android:name=\".data.GameTimerReminderActionReceiver\" android:exported=\"false\" />\n        <receiver\n            android:name=\".notifications.TimerNotificationActionReceiver\"",
+    )?;
+    Ok(source)
+}
+
+pub const PATH: &str = "com/ofairyo/gridtimer/data/GameTimerMode.kt";
+pub const CONTENTS: &str = r####"package com.ofairyo.gridtimer.data
+
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import com.ofairyo.gridtimer.GridTimerApplication
+import com.ofairyo.gridtimer.MainActivity
+import com.ofairyo.gridtimer.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+internal enum class GameTimerMode { WORK, GAME }
+
+internal const val GAME_TIMER_INTERVAL_MILLIS = 10L * 60L * 1_000L
+
+internal fun gameReminderDelayMillis(currentElapsedMillis: Long, baselineElapsedMillis: Long): Long {
+    val elapsed = (currentElapsedMillis - baselineElapsedMillis).coerceAtLeast(0L)
+    return (GAME_TIMER_INTERVAL_MILLIS - elapsed).coerceAtLeast(0L)
+}
+
+internal fun gameModeUsesWorkMicroBreak(mode: GameTimerMode, slotId: Int, gameSlotId: Int?): Boolean =
+    mode != GameTimerMode.GAME || gameSlotId != slotId
+
+internal fun TimerSlot.activeElapsedAt(now: Long): Long {
+    val running = runningSinceEpochMillis?.let { (now - it).coerceAtLeast(0L) } ?: 0L
+    return (accumulatedMillis.coerceAtLeast(0L) + running).coerceAtMost(10L * 365L * 24L * 60L * 60L * 1_000L)
+}
+
+internal object GameTimerModeStore {
+    private const val PREFERENCES = "tenfold_game_timer_mode_v1"
+    private const val MODE = "mode"
+    private const val SLOT_ID = "slot_id"
+    private const val BASELINE = "baseline_elapsed"
+    @Volatile private var appContext: Context? = null
+
+    fun install(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    fun read(context: Context): GameTimerMode {
+        install(context)
+        return runCatching {
+            if (context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                    .getString(MODE, GameTimerMode.WORK.name) == GameTimerMode.GAME.name
+            ) GameTimerMode.GAME else GameTimerMode.WORK
+        }.getOrDefault(GameTimerMode.WORK)
+    }
+
+    fun selectedSlotId(context: Context): Int? =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getInt(SLOT_ID, -1).takeIf { it > 0 }
+
+    fun isGameSlot(slotId: Int): Boolean {
+        val context = appContext ?: return false
+        return read(context) == GameTimerMode.GAME && selectedSlotId(context) == slotId
+    }
+
+    fun baselineElapsedMillis(context: Context): Long =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getLong(BASELINE, 0L).coerceAtLeast(0L)
+
+    fun select(context: Context, mode: GameTimerMode, slot: TimerSlot, now: Long) {
+        install(context)
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val changed = read(context) != mode || selectedSlotId(context) != slot.id
+        val editor = preferences.edit()
+            .putString(MODE, mode.name)
+            .putInt(SLOT_ID, slot.id)
+        if (mode == GameTimerMode.GAME && changed) {
+            editor.putLong(BASELINE, slot.activeElapsedAt(now))
+        }
+        editor.apply()
+        if (mode == GameTimerMode.WORK) GameTimerReminderScheduler.cancel(context)
+    }
+
+    fun bind(context: Context, mode: GameTimerMode, slot: TimerSlot, now: Long) {
+        if (mode == GameTimerMode.GAME && selectedSlotId(context) != slot.id) {
+            select(context, mode, slot, now)
+        }
+    }
+
+    fun setBaseline(context: Context, elapsedMillis: Long) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit().putLong(BASELINE, elapsedMillis.coerceAtLeast(0L)).apply()
+    }
+}
+
+internal object GameTimerReminderScheduler {
+    private const val ACTION = "com.ofairyo.gridtimer.action.GAME_TIMER_REMINDER"
+    private const val REQUEST_CODE = 73_210
+
+    fun cancel(context: Context) {
+        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+        alarmManager.cancel(pendingIntent(context))
+    }
+
+    fun sync(context: Context, snapshot: AppData) {
+        val slotId = GameTimerModeStore.selectedSlotId(context)
+        val slot = slotId?.let { id -> snapshot.slots.firstOrNull { it.id == id } }
+        if (GameTimerModeStore.read(context) != GameTimerMode.GAME ||
+            slot == null || slot.runningSinceEpochMillis == null
+        ) {
+            cancel(context)
+            return
+        }
+        sync(context, slot)
+    }
+
+    fun sync(context: Context, slot: TimerSlot) {
+        if (GameTimerModeStore.read(context) != GameTimerMode.GAME ||
+            GameTimerModeStore.selectedSlotId(context) != slot.id ||
+            slot.runningSinceEpochMillis == null
+        ) {
+            cancel(context)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val remaining = gameReminderDelayMillis(
+            slot.activeElapsedAt(now),
+            GameTimerModeStore.baselineElapsedMillis(context)
+        )
+        val triggerAt = now + remaining.coerceAtLeast(750L)
+        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+        runCatching {
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAt,
+                pendingIntent(context)
+            )
+        }.recoverCatching {
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAt,
+                pendingIntent(context)
+            )
+        }.onFailure {
+            Log.w("GameTimerReminder", "Could not schedule the next game reminder.", it)
+        }
+    }
+
+    private fun pendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, GameTimerReminderReceiver::class.java).setAction(ACTION)
+        return PendingIntent.getBroadcast(
+            context, REQUEST_CODE, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    internal fun isReminderIntent(intent: Intent?): Boolean = intent?.action == ACTION
+}
+
+internal object GameTimerReminderNotification {
+    private const val CHANNEL_ID = "timer_game_rest_reminders"
+
+    fun cancel(context: Context, slotId: Int) {
+        NotificationManagerCompat.from(context).cancel(78_000 + slotId)
+    }
+
+    fun show(context: Context, slot: TimerSlot) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val channel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel(
+                CHANNEL_ID,
+                "游戏休息提醒",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "游戏模式每累计 10 分钟提醒休息"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
+        } else null
+        if (channel != null) manager.createNotificationChannel(channel)
+
+        val openIntent = PendingIntent.getActivity(
+            context, 78_000 + slot.id,
+            MainActivity.createLaunchIntent(context, slot.id),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val restIntent = actionIntent(context, slot.id, GameTimerReminderActionReceiver.ACTION_REST)
+        val continueIntent = actionIntent(context, slot.id, GameTimerReminderActionReceiver.ACTION_CONTINUE)
+        val title = slot.title.ifBlank { "格子 " + slot.id.toString().padStart(2, '0') }
+        val notification: Notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_timer)
+            .setContentTitle(title + " 已游戏 10 分钟")
+            .setContentText("建议休息一下。休息由你决定，计时不会被强制打断。")
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .addAction(R.drawable.ic_notification_pause, "休息一下", restIntent)
+            .addAction(R.drawable.ic_notification_timer, "继续游戏", continueIntent)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(78_000 + slot.id, notification)
+        }.onFailure {
+            Log.w("GameTimerReminder", "Could not publish a game reminder notification.", it)
+        }
+    }
+
+    private fun actionIntent(context: Context, slotId: Int, action: String): PendingIntent {
+        val intent = Intent(context, GameTimerReminderActionReceiver::class.java)
+            .setAction(action)
+            .putExtra(GameTimerReminderActionReceiver.EXTRA_SLOT_ID, slotId)
+        val requestCode = 79_000 + slotId + if (action == GameTimerReminderActionReceiver.ACTION_REST) 0 else 100
+        return PendingIntent.getBroadcast(
+            context, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+}
+
+internal class GameTimerReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (!GameTimerReminderScheduler.isReminderIntent(intent)) return
+        val appContext = context.applicationContext
+        val pending = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val repository = GridTimerApplication.timerRepository(appContext)
+                repository.awaitInitialized()
+                val slotId = GameTimerModeStore.selectedSlotId(appContext)
+                val slot = slotId?.let { id -> repository.appData.value.slots.firstOrNull { it.id == id } }
+                if (GameTimerModeStore.read(appContext) != GameTimerMode.GAME ||
+                    slot == null || slot.runningSinceEpochMillis == null
+                ) {
+                    GameTimerReminderScheduler.cancel(appContext)
+                    return@launch
+                }
+                val elapsed = slot.activeElapsedAt(System.currentTimeMillis())
+                val baseline = GameTimerModeStore.baselineElapsedMillis(appContext)
+                if (elapsed - baseline >= GAME_TIMER_INTERVAL_MILLIS - 2_000L) {
+                    GameTimerModeStore.setBaseline(appContext, elapsed)
+                    GameTimerReminderNotification.show(appContext, slot)
+                }
+                GameTimerReminderScheduler.sync(appContext, repository.appData.value)
+            } catch (throwable: Throwable) {
+                Log.w("GameTimerReminder", "Game timer reminder delivery failed.", throwable)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}
+
+internal class GameTimerReminderActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        val slotId = intent.getIntExtra(EXTRA_SLOT_ID, -1)
+        if (slotId <= 0 || action !in setOf(ACTION_REST, ACTION_CONTINUE)) return
+        val appContext = context.applicationContext
+        val pending = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val repository = GridTimerApplication.timerRepository(appContext)
+                repository.awaitInitialized()
+                if (GameTimerModeStore.read(appContext) != GameTimerMode.GAME ||
+                    GameTimerModeStore.selectedSlotId(appContext) != slotId
+                ) return@launch
+                val slot = repository.appData.value.slots.firstOrNull { it.id == slotId } ?: return@launch
+                if (action == ACTION_REST) {
+                    repository.pauseSlot(slotId)
+                } else if (slot.runningSinceEpochMillis != null) {
+                    GameTimerModeStore.setBaseline(appContext, slot.activeElapsedAt(System.currentTimeMillis()))
+                    GameTimerReminderScheduler.sync(appContext, repository.appData.value)
+                }
+                GameTimerReminderNotification.cancel(appContext, slotId)
+            } catch (throwable: Throwable) {
+                Log.w("GameTimerReminder", "Game reminder action failed.", throwable)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    companion object {
+        const val EXTRA_SLOT_ID = "game_timer_slot_id"
+        const val ACTION_REST = "com.ofairyo.gridtimer.action.GAME_TIMER_REST"
+        const val ACTION_CONTINUE = "com.ofairyo.gridtimer.action.GAME_TIMER_CONTINUE"
+    }
+}
+"####;
+
+pub const TEST_PATH: &str = "com/ofairyo/gridtimer/data/GameTimerModePolicyTest.kt";
+pub const TEST_CONTENTS: &str = r####"package com.ofairyo.gridtimer.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GameTimerModePolicyTest {
+    @Test fun gameReminderUsesOnlyActiveElapsedTimeAndRepeatsEveryTenMinutes() {
+        assertEquals(1L, gameReminderDelayMillis(
+            currentElapsedMillis = 599_999L,
+            baselineElapsedMillis = 0L
+        ))
+        assertEquals(0L, gameReminderDelayMillis(
+            currentElapsedMillis = GAME_TIMER_INTERVAL_MILLIS,
+            baselineElapsedMillis = 0L
+        ))
+        assertEquals(1L, gameReminderDelayMillis(
+            currentElapsedMillis = 1_200_001L,
+            baselineElapsedMillis = 600_000L
+        ))
+        assertEquals(GAME_TIMER_INTERVAL_MILLIS, gameReminderDelayMillis(
+            currentElapsedMillis = 300_000L,
+            baselineElapsedMillis = 300_000L
+        ))
+    }
+
+    @Test fun gameModeDisablesOnlyItsBoundSlotMicroBreaks() {
+        assertFalse(gameModeUsesWorkMicroBreak(GameTimerMode.GAME, 1, 1))
+        assertTrue(gameModeUsesWorkMicroBreak(GameTimerMode.GAME, 2, 1))
+        assertTrue(gameModeUsesWorkMicroBreak(GameTimerMode.WORK, 1, 1))
+        assertTrue(gameModeUsesWorkMicroBreak(GameTimerMode.WORK, 2, null))
+    }
+}
+"####;
+
+const PAUSE_GAME_HELPER: &str = r####"
+
+internal fun TimerSlot.pauseGameTimer(now: Long): TimerSlotPauseResolution {
+    val normalized = sanitizedMicroBreakState(now)
+    val runningSince = normalized.runningSinceEpochMillis ?: return TimerSlotPauseResolution(
+        slot = normalized,
+        session = null
+    )
+    val elapsed = (now - runningSince).coerceAtLeast(0L)
+    val session = if (elapsed > 0L) TimerSession(
+        id = timerFocusSessionId(normalized.activeRunId, normalized.microBreakCycleIndex),
+        slotId = normalized.id,
+        slotTitle = normalized.title.ifBlank { "任务 " + normalized.id.toString().padStart(2, '0') },
+        categoryId = normalized.categoryId,
+        startedAtEpochMillis = runningSince,
+        endedAtEpochMillis = now,
+        durationMillis = elapsed
+    ) else null
+    return TimerSlotPauseResolution(
+        slot = normalized.copy(
+            accumulatedMillis = saturatedDurationAdd(normalized.accumulatedMillis, elapsed),
+            runningSinceEpochMillis = null,
+            activeRunId = "",
+            microBreakPhase = MicroBreakPhase.FOCUS,
+            microBreakCycleIndex = 0,
+            microBreakPhaseProgressMillis = 0L,
+            updatedAt = now
+        ),
+        session = session
+    )
+}
+"####;
+
+const FAN_SELECTOR: &str = r####"
+
+@Composable
+private fun GameTimerModeFanSelector(
+    mode: GameTimerMode,
+    onSelect: (GameTimerMode) -> Unit
+) {
+    val workSelected = mode == GameTimerMode.WORK
+    val workColor = if (workSelected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
+    }
+    val gameColor = if (!workSelected) {
+        MaterialTheme.colorScheme.secondary.copy(alpha = 0.20f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
+    }
+    Box(
+        modifier = Modifier
+            .size(width = 108.dp, height = 54.dp)
+            .testTag("game_timer_mode_selector")
+            .semantics {
+                contentDescription = "当前计时模式：" + if (workSelected) "工作" else "游戏"
+            }
+            .pointerInput(mode) {
+                detectTapGestures { position ->
+                    onSelect(
+                        if (position.x < size.width / 2f) GameTimerMode.WORK
+                        else GameTimerMode.GAME
+                    )
+                }
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height * 1.28f)
+            val radius = size.width * 0.78f
+            val bounds = Rect(
+                left = center.x - radius,
+                top = center.y - radius,
+                right = center.x + radius,
+                bottom = center.y + radius
+            )
+            val workPath = Path().apply {
+                moveTo(center.x, center.y)
+                arcTo(bounds, 200f, 70f, false)
+                close()
+            }
+            val gamePath = Path().apply {
+                moveTo(center.x, center.y)
+                arcTo(bounds, 270f, 70f, false)
+                close()
+            }
+            drawPath(workPath, workColor)
+            drawPath(gamePath, gameColor)
+            drawPath(workPath, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f), style = Stroke(width = 1.dp.toPx()))
+            drawPath(gamePath, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f), style = Stroke(width = 1.dp.toPx()))
+        }
+        Text(
+            text = "工作",
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 19.dp, top = 8.dp),
+            style = MaterialTheme.typography.labelMedium.copy(
+                color = if (workSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                fontWeight = if (workSelected) FontWeight.Bold else FontWeight.Medium
+            )
+        )
+        Text(
+            text = "游戏",
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 18.dp, top = 8.dp),
+            style = MaterialTheme.typography.labelMedium.copy(
+                color = if (!workSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                fontWeight = if (!workSelected) FontWeight.Bold else FontWeight.Medium
+            )
+        )
+    }
+}
+"####;

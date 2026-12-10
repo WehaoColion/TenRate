@@ -1,3 +1,4 @@
+// v3.0.3.32 - Add independent work/game timer modes and a ten-minute game rest reminder.
 // v3.0.3.31 - Drive knowledge-page return transitions from explicit nested navigation history.
 // v3.0.3.30 - Finalized TenRate launcher icon and adaptive monochrome assets.
 // v3.0.2.93 - Pin read-only backup history cursor transaction on API 35+.
@@ -206,6 +207,18 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.32",
+        updatedAt = "",
+        summary = "新增工作与游戏双模式计时",
+        sections = listOf(
+            AndroidUpdateSection("计时模式", listOf(
+                "首页建议动作卡片加入扇形模式选择器，默认工作模式，原有工作计时周期保持不变。",
+                "游戏模式按有效计时时长每满 10 分钟提醒一次；暂停时不累计，恢复后接续剩余时间，不强制打断游戏。",
+                "游戏模式仅停用所选格子的自动微休息周期；通过提醒选择休息会暂停该格子，选择继续则开始下一轮 10 分钟计时。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.31",
         updatedAt = "",

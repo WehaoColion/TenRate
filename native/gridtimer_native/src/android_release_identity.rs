@@ -1,3 +1,4 @@
+// v3.0.3.32 - Keep the Android work/game timer release identity synchronized.
 //! Gradle is the packaging identity owner. All Rust consumers derive the same
 //! values, including standalone simulator and publication tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

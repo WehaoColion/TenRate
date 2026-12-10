@@ -149,6 +149,8 @@ mod android_timer_action;
 mod android_timer_latency;
 #[path = "../sourcegen/android_timer_layout.rs"]
 mod android_timer_layout;
+#[path = "../sourcegen/android_game_mode.rs"]
+mod android_game_mode;
 #[path = "../sourcegen/android_ui_localization.rs"]
 mod android_ui_localization;
 #[path = "../sourcegen/android_english_home.rs"]
@@ -314,6 +316,11 @@ fn run() -> io::Result<()> {
         )?;
         write_source(
             &unit_test_output_root,
+            android_game_mode::TEST_PATH,
+            android_game_mode::TEST_CONTENTS,
+        )?;
+        write_source(
+            &unit_test_output_root,
             android_note_save_queue::TEST_PATH,
             android_note_save_queue::TEST_CONTENTS,
         )?;
@@ -389,6 +396,11 @@ fn run() -> io::Result<()> {
         )?;
     }
 
+    write_source(
+        &output_root,
+        android_game_mode::PATH,
+        android_game_mode::CONTENTS,
+    )?;
     write_source(
         &output_root,
         android_knowledge_directory_order::PATH,
@@ -591,6 +603,8 @@ fn run() -> io::Result<()> {
     for source in android_sources::SOURCES {
         let rendered = android_trash_retention::render_manifest(source.path, source.contents)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_game_mode::render_manifest(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         write_source(&output_root, source.path, &rendered)?;
     }
 
@@ -764,6 +778,8 @@ fn write_base_sources(
         let rendered = android_header_single_row::render(source.path, &rendered)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let rendered = android_knowledge_save_v2::render(source.path, &rendered)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let rendered = android_game_mode::render(source.path, &rendered)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         write_source(&output_root, source.path, &rendered)?;
     }
