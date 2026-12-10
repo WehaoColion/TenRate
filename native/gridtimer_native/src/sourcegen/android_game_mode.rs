@@ -95,8 +95,8 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             )?;
             replace(
                 &mut source,
-                "    private val microBreakMonitorJob = scope.launch {\n        initializationJob.join()\n        monitorMicroBreaks()\n    }",
-                "    private val microBreakMonitorJob = scope.launch {\n        initializationJob.join()\n        GameTimerReminderScheduler.sync(appContext, _appData.value)\n        monitorMicroBreaks()\n    }",
+                "        launch(Dispatchers.Default) { monitorBellDeadlines() }\n        monitorMicroBreaks()",
+                "        GameTimerReminderScheduler.sync(appContext, _appData.value)\n        launch(Dispatchers.Default) { monitorBellDeadlines() }\n        monitorMicroBreaks()",
             )?;
             replace(
                 &mut source,
@@ -110,13 +110,13 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             )?;
             replace(
                 &mut source,
-                "        updateData { data ->\n            decodeNativeAppData(\n                NativeOptimizerBridge.pauseSlotsAppDataJson(",
-                "        updateData { data ->\n            if (targetSlotIds.none { GameTimerModeStore.isGameSlot(it) }) decodeNativeAppData(\n                NativeOptimizerBridge.pauseSlotsAppDataJson(",
+                "decodeNativeAppData(\n                NativeOptimizerBridge.pauseSlotsAppDataJson(",
+                "if (targetSlotIds.none { GameTimerModeStore.isGameSlot(it) }) decodeNativeAppData(\n                NativeOptimizerBridge.pauseSlotsAppDataJson(",
             )?;
             replace(
                 &mut source,
-                "        updateData { data ->\n            decodeNativeAppData(\n                NativeOptimizerBridge.resetSlotAppDataJson(",
-                "        updateData { data ->\n            if (!GameTimerModeStore.isGameSlot(slotId)) decodeNativeAppData(\n                NativeOptimizerBridge.resetSlotAppDataJson(",
+                "decodeNativeAppData(\n                NativeOptimizerBridge.resetSlotAppDataJson(",
+                "if (!GameTimerModeStore.isGameSlot(slotId)) decodeNativeAppData(\n                NativeOptimizerBridge.resetSlotAppDataJson(",
             )?;
             replace(
                 &mut source,
@@ -135,8 +135,8 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             )?;
             replace(
                 &mut source,
-                "    private fun syncTimerLiveUpdate(snapshot: AppData = _appData.value) {\n        val runningSlots = snapshot.slots",
-                "    private fun syncTimerLiveUpdate(snapshot: AppData = _appData.value) {\n        GameTimerReminderScheduler.sync(appContext, snapshot)\n        val runningSlots = snapshot.slots",
+                "                awaitInitialized()\n                val runningSlots = writeMutex.withLock {",
+                "                awaitInitialized()\n                GameTimerReminderScheduler.sync(appContext, _appData.value)\n                val runningSlots = writeMutex.withLock {",
             )?;
             let anchor = "    suspend fun resetSlot(slotId: Int) {";
             let method = r####"    suspend fun setGameTimerMode(slotId: Int, mode: GameTimerMode): Boolean {
