@@ -169,9 +169,9 @@ fn run(root: &Path) -> Result<(), String> {
     let sdk = cmd(&["shell", "getprop", "ro.build.version.sdk"])?;
     if sdk.trim() != "35" { return Err(format!("Expected Android API 35, observed {}", sdk.trim())); }
 
+    cmd(&["shell", "pm", "clear", PACKAGE])?;
     cmd(&["shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS"])?;
     let _ = cmd(&["shell", "cmd", "locale", "set-app-locales", PACKAGE, "--locales", "zh-CN"]);
-    cmd(&["shell", "pm", "clear", PACKAGE])?;
     let _ = cmd(&["logcat", "-c"]);
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
 
