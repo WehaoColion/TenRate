@@ -639,23 +639,8 @@ private fun GameTimerModeFanSelector(
     } else {
         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
     }
-    Box(
-        modifier = Modifier
-            .size(width = 108.dp, height = 54.dp)
-            .testTag("game_timer_mode_selector")
-            .semantics {
-                contentDescription = "当前计时模式：" + if (workSelected) "工作" else "游戏"
-            }
-            .pointerInput(mode) {
-                detectTapGestures { position ->
-                    onSelect(
-                        if (position.x < size.width / 2f) GameTimerMode.WORK
-                        else GameTimerMode.GAME
-                    )
-                }
-            }
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.size(width = 108.dp, height = 54.dp)) {
+        Canvas(modifier = Modifier.matchParentSize()) {
             val center = Offset(size.width / 2f, size.height * 1.28f)
             val radius = size.width * 0.78f
             val bounds = Rect(
@@ -679,22 +664,46 @@ private fun GameTimerModeFanSelector(
             drawPath(workPath, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f), style = Stroke(width = 1.dp.toPx()))
             drawPath(gamePath, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f), style = Stroke(width = 1.dp.toPx()))
         }
-        Text(
-            text = "工作",
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 19.dp, top = 8.dp),
-            style = MaterialTheme.typography.labelMedium.copy(
-                color = if (workSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                fontWeight = if (workSelected) FontWeight.Bold else FontWeight.Medium
-            )
-        )
-        Text(
-            text = "游戏",
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 18.dp, top = 8.dp),
-            style = MaterialTheme.typography.labelMedium.copy(
-                color = if (!workSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                fontWeight = if (!workSelected) FontWeight.Bold else FontWeight.Medium
-            )
-        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .testTag("game_timer_mode_work")
+                    .semantics {
+                        contentDescription = if (workSelected) "工作模式，当前已选中" else "选择工作模式"
+                    }
+                    .clickable(role = Role.Button) { onSelect(GameTimerMode.WORK) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "工作",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        color = if (workSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                        fontWeight = if (workSelected) FontWeight.Bold else FontWeight.Medium
+                    )
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .testTag("game_timer_mode_game")
+                    .semantics {
+                        contentDescription = if (!workSelected) "游戏模式，当前已选中" else "选择游戏模式"
+                    }
+                    .clickable(role = Role.Button) { onSelect(GameTimerMode.GAME) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "游戏",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        color = if (!workSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                        fontWeight = if (!workSelected) FontWeight.Bold else FontWeight.Medium
+                    )
+                )
+            }
+        }
     }
 }
 "####;
