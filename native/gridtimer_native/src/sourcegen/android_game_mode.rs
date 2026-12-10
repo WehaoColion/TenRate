@@ -73,7 +73,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                                         gameTimerMode = nextMode
                                     } else {
                                         gameTimerMode = GameTimerModeStore.modeForSlot(context, slot.id)
-                                        Toast.makeText(context, "模式切换失败，请重试", Toast.LENGTH_SHORT).show()
+                                        com.ofairyo.gridtimer.i18n.localizedToast(context, "模式切换失败，请重试", Toast.LENGTH_SHORT).show()
                                     }
                                     modeChangePending = false
                                 }
@@ -296,6 +296,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.ofairyo.gridtimer.GridTimerApplication
 import com.ofairyo.gridtimer.MainActivity
 import com.ofairyo.gridtimer.R
+import com.ofairyo.gridtimer.i18n.localizedUiText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -460,10 +461,10 @@ internal object GameTimerReminderNotification {
         val channel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel(
                 CHANNEL_ID,
-                "游戏休息提醒",
+                localizedUiText(context, "游戏休息提醒"),
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "游戏模式每累计 10 分钟提醒休息"
+                description = localizedUiText(context, "游戏模式每累计 10 分钟提醒休息")
                 setShowBadge(false)
             }
         } else null
@@ -476,16 +477,16 @@ internal object GameTimerReminderNotification {
         )
         val restIntent = actionIntent(context, slot.id, GameTimerReminderActionReceiver.ACTION_REST)
         val continueIntent = actionIntent(context, slot.id, GameTimerReminderActionReceiver.ACTION_CONTINUE)
-        val title = slot.title.ifBlank { "格子 " + slot.id.toString().padStart(2, '0') }
+        val title = slot.title.ifBlank { localizedUiText(context, "格子") + " " + slot.id.toString().padStart(2, '0') }
         val notification: Notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_timer)
-            .setContentTitle(title + " 已游戏 10 分钟")
-            .setContentText("建议休息一下。休息由你决定，计时不会被强制打断。")
+            .setContentTitle(title + " " + localizedUiText(context, "已游戏 10 分钟"))
+            .setContentText(localizedUiText(context, "建议休息一下。休息由你决定，计时不会被强制打断。"))
             .setContentIntent(openIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .addAction(R.drawable.ic_notification_pause, "休息一下", restIntent)
-            .addAction(R.drawable.ic_notification_timer, "继续游戏", continueIntent)
+            .addAction(R.drawable.ic_notification_pause, localizedUiText(context, "休息一下"), restIntent)
+            .addAction(R.drawable.ic_notification_timer, localizedUiText(context, "继续游戏"), continueIntent)
             .build()
         runCatching {
             NotificationManagerCompat.from(context).notify(78_000 + slot.id, notification)
@@ -684,6 +685,12 @@ private fun GameTimerModeFanSelector(
         animationSpec = tween(180),
         label = "game-mode-fan"
     )
+    val workDescription = com.ofairyo.gridtimer.i18n.localizedUiText(
+        if (workSelected) "工作模式，当前已选中" else "选择工作模式"
+    )
+    val gameDescription = com.ofairyo.gridtimer.i18n.localizedUiText(
+        if (!workSelected) "游戏模式，当前已选中" else "选择游戏模式"
+    )
     Box(modifier = Modifier.size(width = 64.dp, height = 40.dp)) {
         Canvas(modifier = Modifier.matchParentSize()) {
             val center = Offset(size.width / 2f, size.height * 1.28f)
@@ -716,7 +723,7 @@ private fun GameTimerModeFanSelector(
                     .fillMaxHeight()
                     .testTag("game_timer_mode_work")
                     .semantics {
-                        contentDescription = if (workSelected) "工作模式，当前已选中" else "选择工作模式"
+                        contentDescription = workDescription
                     }
                     .clickable(enabled = enabled, role = Role.Button) { onSelect(GameTimerMode.WORK) },
                 contentAlignment = Alignment.Center
@@ -735,7 +742,7 @@ private fun GameTimerModeFanSelector(
                     .fillMaxHeight()
                     .testTag("game_timer_mode_game")
                     .semantics {
-                        contentDescription = if (!workSelected) "游戏模式，当前已选中" else "选择游戏模式"
+                        contentDescription = gameDescription
                     }
                     .clickable(enabled = enabled, role = Role.Button) { onSelect(GameTimerMode.GAME) },
                 contentAlignment = Alignment.Center

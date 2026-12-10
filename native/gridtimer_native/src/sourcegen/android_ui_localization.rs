@@ -98,6 +98,13 @@ fun localizedToast(context: Context, message: CharSequence, duration: Int): Toas
 fun localizedToast(context: Context, messageResource: Int, duration: Int): Toast =
     Toast.makeText(context, messageResource, duration)
 
+fun localizedUiText(context: Context, text: String): String {
+    val language = context.resources.configuration.locales[0]
+        ?.language?.lowercase(Locale.ROOT)
+        ?: Locale.getDefault().language.lowercase(Locale.ROOT)
+    return UiTextCatalog.translate(context, language, text, sourceLiteralOnly = true)
+}
+
 @Composable
 fun localizedUiText(text: String, sourceLiteralOnly: Boolean = false): String {
     val language = LocalConfiguration.current.locales[0]
