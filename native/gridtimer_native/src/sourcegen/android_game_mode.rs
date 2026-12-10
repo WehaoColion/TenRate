@@ -221,6 +221,11 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 "    NativeOptimizerBridge.pauseMicroBreak(\n        now = now,\n        slotId = normalized.id,",
                 "    if (GameTimerModeStore.isGameSlot(normalized.id)) return normalized.pauseGameTimer(now)\n    NativeOptimizerBridge.pauseMicroBreak(\n        now = now,\n        slotId = normalized.id,",
             )?;
+            replace(
+                &mut source,
+                "            val wait = clock.slots.asSequence().filter { it.runningSinceEpochMillis != null }",
+                "            val wait = clock.slots.asSequence().filter { it.runningSinceEpochMillis != null && !GameTimerModeStore.isGameSlot(it.id) }",
+            )?;
             source.push_str(PAUSE_GAME_HELPER);
         }
         APPLICATION => {
