@@ -1,3 +1,4 @@
+// v3.0.3.31 - Preserve Push/Pop direction for nested knowledge-page transitions.
 // v3.0.2.131 - Resolve PDF share localization during composition, never in the click callback.
 // v3.0.2.129 - Preview generated Word PDFs in-process before saving or sharing.
 // v3.0.2.128 - Open verified Word attachments from the owning knowledge page.
@@ -125,7 +126,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             "                        unlockedNote = null\n                        if (!restoreKnowledgeReturn()) { selectedNoteId = null; hierarchyVisible = false; hierarchyParentId = null }\n                        pendingCreatedNote = null\n                    },")?;
         replace(&mut studio,
             "                    onOpenNote = open@ { note ->\n                        if (!isCurrentFrame()) return@open",
-            "                    onOpenNote = open@ { note ->\n                        if (!isCurrentFrame()) return@open\n                        knowledgeBackStack = arrayListOf()\n                        hierarchyVisible = false; hierarchyParentId = null; pendingUnlockRoute = null")?;
+            "                    onOpenNote = open@ { note ->\n                        if (!isCurrentFrame()) return@open\n                        knowledgeBackStack = arrayListOf()\n                        knowledgeNavigationBackward = false\n                        hierarchyVisible = false; hierarchyParentId = null; pendingUnlockRoute = null")?;
         replace(&mut studio,
             "                        selectedNoteId = unlocked.id\n                        searchLocateQuery = null",
             "                        if (pendingUnlockRoute == \"browser\") pushKnowledgeReturn()\n                        if (pendingUnlockRoute != null) hierarchyVisible = false\n                        pendingUnlockRoute = null\n                        selectedNoteId = unlocked.id\n                        searchLocateQuery = null")?;
@@ -472,10 +473,12 @@ const STUDIO_STATE: &str = r####"    val hierarchyIndex = remember(appData.notes
     // Record view and location separately from the visible editor selection.
     // Store four saved-state-safe strings per frame without touching the note data.
     var knowledgeBackStack by rememberSaveable(workspaceKey) { mutableStateOf(arrayListOf<String>()) }
+    var knowledgeNavigationBackward by rememberSaveable(workspaceKey) { mutableStateOf(false) }
     var pendingUnlockRoute by remember(workspaceKey) { mutableStateOf<String?>(null) }
 
 "####;
 const STUDIO_NAVIGATION: &str = r####"    fun pushKnowledgeReturn() {
+        knowledgeNavigationBackward = false
         knowledgeBackStack = ArrayList(knowledgeBackStack).apply {
             add(when { selectedNoteId != null -> "document"; hierarchyVisible -> "directory"; else -> "collection" })
             add(selectedNoteId.orEmpty())
@@ -492,6 +495,7 @@ const STUDIO_NAVIGATION: &str = r####"    fun pushKnowledgeReturn() {
                 val source = noteId?.let(hierarchyIndex.nodes::get)?.note
                 if (source == null || source.isDeleted() || source.isEncryptionLocked()) continue
             }
+            knowledgeNavigationBackward = true
             hierarchyVisible = frame[2] == "1"
             hierarchyParentId = frame[3].takeIf { it.isNotEmpty() && hierarchyIndex.nodes.containsKey(it) }
             selectedNoteId = if (frame[0] == "document") noteId else null
