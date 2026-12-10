@@ -1,3 +1,4 @@
+// v3.0.3.31 - Drive knowledge-page return transitions from explicit nested navigation history.
 // v3.0.3.30 - Finalized TenRate launcher icon and adaptive monochrome assets.
 // v3.0.2.93 - Pin read-only backup history cursor transaction on API 35+.
 // v3.0.2.92 - Authenticate history markers during pinned startup streaming.
@@ -205,6 +206,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.31",
+        updatedAt = "",
+        summary = "修复知识子页面反向返回转场",
+        sections = listOf(AndroidUpdateSection("知识导航", listOf(
+            "从父页面进入子页面时采用推进动画，按系统返回或页面返回离开子页面时，沿原路径反向回到父页面。",
+            "转场方向绑定到本次导航目标，不再仅通过目标是否为空判断；保留原有保存门禁、目录返回及加密页面保护。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.30",
         updatedAt = "",

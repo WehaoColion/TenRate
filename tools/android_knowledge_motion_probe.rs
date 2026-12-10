@@ -1,3 +1,4 @@
+// v3.0.3.31 - Verify nested knowledge-page Push/Pop on a signed Android emulator.
 // v3.0.2.45 - Require fresh, complete accessibility evidence.
 // v3.0.2.41 - Preserve independent motion gate and emit Android frame bottleneck counters.
 // v3.0.2.33 - Share release identity and visible navigation evidence.
@@ -14,6 +15,8 @@ mod android_directory_evidence;
 use android_release_identity::installed_version;
 use android_directory_evidence::prove_directory;
 const FOLDER: &str = "KnowledgeDesignFolder";
+const PARENT_PAGE: &str = "MotionParentPage";
+const CHILD_PAGE: &str = "MotionChildPage";
 
 #[derive(Clone)]
 struct Node {
@@ -152,6 +155,113 @@ fn create_folder(root: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+fn title_editor_visible(title: &str) -> Result<bool, String> {
+    let xml = dump()?;
+    Ok(elements(&xml).iter().any(|node| {
+        node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1] &&
+            node.class_name.ends_with("EditText") &&
+            (node.label == title || node.description == title)
+    }))
+}
+fn wait_for_title_editor(title: &str, root: &Path, evidence: &str) -> Result<(), String> {
+    for _ in 0..8 {
+        if title_editor_visible(title)? { return Ok(()); }
+        sleep(Duration::from_millis(450));
+    }
+    let xml = dump()?;
+    fs::write(root.join(format!("{evidence}_missing_title.xml")), xml).map_err(|e| e.to_string())?;
+    Err(format!("Expected the active knowledge editor title field to be {title}"))
+}
+fn fill_create_page_dialog(root: &Path, title: &str, evidence: &str) -> Result<(), String> {
+    capture(root, evidence);
+    let field = elements(&dump()?).into_iter().find(|item| {
+        item.class_name.ends_with("EditText") && item.bounds[2] - item.bounds[0] > 60
+    }).ok_or("Knowledge page name field not present")?;
+    tap(&field)?;
+    cmd(&["shell", "input", "text", title])?;
+    sleep(Duration::from_millis(350));
+    if !tap_any(&["确定", "OK", "Confirm"])? {
+        return Err("Knowledge page confirmation action missing".into());
+    }
+    sleep(Duration::from_millis(1_500));
+    wait_for_title_editor(title, root, evidence)
+}
+fn create_parent_page(root: &Path) -> Result<(), String> {
+    if !tap_any(&["新建子页面", "New subpage"])? {
+        return Err("Root directory create-page action not visible".into());
+    }
+    fill_create_page_dialog(root, PARENT_PAGE, "07_parent_page")?;
+    capture(root, "08_parent_page_editor");
+    Ok(())
+}
+fn create_child_page(root: &Path) -> Result<(), String> {
+    if !tap_any(&["新建子页面或子文件夹", "新建 ▾"])? {
+        return Err("Parent editor child-page action not visible".into());
+    }
+    if !tap_any(&["子页面", "New subpage"])? {
+        return Err("Child-page creation menu item not visible".into());
+    }
+    fill_create_page_dialog(root, CHILD_PAGE, "09_child_page_dialog")?;
+    capture(root, "10_child_page_editor");
+    Ok(())
+}
+fn nested_page_return_with_motion(root: &Path) -> Result<(), String> {
+    cmd(&["shell", "input", "keyevent", "4"])?;
+    sleep(Duration::from_millis(900));
+    if !prove_directory(&dump()?, None) {
+        return Err("Could not return from the new test folder to the root directory".into());
+    }
+    cmd(&["shell", "rm", "-f", "/sdcard/knowledge_nested_page_motion.mp4"])?;
+    cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "reset"])?;
+    let mut recording = Command::new("adb")
+        .args(["shell", "screenrecord", "--time-limit", "18", "--bit-rate", "6000000",
+            "/sdcard/knowledge_nested_page_motion.mp4"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn().map_err(|e| e.to_string())?;
+    sleep(Duration::from_millis(650));
+    let result = (|| -> Result<(), String> {
+        create_parent_page(root)?;
+        if !title_editor_visible(PARENT_PAGE)? {
+            return Err("Parent page did not remain the active editor after creation".into());
+        }
+        create_child_page(root)?;
+        if !title_editor_visible(CHILD_PAGE)? {
+            return Err("Child page did not become the active editor after creation".into());
+        }
+        cmd(&["shell", "input", "keyevent", "4"])?;
+        sleep(Duration::from_millis(1_100));
+        if !title_editor_visible(PARENT_PAGE)? {
+            capture(root, "11_nested_back_failed");
+            return Err("System Back did not restore the parent page editor after leaving its child page".into());
+        }
+        if title_editor_visible(CHILD_PAGE)? {
+            capture(root, "11_nested_back_failed");
+            return Err("Child page editor remained active after returning to its parent".into());
+        }
+        capture(root, "11_parent_restored_after_child_back");
+        let frames = cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "framestats"])?;
+        fs::write(root.join("nested_page_transition_framestats.txt"), frames).map_err(|e| e.to_string())?;
+        cmd(&["shell", "input", "keyevent", "4"])?;
+        sleep(Duration::from_millis(1_000));
+        if !prove_directory(&dump()?, None) {
+            return Err("A second Back did not leave the parent page for the root directory".into());
+        }
+        capture(root, "12_root_restored_after_parent_back");
+        Ok(())
+    })();
+    let status = recording.wait().map_err(|e| e.to_string())?;
+    if !status.success() { return Err("Nested knowledge page screen recording failed".into()); }
+    let file = root.join("knowledge_nested_page_motion.mp4");
+    let local = file.to_str().ok_or("Invalid nested-page evidence path")?;
+    cmd(&["pull", "/sdcard/knowledge_nested_page_motion.mp4", local])?;
+    if fs::metadata(&file).map_err(|e| e.to_string())?.len() < 100_000 {
+        return Err("Nested-page transition recording is missing or too small".into());
+    }
+    result?;
+    Ok(())
+}
+
 // Confirm the emulator is actually evaluating animations instead of suppressing them.
 fn assert_animations_enabled() -> Result<(), String> {
     for key in ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"] {
@@ -337,7 +447,11 @@ fn run(root: &Path) -> Result<String, String> {
     if !prove_directory(&dump()?, Some(FOLDER)) {
         return Err("Folder navigation did not leave the app in the opened folder".into());
     }
-    Ok(format!("PASS: signed Android {version} launched with animation scales 1.0; directory discovery and folder creation passed; forward/back/re-entry passed; MP4 captured and independent unrecorded frame budget passed. Visual smoothness still requires reviewing evidence."))
+    nested_page_return_with_motion(root)?;
+    if !prove_directory(&dump()?, None) {
+        return Err("Nested page acceptance did not finish at the knowledge root directory".into());
+    }
+    Ok(format!("PASS: signed Android {version} launched with animation scales 1.0; folder navigation and its original frame budget passed; parent and child pages were created; Android system Back restored the parent editor before the second Back returned to the knowledge root; nested transition MP4 captured."))
 }
 fn main() {
     let path = env::args_os().nth(1).map(PathBuf::from)

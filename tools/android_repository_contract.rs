@@ -1,3 +1,4 @@
+// v3.0.3.31 - Reject nested knowledge returns without an explicit reverse-transition signal.
 // v3.0.2.45 - Replay stale accessibility evidence failure before signing.
 // v3.0.2.39 - Compact AI conversation layout, independent history and real emulator gate.
 // v3.0.2.35 - Preserve the baseline and add million-row stress with exact receipts.
@@ -22,6 +23,7 @@ const HISTORY: &str = include_str!("../native/gridtimer_native/src/sourcegen/and
 const RELEASE_INDEX: &str = include_str!("../documents/releases/README.md");
 const CANDIDATE_PUBLISHER: &str = include_str!("android_candidate_publish.rs");
 const HIERARCHY_UI_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_knowledge_hierarchy_ui.rs");
+const DOCUMENT_TRANSITION_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_document_transition.rs");
 const PERFORMANCE_OVERRIDE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_performance_override.rs");
 const SNAPSHOT_WRITE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_timer_latency.rs");
 #[cfg(test)]
@@ -235,6 +237,29 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn require_explicit_knowledge_transition_direction(hierarchy: &str, transition: &str) -> Result<(), String> {
+    for required in [
+        "var knowledgeNavigationBackward by rememberSaveable(workspaceKey) { mutableStateOf(false) }",
+        "knowledgeNavigationBackward = false",
+        "knowledgeNavigationBackward = true",
+    ] {
+        if !hierarchy.contains(required) {
+            return Err(format!("Knowledge navigation history must preserve explicit Push/Pop direction; missing {required}"));
+        }
+    }
+    for required in [
+        "KnowledgeDocumentTransitionTarget(it, transitionEntryKey, knowledgeNavigationBackward)",
+        "explicitBackward = targetState?.backward == true",
+        "knowledgeDocumentTransitionBackward(",
+        "): Boolean = targetIsRoot || explicitBackward",
+    ] {
+        if !transition.contains(required) {
+            return Err(format!("Document transition must consume explicit navigation direction; missing {required}"));
+        }
+    }
+    Ok(())
+}
+
 fn require_single_archive_row_surface(source: &str) -> Result<(), String> {
     let row = source.split_once("private fun KnowledgeHierarchyRow(")
         .and_then(|(_, tail)| tail.split_once("private fun KnowledgeHierarchyInlineRow("))
@@ -374,6 +399,7 @@ fn check_repository() -> Result<(), String> {
     #[cfg(unix)]
     require_emulator_command_syntax(WORKFLOW)?;
     require_knowledge_motion_architecture(HIERARCHY_UI_SOURCE)?;
+    require_explicit_knowledge_transition_direction(HIERARCHY_UI_SOURCE, DOCUMENT_TRANSITION_SOURCE)?;
     require_single_archive_row_surface(HIERARCHY_UI_SOURCE)?;
     require_knowledge_render_profile(PERFORMANCE_OVERRIDE_SOURCE)?;
     require_snapshot_write_retry(SNAPSHOT_WRITE_SOURCE)?;
@@ -618,6 +644,17 @@ mod tests {
             .replace("modifier = Modifier.fillMaxWidth().drawWithCache {",
                 "modifier = titleMotion.fillMaxWidth().drawWithCache {");
         assert!(require_knowledge_motion_architecture(&whole_card).unwrap_err().contains("identity row"));
+    }
+
+    #[test]
+    fn nested_page_return_motion_requires_the_real_pop_direction() {
+        assert!(require_explicit_knowledge_transition_direction(HIERARCHY_UI_SOURCE, DOCUMENT_TRANSITION_SOURCE).is_ok());
+        let lost_pop = HIERARCHY_UI_SOURCE.replace("knowledgeNavigationBackward = true", "knowledgeNavigationBackward = false");
+        assert!(require_explicit_knowledge_transition_direction(&lost_pop, DOCUMENT_TRANSITION_SOURCE).is_err());
+        let target_null_only = DOCUMENT_TRANSITION_SOURCE.replace(
+            "explicitBackward = targetState?.backward == true",
+            "explicitBackward = false");
+        assert!(require_explicit_knowledge_transition_direction(HIERARCHY_UI_SOURCE, &target_null_only).is_err());
     }
 
     #[test]

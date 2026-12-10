@@ -1,3 +1,4 @@
+// v3.0.3.31 - Drive nested knowledge-page motion from the explicit return stack.
 // v3.0.2.15 - Continuous opaque spring navigation; preserve editor access boundaries.
 // v2.13.5.11 - Directional knowledge document transitions with protected-editor continuity.
 // v2.23.2.28 - Preserve knowledge editor identity during a bounded exit fade.
@@ -145,7 +146,7 @@ const TRANSITION_START: &str = r####"        } else androidx.compose.runtime.key
             val transitionEntryKey = remember(workspaceKey, selectedNoteId) { java.util.UUID.randomUUID().toString() }
             val latestTransitionEntryKey = rememberUpdatedState(transitionEntryKey)
             val latestTransitionSelectedNoteId = rememberUpdatedState(selectedNoteId)
-            val transitionTarget = selectedNote?.let { KnowledgeDocumentTransitionTarget(it, transitionEntryKey) }
+            val transitionTarget = selectedNote?.let { KnowledgeDocumentTransitionTarget(it, transitionEntryKey, knowledgeNavigationBackward) }
             val renderFrame: @Composable (KnowledgeDocumentTransitionTarget?, Boolean) -> Unit = { frame, settled ->
                 fun isCurrentFrame(): Boolean = knowledgeDocumentFrameIsCurrent(
                     frameNoteId = frame?.note?.id,
@@ -190,7 +191,10 @@ const TRANSITION_END: &str = r####"                )
                 documentNavigation.AnimatedContent(
                     modifier = Modifier.fillMaxSize(),
                     transitionSpec = {
-                        knowledgeNavigationTransform(backward = targetState == null)
+                        knowledgeNavigationTransform(backward = knowledgeDocumentTransitionBackward(
+                            targetIsRoot = targetState == null,
+                            explicitBackward = targetState?.backward == true
+                        ))
                     },
                     contentKey = { it?.entryKey }
                 ) { frame ->
@@ -225,9 +229,14 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import com.ofairyo.gridtimer.data.NoteEntry
 
-internal data class KnowledgeDocumentTransitionTarget(val note: NoteEntry, val entryKey: String)
+internal data class KnowledgeDocumentTransitionTarget(val note: NoteEntry, val entryKey: String, val backward: Boolean)
 
 internal val LocalDocumentTransitionActive = compositionLocalOf { true }
+
+internal fun knowledgeDocumentTransitionBackward(
+    targetIsRoot: Boolean,
+    explicitBackward: Boolean
+): Boolean = targetIsRoot || explicitBackward
 
 @Composable
 internal fun Modifier.knowledgeNavigationSurface(): Modifier = background(MaterialTheme.colorScheme.background)
@@ -334,6 +343,18 @@ class KnowledgeDocumentTransitionTest {
     @Test fun unsavedCurrentPlainDraftCanStillBeEdited() {
         assertTrue(access(current = true, present = false).mayInteract())
         assertFalse(access(current = true, snapshotProtected = true, present = false).mayDrawEditor())
+    }
+
+    @Test fun nestedPagePopUsesBackwardMotionWhenTargetRemainsADocument() {
+        assertTrue(knowledgeDocumentTransitionBackward(targetIsRoot = false, explicitBackward = true))
+    }
+
+    @Test fun nestedPagePushKeepsForwardMotion() {
+        assertFalse(knowledgeDocumentTransitionBackward(targetIsRoot = false, explicitBackward = false))
+    }
+
+    @Test fun leavingDocumentForCollectionRemainsBackward() {
+        assertTrue(knowledgeDocumentTransitionBackward(targetIsRoot = true, explicitBackward = false))
     }
 
     @Test fun onlyCurrentEntryMayNavigateAgain() {

@@ -1,3 +1,4 @@
+// v3.0.3.31 - Reverse nested knowledge-page transitions from explicit navigation history.
 // v3.0.3.30 - Replace the Android launcher identity with the finalized TenRate geometric mark.
 // v3.0.2.67 - Avoid redundant native history prepass candidate.
 // v3.0.2.66 - Native authenticated history recovery candidate.
@@ -261,8 +262,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 34
-        versionCode 30164
-        versionName '3.0.3.30'
+        versionCode 30165
+        versionName '3.0.3.31'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'
