@@ -2,7 +2,7 @@
 const SCREEN: &str = "com/ofairyo/gridtimer/ui/GridTimerScreen.kt";
 const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
 const MICRO_BREAKS: &str = "com/ofairyo/gridtimer/data/MicroBreaks.kt";
-const APPLICATION: &str = "com/ofairyo/gridtimer/GridTimerApplication.kt";
+const APPLICATION: &str = "com/ofairyo/gridtimer/MainActivity.kt";
 const MANIFEST: &str = "AndroidManifest.xml";
 
 fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {

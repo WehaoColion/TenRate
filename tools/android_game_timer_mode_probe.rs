@@ -87,7 +87,11 @@ fn find_node(xml: &str, selector: &str) -> Option<Node> {
     nodes(xml).into_iter().find(|node| {
         node.resource_id.ends_with(selector) ||
         node.text == selector ||
-        node.description == selector
+        node.description == selector ||
+        (selector == MODE_WORK_ID &&
+            (node.description.contains("工作模式") || node.text == "工作")) ||
+        (selector == MODE_GAME_ID &&
+            (node.description.contains("游戏模式") || node.text == "游戏"))
     })
 }
 
