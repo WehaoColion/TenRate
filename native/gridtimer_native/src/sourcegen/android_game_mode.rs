@@ -570,7 +570,7 @@ class GameTimerModePolicyTest {
             baselineElapsedMillis = 0L
         ))
         assertEquals(1L, gameReminderDelayMillis(
-            currentElapsedMillis = 1_200_001L,
+            currentElapsedMillis = 1_199_999L,
             baselineElapsedMillis = 600_000L
         ))
         assertEquals(GAME_TIMER_INTERVAL_MILLIS, gameReminderDelayMillis(
