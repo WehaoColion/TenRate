@@ -635,17 +635,25 @@ private fun GameTimerModeFanSelector(
     onSelect: (GameTimerMode) -> Unit
 ) {
     val workSelected = mode == GameTimerMode.WORK
-    val workColor = if (workSelected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
-    }
-    val gameColor = if (!workSelected) {
-        MaterialTheme.colorScheme.secondary.copy(alpha = 0.20f)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
-    }
-    Box(modifier = Modifier.size(width = 108.dp, height = 54.dp)) {
+    val workColor by animateColorAsState(
+        targetValue = if (workSelected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
+        },
+        animationSpec = tween(180),
+        label = "work-mode-fan"
+    )
+    val gameColor by animateColorAsState(
+        targetValue = if (!workSelected) {
+            MaterialTheme.colorScheme.secondary.copy(alpha = 0.20f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
+        },
+        animationSpec = tween(180),
+        label = "game-mode-fan"
+    )
+    Box(modifier = Modifier.size(width = 64.dp, height = 40.dp)) {
         Canvas(modifier = Modifier.matchParentSize()) {
             val center = Offset(size.width / 2f, size.height * 1.28f)
             val radius = size.width * 0.78f
@@ -684,7 +692,7 @@ private fun GameTimerModeFanSelector(
             ) {
                 Text(
                     text = "工作",
-                    style = MaterialTheme.typography.labelMedium.copy(
+                    style = MaterialTheme.typography.labelSmall.copy(
                         color = if (workSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                         fontWeight = if (workSelected) FontWeight.Bold else FontWeight.Medium
                     )
