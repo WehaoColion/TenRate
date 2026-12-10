@@ -443,8 +443,6 @@ internal object GameTimerReminderNotification {
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "游戏模式每累计 10 分钟提醒休息"
-                setSound(null, null)
-                enableVibration(false)
                 setShowBadge(false)
             }
         } else null
@@ -464,7 +462,6 @@ internal object GameTimerReminderNotification {
             .setContentText("建议休息一下。休息由你决定，计时不会被强制打断。")
             .setContentIntent(openIntent)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .addAction(R.drawable.ic_notification_pause, "休息一下", restIntent)
             .addAction(R.drawable.ic_notification_timer, "继续游戏", continueIntent)
