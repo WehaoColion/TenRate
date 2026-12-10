@@ -12483,6 +12483,33 @@ internal fun NoteEntry.withImportedImageAttachment(
     )
 }
 
+internal fun NoteEntry.applyPendingMediaImport(pending: PendingNoteMediaImport, now: Long): NoteEntry? {
+    if (id != pending.noteId) return null
+    val original = pending.replacesWordAttachment ?: return withImportedImageAttachment(pending.attachment, now)
+    val replacement = pending.attachment
+    if (!canAcceptKnowledgeFile() || original.kind != NoteAttachmentKind.FILE ||
+        replacement.kind != NoteAttachmentKind.FILE || replacement.id == original.id ||
+        original.sha256.isBlank() || replacement.sha256.isBlank() ||
+        replacement.displayName != original.displayName || replacement.mimeType != original.mimeType ||
+        !(original.displayName.endsWith(".docx", true) ||
+            original.mimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) return null
+    if (attachments.any { it.id == replacement.id }) {
+        return takeIf { attachments.singleOrNull { it.id == replacement.id } == replacement &&
+            attachments.none { it.id == original.id } }
+    }
+    if (attachments.singleOrNull { it.id == original.id } != original) return null
+    val current = repairVersionStack(now)
+    val next = current.createNextProductVersion(current.latestVersionId, current.latestVersionId,
+        replacement.id, now) ?: return null
+    val document = next.resolvedDocument()
+    if (document.blocks.none { it.attachmentId == original.id }) return null
+    val updated = document.copy(blocks = document.blocks.map { block ->
+        if (block.attachmentId == original.id) block.copy(attachmentId = replacement.id) else block
+    })
+    return next.copy(attachments = next.attachments.map { if (it.id == original.id) replacement else it },
+        document = updated, content = updated.toStorageContent(), updatedAtEpochMillis = now).repairVersionStack(now)
+}
+
 internal fun NoteEntry.withDeletedAttachment(
     attachmentId: String,
     updatedAtEpochMillis: Long
@@ -13225,7 +13252,10 @@ import java.util.concurrent.ConcurrentHashMap
 internal data class PendingNoteMediaImport(
     val noteId: String,
     val attachment: NoteAttachment,
-    val journaledAtEpochMillis: Long
+    val journaledAtEpochMillis: Long,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val replacesWordAttachment: NoteAttachment? = null
 )
 
 internal data class PendingNoteMediaRecovery(
@@ -13703,6 +13733,42 @@ internal object NoteMediaStore {
         } finally {
             temporary.deleteIfExists()
         }
+    }
+
+    internal fun stageWordPageVersion(
+        context: Context, workspaceKey: String, noteId: String, original: NoteAttachment,
+        bytes: ByteArray, sameContent: NoteAttachment?, now: Long
+    ): PendingNoteMediaImport = withWorkspaceMediaLock(workspaceKey) {
+        require(bytes.isNotEmpty() && bytes.size.toLong() <= MAX_IMPORTED_IMAGE_BYTES)
+        checkNotNull(verifiedAttachmentFile(context, workspaceKey, original)) { "Original Word attachment changed." }
+        val id = UUID.randomUUID().toString()
+        val target = mediaDirectory(context, workspaceKey).resolve(buildSafeAttachmentFileName("docx", id))
+        // Each logical version keeps an independent file name for sync and deletion.
+        // A matching already-verified blob can share its inode inside this workspace.
+        val existing = sameContent?.let { verifiedAttachmentFile(context, workspaceKey, it) }
+        if (sameContent != null && existing != null && sameContent.sha256.equals(sha256(bytes), true)) {
+            val linked = original.copy(id = id, fileName = target.name, sizeBytes = bytes.size.toLong(),
+                sha256 = sameContent.sha256, createdAtEpochMillis = now, updatedAtEpochMillis = now)
+            val pending = PendingNoteMediaImport(noteId, linked, now, original)
+            writePendingImport(context, workspaceKey, pending)
+            try {
+                android.system.Os.link(existing.absolutePath, target.absolutePath)
+            } catch (failure: android.system.ErrnoException) {
+                // link(2) made no alias on failure. Retire only this unpublished intent.
+                if (!target.exists()) deletePendingImportRecord(pendingImportDirectory(context, workspaceKey), id)
+                throw failure
+            }
+            AtomicFileStore.syncDirectory(requireNotNull(target.parentFile))
+            checkNotNull(verifiedAttachmentFile(context, workspaceKey, linked))
+            return@withWorkspaceMediaLock pending
+        }
+        val result = importImageIntoFile(attachmentId = id, targetFile = target,
+            inputStreamProvider = { bytes.inputStream() }, displayName = original.displayName,
+            mimeType = original.mimeType, now = now, attachmentKind = NoteAttachmentKind.FILE,
+            beforePublish = { replacement ->
+                writePendingImport(context, workspaceKey, PendingNoteMediaImport(noteId, replacement, now, original))
+            })
+        PendingNoteMediaImport(noteId, result, now, original)
     }
 
     internal fun recoverablePendingImports(
@@ -16149,59 +16215,62 @@ internal class AppStateDatabase(context: Context) :
                 null
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val raw = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
-                        ?: error("History snapshot JSON is null.")
-                    val storedDigest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
-                        ?: error("History snapshot digest is null.")
-                    val observedDigest = sha256(raw)
-                    val rowId = cursor.getLong(cursor.getColumnIndexOrThrow("id")).toString()
-                    val rowWorkspaceKey = cursor.getString(cursor.getColumnIndexOrThrow("workspace_key"))
-                        ?: error("History snapshot workspace key is null.")
-                    val schemaVersion = cursor.getInt(cursor.getColumnIndexOrThrow("schema_version"))
-                    val revision = cursor.getLong(cursor.getColumnIndexOrThrow("revision"))
-                    val itemCount = cursor.getInt(cursor.getColumnIndexOrThrow("item_count"))
-                    val timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_epoch_millis"))
-                    val storedEnvelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256")).orEmpty()
-                    val observedEnvelope = snapshotEnvelopeSha256(
-                        sourceTable = HISTORY_TABLE,
-                        sourceRowId = rowId,
-                        workspaceKey = rowWorkspaceKey,
-                        schemaVersion = schemaVersion,
-                        revision = revision,
-                        itemCount = itemCount,
-                        appDataJson = raw,
-                        timestamp = timestamp
-                    )
-                    val jsonMismatch = !observedDigest.equals(storedDigest, ignoreCase = true)
-                    val envelopeMismatch = storedEnvelope.isNotBlank() &&
-                        !observedEnvelope.equals(storedEnvelope, ignoreCase = true)
-                    if (jsonMismatch || envelopeMismatch) {
-                        mismatches += DigestMismatchRow(
-                            sourceTable = HISTORY_TABLE,
-                            sourceRowId = rowId,
-                            workspaceKey = rowWorkspaceKey,
-                            schemaVersion = schemaVersion,
-                            revision = revision,
-                            itemCount = itemCount,
-                            appDataJson = raw,
-                            storedSha256 = storedDigest,
-                            observedSha256 = observedDigest,
-                            storedEnvelopeSha256 = storedEnvelope,
-                            observedEnvelopeSha256 = observedEnvelope,
-                            sourceTimestampEpochMillis = timestamp,
-                            reason = when {
-                                jsonMismatch && envelopeMismatch -> "sha256_and_envelope_mismatch"
-                                jsonMismatch -> "sha256_mismatch"
-                                else -> "envelope_mismatch"
-                            }
-                        )
-                    }
+                    historyDigestMismatch(cursor)?.let { mismatches += it }
                 }
             }
         }
         mismatches.forEach { mismatch ->
             preserveQuarantinedRow(database, mismatch, now)
         }
+    }
+
+    private fun historyDigestMismatch(cursor: Cursor): DigestMismatchRow? {
+        val raw = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
+            ?: error("History snapshot JSON is null.")
+        val storedDigest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
+            ?: error("History snapshot digest is null.")
+        val observedDigest = sha256(raw)
+        val rowId = cursor.getLong(cursor.getColumnIndexOrThrow("id")).toString()
+        val rowWorkspaceKey = cursor.getString(cursor.getColumnIndexOrThrow("workspace_key"))
+            ?: error("History snapshot workspace key is null.")
+        val schemaVersion = cursor.getInt(cursor.getColumnIndexOrThrow("schema_version"))
+        val revision = cursor.getLong(cursor.getColumnIndexOrThrow("revision"))
+        val itemCount = cursor.getInt(cursor.getColumnIndexOrThrow("item_count"))
+        val timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_epoch_millis"))
+        val storedEnvelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256")).orEmpty()
+        val observedEnvelope = snapshotEnvelopeSha256(
+            sourceTable = HISTORY_TABLE,
+            sourceRowId = rowId,
+            workspaceKey = rowWorkspaceKey,
+            schemaVersion = schemaVersion,
+            revision = revision,
+            itemCount = itemCount,
+            appDataJson = raw,
+            timestamp = timestamp
+        )
+        val jsonMismatch = !observedDigest.equals(storedDigest, ignoreCase = true)
+        val envelopeMismatch = storedEnvelope.isNotBlank() &&
+            !observedEnvelope.equals(storedEnvelope, ignoreCase = true)
+        if (!jsonMismatch && !envelopeMismatch) return null
+        return DigestMismatchRow(
+            sourceTable = HISTORY_TABLE,
+            sourceRowId = rowId,
+            workspaceKey = rowWorkspaceKey,
+            schemaVersion = schemaVersion,
+            revision = revision,
+            itemCount = itemCount,
+            appDataJson = raw,
+            storedSha256 = storedDigest,
+            observedSha256 = observedDigest,
+            storedEnvelopeSha256 = storedEnvelope,
+            observedEnvelopeSha256 = observedEnvelope,
+            sourceTimestampEpochMillis = timestamp,
+            reason = when {
+                jsonMismatch && envelopeMismatch -> "sha256_and_envelope_mismatch"
+                jsonMismatch -> "sha256_mismatch"
+                else -> "envelope_mismatch"
+            }
+        )
     }
 
     private fun quarantineUnverifiedCurrentInTransaction(
@@ -20271,6 +20340,48 @@ class TimerRepository(context: Context) {
         return attempt.succeeded
     }
 
+    suspend fun saveWordPageVersion(
+        workspaceKey: String, noteId: String, original: NoteAttachment, bytes: ByteArray
+    ): Boolean {
+        awaitInitialized()
+        if (activeWorkspaceKey != workspaceKey || reportPersistenceReadOnly()) return false
+        val state = _appData.value
+        val owner = state.notes.singleOrNull { it.id == noteId } ?: return false
+        if (!owner.canAcceptKnowledgeFile() || original.kind != NoteAttachmentKind.FILE ||
+            original.sha256.isBlank() || owner.attachments.singleOrNull { it.id == original.id } != original) return false
+        // Hashing, media verification and the durable import journal run outside
+        // the repository write mutex. Only metadata enters SQLite.
+        return withContext(NonCancellable) {
+            val pending = withContext(Dispatchers.IO) {
+                val digest = NoteMediaStore.sha256(bytes)
+                val candidate = state.allNoteAttachments().firstOrNull { attachment ->
+                    attachment.kind == NoteAttachmentKind.FILE && attachment.sizeBytes == bytes.size.toLong() &&
+                        attachment.sha256.equals(digest, true)
+                }
+                NoteMediaStore.stageWordPageVersion(appContext, workspaceKey, noteId, original, bytes, candidate, now())
+            }
+            val attempt = updateDataDetailed(expectedWorkspaceKey = workspaceKey,
+                persistImmediately = true, publishAfterDurable = true, noteMutationId = noteId) { data ->
+                val live = data.notes.singleOrNull { it.id == noteId } ?: return@updateDataDetailed data
+                val edited = live.applyPendingMediaImport(pending, pending.journaledAtEpochMillis)
+                    ?: return@updateDataDetailed data
+                data.copy(notes = data.notes.map { if (it.id == noteId) edited else it })
+            }
+            if (!attempt.succeeded) return@withContext false
+            val committed = attempt.snapshot ?: return@withContext false
+            val applied = committed.notes.singleOrNull { it.id == noteId }?.attachments?.contains(pending.attachment) == true
+            withContext(Dispatchers.IO) {
+                if (applied) {
+                    // Publication already passed its durable receipt; cleanup is retryable on startup.
+                    runCatching { NoteMediaStore.finalizeDurableImports(appContext, workspaceKey, committed) }
+                } else {
+                    NoteMediaStore.discardPendingImport(appContext, workspaceKey, pending.attachment)
+                }
+            }
+            applied
+        }
+    }
+
     suspend fun importNoteImage(
         noteId: String,
         sourceUri: Uri,
@@ -23120,10 +23231,8 @@ class TimerRepository(context: Context) {
                 if (note.id != pendingImport.noteId || note.isDeleted()) {
                     note
                 } else {
-                    note.withImportedImageAttachment(
-                        importedAttachment = attachment,
-                        updatedAtEpochMillis = maxOf(mutationAt, attachment.updatedAtEpochMillis)
-                    )?.also { didAttach = true } ?: note
+                    note.applyPendingMediaImport(pendingImport, maxOf(mutationAt, attachment.updatedAtEpochMillis))
+                        ?.also { didAttach = true } ?: note
                 }
             }
             if (didAttach) {
@@ -34094,6 +34203,10 @@ internal fun resolveOverlayBackAction(
     }
 }
 
+internal fun notebookCoversHomeBackdrop(
+    settled: Boolean, backgroundAlpha: Float, scale: Float, pageAlpha: Float, lift: Float, cornerRadius: Dp
+): Boolean = settled && backgroundAlpha == 1f && scale == 1f && pageAlpha == 1f && lift == 0f && cornerRadius == 0.dp
+
 internal fun sanitizeAnimatedCornerRadius(radius: Dp): Dp {
     return if (radius < 0.dp) 0.dp else radius
 }
@@ -34322,19 +34435,25 @@ fun GridTimerRoot(
 
     SmartisanTheme(preference = appData.resolvedThemeMode, systemIsDark = systemIsDark) {
         val oledTheme = LocalOledTheme.current
+        val navigation = androidx.compose.animation.core.updateTransition(selectedDestination, label = "home-navigation-content")
+        val background = MaterialTheme.colorScheme.background
+        val middle = if (oledTheme) background else MaterialTheme.colorScheme.panelTertiary
+        val bottom = if (oledTheme) background else MaterialTheme.colorScheme.panel
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.background,
-                            if (oledTheme) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.panelTertiary,
-                            if (oledTheme) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.panel
-                        ),
-                        endY = 1_800f
+            modifier = Modifier.fillMaxSize().drawWithCache {
+                val backdrop = Brush.verticalGradient(listOf(background, middle, bottom), endY = 1_800f)
+                onDrawBehind {
+                    // A settled notebook page covers the complete root. Overlay transforms
+                    // and crossfades can expose the backdrop, even for a single frame.
+                    val covered = notebookCoversHomeBackdrop(
+                        settled = navigation.currentState == HomeNavigationDestination.NOTEBOOK &&
+                            navigation.targetState == HomeNavigationDestination.NOTEBOOK && !navigation.isRunning,
+                        backgroundAlpha = background.alpha, scale = homeScale, pageAlpha = homeAlpha,
+                        lift = homeLift, cornerRadius = safeHomeCornerRadius
                     )
-                )
+                    if (!covered) drawRect(brush = backdrop)
+                }
+            }
         ) {
             if (!oledTheme) {
                 AmbientBackdrop(hasRunningSlots = hasRunningSlots)
@@ -34352,13 +34471,11 @@ fun GridTimerRoot(
                         clip = safeHomeCornerRadius > 0.dp
                     }
             ) {
-                AnimatedContent(
-                    targetState = selectedDestination,
+                navigation.AnimatedContent(
                     modifier = Modifier.fillMaxSize(),
                     transitionSpec = {
                         fadeIn(animationSpec = tween(120)) togetherWith fadeOut(animationSpec = tween(90))
-                    },
-                    label = "home-navigation-content"
+                    }
                 ) { destination ->
                     when (destination) {
                         HomeNavigationDestination.BOARD,
@@ -48978,6 +49095,7 @@ internal fun NoteAttachmentPreviewDialog(
     readOnly: Boolean = false,
     onDismiss: () -> Unit,
     onDeleteAttachment: (NoteAttachment) -> Unit,
+    onSaveWordVersion: suspend (String, String, NoteAttachment, ByteArray) -> Boolean,
     context: Context
 ) {
     val workspaceKey = LocalNoteMediaWorkspaceKey.current
@@ -51624,6 +51742,7 @@ internal fun NoteStudioSheet(
         NoteAttachmentPreviewDialog(
             note = owner,
             initialAttachmentId = preview.attachmentId,
+            onSaveWordVersion = viewModel::saveWordPageVersion,
             onDismiss = { attachmentPreview = null },
             onDeleteAttachment = { attachment ->
                 viewModel.deleteNoteAttachment(preview.noteId, attachment.id)
@@ -51963,6 +52082,7 @@ internal fun StickyNoteStudioSheet(
             NoteAttachmentPreviewDialog(
                 note = previewNote,
                 initialAttachmentId = preview.attachmentId,
+                onSaveWordVersion = viewModel::saveWordPageVersion,
                 readOnly = preview.versionId != null,
                 onDismiss = { attachmentPreview = null },
                 onDeleteAttachment = { attachment ->
@@ -61109,6 +61229,9 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
             repository.moveNoteToFolder(noteId, folderId, expectedWorkspaceKey)
         }
     }
+
+    suspend fun saveWordPageVersion(workspaceKey: String, noteId: String, original: NoteAttachment, bytes: ByteArray): Boolean =
+        currentWorkspaceKey() == workspaceKey && repository.saveWordPageVersion(workspaceKey, noteId, original, bytes)
 
     fun importNoteImage(
         noteId: String,

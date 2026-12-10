@@ -1,3 +1,4 @@
+// v3.0.2.15 - Continuous opaque spring navigation; preserve editor access boundaries.
 // v2.13.5.11 - Directional knowledge document transitions with protected-editor continuity.
 // v2.23.2.28 - Preserve knowledge editor identity during a bounded exit fade.
 // Android presentation and its access policy are authored in this Rust emitter.
@@ -145,7 +146,7 @@ const TRANSITION_START: &str = r####"        } else androidx.compose.runtime.key
             val latestTransitionEntryKey = rememberUpdatedState(transitionEntryKey)
             val latestTransitionSelectedNoteId = rememberUpdatedState(selectedNoteId)
             val transitionTarget = selectedNote?.let { KnowledgeDocumentTransitionTarget(it, transitionEntryKey) }
-            val renderFrame: @Composable (KnowledgeDocumentTransitionTarget?) -> Unit = { frame ->
+            val renderFrame: @Composable (KnowledgeDocumentTransitionTarget?, Boolean) -> Unit = { frame, settled ->
                 fun isCurrentFrame(): Boolean = knowledgeDocumentFrameIsCurrent(
                     frameNoteId = frame?.note?.id,
                     frameEntryKey = frame?.entryKey ?: transitionEntryKey,
@@ -164,8 +165,12 @@ const TRANSITION_START: &str = r####"        } else androidx.compose.runtime.key
                     recordDeleted = repositoryRecord?.isDeleted() == true
                 )
                 val interactiveFrame = currentFrame && (frame == null || frameAccess.mayInteract())
-                Box(modifier = if (interactiveFrame) Modifier.fillMaxSize() else
-                    Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                // The asPage Surface already paints this same color over the full viewport.
+                // Outgoing, entering, protected and bottom-sheet frames keep their own surface.
+                val coveredByPage = asPage && frame == null && settled && interactiveFrame &&
+                    MaterialTheme.colorScheme.background.alpha == 1f
+                val viewport = if (interactiveFrame) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}
+                Box(modifier = if (coveredByPage) viewport else viewport.knowledgeNavigationSurface()) {
             if (frame == null) {"####;
 
 const TRANSITION_END: &str = r####"                )
@@ -178,36 +183,21 @@ const TRANSITION_END: &str = r####"                )
             // An unlocked protected record is never retained as an outgoing
             // animation target. Locking or changing workspace disposes it now.
             if (selectedNote?.encryption != null) {
-                renderFrame(transitionTarget)
+                renderFrame(transitionTarget, false)
             } else {
-                AnimatedContent(
-                    targetState = transitionTarget,
+                val documentNavigation = androidx.compose.animation.core.updateTransition(
+                    transitionTarget, label = "knowledge-document-transition")
+                documentNavigation.AnimatedContent(
                     modifier = Modifier.fillMaxSize(),
                     transitionSpec = {
-                        // Direction follows the reading path without reconstructing either editor frame.
-                        if (targetState == null) {
-                            (fadeIn(animationSpec = tween(175)) +
-                                slideInHorizontally(initialOffsetX = { -it / 34 },
-                                    animationSpec = tween(220, easing = FastOutSlowInEasing))
-                            ).togetherWith(
-                                fadeOut(animationSpec = tween(140)) +
-                                    slideOutHorizontally(targetOffsetX = { it / 32 },
-                                        animationSpec = tween(180, easing = FastOutSlowInEasing))
-                            ).using(null)
-                        } else {
-                            (fadeIn(animationSpec = tween(185)) +
-                                slideInHorizontally(initialOffsetX = { it / 30 },
-                                    animationSpec = tween(230, easing = FastOutSlowInEasing))
-                            ).togetherWith(
-                                fadeOut(animationSpec = tween(135)) +
-                                    slideOutHorizontally(targetOffsetX = { -it / 36 },
-                                        animationSpec = tween(170, easing = FastOutSlowInEasing))
-                            ).using(null)
-                        }
+                        knowledgeNavigationTransform(backward = targetState == null)
                     },
-                    contentKey = { (it != null) to it?.note?.id },
-                    label = "knowledge-document-transition"
-                ) { frame -> renderFrame(frame) }
+                    contentKey = { it?.entryKey }
+                ) { frame ->
+                    val settledAtRoot = documentNavigation.currentState == null &&
+                        documentNavigation.targetState == null && !documentNavigation.isRunning
+                    renderFrame(frame, settledAtRoot)
+                }
             }
         }
     }
@@ -216,8 +206,18 @@ const TRANSITION_END: &str = r####"                )
 
 pub const CONTENTS: &str = r####"package com.ofairyo.gridtimer.ui
 
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
@@ -228,6 +228,28 @@ import com.ofairyo.gridtimer.data.NoteEntry
 internal data class KnowledgeDocumentTransitionTarget(val note: NoteEntry, val entryKey: String)
 
 internal val LocalDocumentTransitionActive = compositionLocalOf { true }
+
+@Composable
+internal fun Modifier.knowledgeNavigationSurface(): Modifier = background(MaterialTheme.colorScheme.background)
+
+// One opaque foreground surface moves; the underlying surface only parallax-scrolls.
+// No opacity crossfade or independent timers. Springs preserve velocity on interruption.
+internal fun <S> AnimatedContentTransitionScope<S>.knowledgeNavigationTransform(
+    backward: Boolean
+): ContentTransform {
+    val motion = spring<IntOffset>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMedium,
+        visibilityThreshold = IntOffset(1, 1)
+    )
+    val incoming = slideInHorizontally(animationSpec = motion,
+        initialOffsetX = { if (backward) -it / 5 else it })
+    val outgoing = slideOutHorizontally(animationSpec = motion,
+        targetOffsetX = { if (backward) it else -it / 5 })
+    return (incoming togetherWith outgoing).apply {
+        targetContentZIndex = if (backward) -1f else 1f
+    }.using(null)
+}
 
 internal fun knowledgeDocumentFrameIsCurrent(
     frameNoteId: String?, frameEntryKey: String?, selectedNoteId: String?,

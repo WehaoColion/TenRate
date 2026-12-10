@@ -1,3 +1,5 @@
+// v3.0.2.109 - Ordering persistence is irrelevant to empty or singleton visible membership.
+// v3.0.2.88 - Share the parent ancestry proof across siblings when building the directory order scope.
 //! Workspace-local directory presentation order. Never writes shared page data.
 
 pub const PATH: &str = "com/ofairyo/gridtimer/data/KnowledgeDirectoryOrder.kt";
@@ -36,6 +38,10 @@ internal data class KnowledgeDirectoryOrderScope(
     val canReorder: Boolean,
     val items: List<KnowledgeDirectoryOrderItem>
 ) {
+    // This is a presentation decision only: it cannot grant reorder rights.
+    // Even read-only directories need their stored layout if multiple rows exist.
+    val requiresStoredOrder: Boolean get() = items.size > 1
+
     /** Default date order may change after a content edit; membership and permissions may not. */
     fun isSameSnapshot(other: KnowledgeDirectoryOrderScope): Boolean =
         workspaceKey == other.workspaceKey && parentId == other.parentId &&
@@ -60,19 +66,31 @@ internal fun knowledgeDirectoryOrderScope(
 ): KnowledgeDirectoryOrderScope {
     val location = parentId?.let(index::location)
     val validParent = parentId == null || (location?.available == true && location.issue == null)
+    // Every direct child shares this exact ancestry. A child-specific issue
+    // remains disqualifying, as does an issue anywhere on the parent path.
+    // Avoid constructing a location, ancestry list and cycle set per sibling
+    // on the main thread when opening a large directory or starting a drag.
+    val parentNode = parentId?.let(index.nodes::get)
+    val pathIds = if (parentNode == null) emptyList() else
+        checkNotNull(location).ancestors.map { it.id } + parentNode.id
+    val parentPathClear = location?.issue == null
+    val parentWritable = parentId == null || (parentNode?.writable == true &&
+        parentPathClear && checkNotNull(location).ancestors.all { it.writable })
     return KnowledgeDirectoryOrderScope(
         workspaceKey = workspaceKey,
         parentId = parentId,
-        parentPathIds = if (parentId == null) emptyList() else index.breadcrumbs(parentId).map { it.id },
-        canReorder = canInteract && validParent && index.mayCreateInside(parentId),
+        parentPathIds = pathIds,
+        canReorder = canInteract && validParent && parentWritable,
         items = index.children(parentId).map { node ->
-            KnowledgeDirectoryOrderItem(node.id, node.writable && index.location(node.id).issue == null)
+            KnowledgeDirectoryOrderItem(node.id,
+                node.writable && parentPathClear && node.id !in index.issues)
         }
     )
 }
 
 /** Deleted or moved IDs disappear from this projection; new siblings are appended. */
 internal fun knowledgeDirectoryOrderedIds(scope: KnowledgeDirectoryOrderScope, savedIds: List<String>): List<String> {
+    if (!scope.requiresStoredOrder) return scope.items.map { it.id }
     val available = scope.items.map { it.id }.toSet()
     val ordered = LinkedHashSet<String>()
     savedIds.forEach { if (it in available) ordered.add(it) }
@@ -258,6 +276,21 @@ class KnowledgeDirectoryOrderTest {
         assertEquals(source.items.map { it.id }, knowledgeDirectoryOrderedIds(source, emptyList()))
     }
 
+    @Test fun trivialMembershipCannotNeedOrderButGrowthRestoresDurablePreference() {
+        val full = scope()
+        val saved = listOf("legacy", "folder", "page")
+        val empty = full.copy(items = emptyList())
+        val single = full.copy(items = full.items.take(1))
+        assertFalse(empty.requiresStoredOrder)
+        assertFalse(single.requiresStoredOrder)
+        assertTrue(full.requiresStoredOrder)
+        assertTrue(full.copy(canReorder = false).requiresStoredOrder)
+        assertEquals(emptyList<String>(), knowledgeDirectoryOrderedIds(empty, saved))
+        assertEquals(listOf("page"), knowledgeDirectoryOrderedIds(single, saved))
+        assertEquals(saved, knowledgeDirectoryOrderedIds(full, saved))
+        assertNull(KnowledgeDirectoryDragSession.start(single, listOf("page"), "page"))
+    }
+
     @Test fun sameLevelReleaseProducesOnePermutationAndConsumesTheSession() {
         val source = scope()
         val drag = session(source)
@@ -394,6 +427,18 @@ class KnowledgeDirectoryOrderTest {
         assertFalse(root.items.first { it.id == "locked" }.canDrag)
         assertFalse(root.items.first { it.id == "orphan" }.canDrag)
         assertTrue(root.items.first { it.id == "legacy" }.canDrag)
+        // Compare the shared proof with the authoritative per-node location
+        // on all scopes, including inaccessible and damaged paths.
+        for (parent in listOf<String?>(null, "missing") + index.nodes.keys) {
+            val projected = knowledgeDirectoryOrderScope(index, "workspace-a", parent)
+            assertEquals(parent?.let { index.breadcrumbs(it).map { node -> node.id } }.orEmpty(), projected.parentPathIds)
+            assertEquals(index.children(parent).map { node ->
+                KnowledgeDirectoryOrderItem(node.id, node.writable && index.location(node.id).issue == null)
+            }, projected.items)
+            val loc = parent?.let(index::location)
+            val validParent = parent == null || (loc?.available == true && loc.issue == null)
+            assertEquals(validParent && index.mayCreateInside(parent), projected.canReorder)
+        }
     }
 }
 "####;

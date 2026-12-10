@@ -1,3 +1,4 @@
+// v3.0.2.85 - Coalesce caret relocation during rapid input and reject superseded layout requests.
 // v2.23.2.33 - Bind block focus to the compact four-item editor prefix.
 // Keep the block-editor caret inside the viewport after newlines and IME/layout changes.
 // Kotlin remains generated from Rust-owned production and regression-test sources.
@@ -234,9 +235,13 @@ internal fun rememberDocumentCaretVisibility(
         if (!state.focused || !window.isWindowFocused) return@LaunchedEffect
         // A newline may create a new lazy item, or grow an existing field. Let
         // measurement AND placement complete before reading its local cursor rect.
+        // Do not compete with every keystroke for the lazy-list scroll mutex.
+        // A new text, selection, layout or viewport cancels this pending request.
+        kotlinx.coroutines.delay(32L)
         withFrameNanos { }
-        val layout = state.layout ?: return@LaunchedEffect
         val current = latestValue
+        if (current != value || latestViewportHeight != viewportHeightPx) return@LaunchedEffect
+        val layout = state.layout ?: return@LaunchedEffect
         val offset = documentCaretOffset(
             current.text, layout.layoutInput.text.text, current.selection.end,
             state.focused, window.isWindowFocused, latestViewportHeight

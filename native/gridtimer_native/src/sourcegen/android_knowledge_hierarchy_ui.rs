@@ -1,3 +1,28 @@
+// v3.0.2.131 - Resolve PDF share localization during composition, never in the click callback.
+// v3.0.2.129 - Preview generated Word PDFs in-process before saving or sharing.
+// v3.0.2.128 - Open verified Word attachments from the owning knowledge page.
+// v3.0.2.126 - Retain the directory surface and title layer across folder changes.
+// v3.0.2.124 - Group the archive actions by priority and localize the utility row.
+// v3.0.2.123 - Expose stable Word action targets for the signed APK acceptance probe.
+// v3.0.2.122 - Edit supported Word paragraphs in a new copy of the source package.
+// v3.0.2.121 - Translate the directory title during drawing and retain the outer viewport across navigation.
+// v3.0.2.115 - Draw ordinary archive row chrome in the row draw scope, without a separate Surface clip layer.
+// v3.0.2.109 - Do not read or render auxiliary sorting state for a directory with fewer than two children.
+// v3.0.2.108 - Keep directory action controls and archive chrome stationary; animate only the bounded identity row.
+// v3.0.2.97 - Remove per-inline-row animated render nodes from document navigation.
+// v3.0.2.69 - Eliminate nested material surfaces from ordinary archive rows.
+// v3.0.2.64 - Avoid forced offscreen target for translation-only archive card.
+// v3.0.2.57 - Cache directory motion in one bounded offscreen archive-card layer.
+// v3.0.2.47 - Bound directory navigation motion to the archive card, retain stationary list geometry.
+// v3.0.2.42 - Reduce archive glyph draw passes after measured slow draw commands.
+// v3.0.2.41 - Reuse directory hierarchy only for the same live data snapshot.
+// v3.0.2.32 - Move exclusion reads off Main and remove redundant directory row layers.
+// v3.0.2.21 - Preserve row/header geometry during auxiliary order reads.
+// v3.0.2.20 - Avoid competing order-load animation during directory navigation.
+// v3.0.2.17 - Avoid snapshot invalidation from navigation bookkeeping and layout coordinates.
+// v3.0.2.15 - Render one directory surface with layer-only motion and indexed row actions.
+// v3.0.2.15 - Keep hierarchy inputs on bounded pre-admission failure; do not cancel a running transaction.
+// v3.0.2.15 - Real directional directory navigation, spring disclosure and tactile feedback.
 // v3.0.2.9 - Preserve full hierarchy creation and report the failed save stage.
 // v2.13.5.12 - Unified paper and archival surface design on Android knowledge screens.
 // v2.13.5.11 - Consistent tactile rows, hierarchy disclosure and contextual entry motion.
@@ -9,6 +34,9 @@
 // v2.23.2.32 - Use the knowledge hierarchy as the single page-location source.
 // v2.23.2.30 - Preserve hierarchy handoff and blank-child guards on untouched exits.
 // v2.23.2.29 - Navigate and edit knowledge containers without replacing page content.
+#[path = "android_word_pdf.rs"]
+mod android_word_pdf;
+
 const STUDIO: &str = "com/ofairyo/gridtimer/ui/NoteStudioSheet.kt";
 const EDITOR: &str = "com/ofairyo/gridtimer/ui/NoteDocumentEditor.kt";
 pub const PATH: &str = "com/ofairyo/gridtimer/ui/KnowledgeHierarchyUi.kt";
@@ -33,7 +61,9 @@ fn imports(source: &mut String) {
 }
 pub fn render(path: &str, base: &str) -> Result<String, String> {
     let mut source = base.to_owned();
-    if path.ends_with("/NativeOptimizerBridge.kt") {
+    if path == PATH {
+        replace(&mut source, "__WORD_PDF_DRAWING__", android_word_pdf::DRAW)?;
+    } else if path.ends_with("/NativeOptimizerBridge.kt") {
         replace(
             &mut source,
             "    fun createNoteFolderAppDataJson(",
@@ -403,12 +433,25 @@ const REPOSITORY: &str = r####"    internal suspend fun knowledgeContainerAction
 const VIEW_MODEL: &str = r####"    internal fun knowledgeContainerAction(action: String, id: String, parentId: String,
         title: String, expectedWorkspaceKey: String = currentWorkspaceKey(),
         onStage: (String) -> Unit = {}, onComplete: (Boolean, String) -> Unit) {
-        var detail = "保存任务未完成，请保留当前输入并导出诊断日志。"
-        enqueueNoteMutation(onComplete = { ok -> onComplete(ok, if (ok) "本地已保存" else detail) }) {
+        var detail = "前序保存尚未完成，本次操作没有写入。已保留输入，可稍后重试。"
+        val completion = noteMutationController.enqueueHierarchy {
+            if (currentWorkspaceKey() != expectedWorkspaceKey) {
+                detail = "工作区已变化，本次操作没有写入。"
+                return@enqueueHierarchy com.ofairyo.gridtimer.data.NoteSaveResult.failed(
+                    com.ofairyo.gridtimer.data.NoteSaveFailure.WORKSPACE_CHANGED)
+            }
             withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { onStage("writing") }
+            detail = "本地写入未完成，请保留输入并导出诊断日志。"
             val result = repository.knowledgeContainerAction(action, id, parentId, title, expectedWorkspaceKey)
             detail = result.second
-            result.first
+            if (result.first) com.ofairyo.gridtimer.data.NoteSaveResult.committed()
+            else com.ofairyo.gridtimer.data.NoteSaveResult.failed(com.ofairyo.gridtimer.data.NoteSaveFailure.QUEUE_UNAVAILABLE)
+        }
+        viewModelScope.launch {
+            val result = completion.await()
+            val sameWorkspace = currentWorkspaceKey() == expectedWorkspaceKey
+            val ok = sameWorkspace && result.committed
+            onComplete(ok, if (!sameWorkspace) "工作区已变化。" else if (ok) "本地已保存" else detail)
         }
     }
 "####;
@@ -466,11 +509,18 @@ const STUDIO_NAVIGATION: &str = r####"    fun pushKnowledgeReturn() {
 const HIERARCHY_BROWSER: &str = r####"                    KnowledgeHierarchyBrowser(index = hierarchyIndex, parentId = hierarchyParentId,
                         currentScope = {
                             if (!hierarchyCallbacksAlive.get() || !isCurrentFrame() || !hierarchyVisible) null
-                            else com.ofairyo.gridtimer.data.knowledgeDirectoryOrderScope(
-                                viewModel.appData.value.knowledgeHierarchy(), viewModel.currentWorkspaceKey(), hierarchyParentId,
-                                canInteract = com.ofairyo.gridtimer.data.knowledgeDirectoryCollectionMayInteract(
-                                    currentFrame = isCurrentFrame(), collectionFrame = frame == null,
-                                    visible = hierarchyVisible, busy = hierarchyBusy || hierarchyRequest != null))
+                            else {
+                                // Navigation and drag validation both run on Main. Reuse the
+                                // already rendered index only when it describes the exact live
+                                // immutable snapshot; a newer snapshot must still be validated.
+                                val liveData = viewModel.appData.value
+                                val liveIndex = if (liveData === appData) hierarchyIndex else liveData.knowledgeHierarchy()
+                                com.ofairyo.gridtimer.data.knowledgeDirectoryOrderScope(
+                                    liveIndex, viewModel.currentWorkspaceKey(), hierarchyParentId,
+                                    canInteract = com.ofairyo.gridtimer.data.knowledgeDirectoryCollectionMayInteract(
+                                        currentFrame = isCurrentFrame(), collectionFrame = frame == null,
+                                        visible = hierarchyVisible, busy = hierarchyBusy || hierarchyRequest != null))
+                            }
                         },
                         busy = hierarchyBusy, message = hierarchyMessage, onBack = {
                             if (isCurrentFrame() && !hierarchyBusy) {
@@ -608,9 +658,7 @@ pub const CONTENTS: &str = r####"package com.ofairyo.gridtimer.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -624,6 +672,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
@@ -635,13 +685,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
+import androidx.compose.material3.Text as MaterialText
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -649,11 +702,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -664,6 +717,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.style.TextAlign
+import com.ofairyo.gridtimer.i18n.localizedUiText
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
@@ -677,6 +734,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -711,7 +770,7 @@ internal fun knowledgeArchivePalette(): KnowledgeArchivePalette {
     )
 }
 
-/** Drawn at screen density; no raster textures or per-row bitmaps. */
+/** Opaque tonal archive glyph; no shaders, redundant outline passes or row bitmaps. */
 @Composable
 internal fun KnowledgeObjectGlyph(isFolder: Boolean, modifier: Modifier = Modifier) {
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -719,78 +778,83 @@ internal fun KnowledgeObjectGlyph(isFolder: Boolean, modifier: Modifier = Modifi
     val front = if (dark) Color(0xFFC7A57B) else Color(0xFFF4D7A1)
     val foot = if (dark) Color(0xFF987951) else Color(0xFFDEC18D)
     val sheet = if (dark) Color(0xFF626A74) else Color(0xFFFFFFFF)
-    val sheetFoot = if (dark) Color(0xFF454D58) else Color(0xFFF1EBE1)
+    val sheetFoot = if (dark) Color(0xFF454D58) else Color(0xFFE4DCD0)
     val line = if (dark) Color(0xFFACB4BE) else Color(0xFFB8AFA3)
-    Canvas(modifier.size(32.dp)) {
+    Box(modifier.size(32.dp).drawWithCache {
         val x = size.width / 32f
         val y = size.height / 32f
-        if (isFolder) {
-            drawRoundRect(
-                Color.Black.copy(alpha = if (dark) 0.32f else 0.15f),
-                topLeft = Offset(3f*x, 13f*y), size = Size(27f*x, 17f*y),
-                cornerRadius = CornerRadius(3f*x, 3f*y)
-            )
-            val tab = Path().apply {
-                moveTo(3f*x, 25f*y); lineTo(3f*x, 8f*y)
-                quadraticBezierTo(3f*x, 6f*y, 5.5f*x, 6f*y)
-                lineTo(12f*x, 6f*y); lineTo(15.5f*x, 9f*y)
-                lineTo(26f*x, 9f*y); quadraticBezierTo(29f*x, 9f*y, 29f*x, 12f*y)
-                lineTo(29f*x, 25f*y); close()
-            }
-            drawPath(path = tab, brush = Brush.verticalGradient(listOf(front, rear)))
-            drawPath(path = tab, color = rear.copy(alpha = 0.70f),
-                style = Stroke(width = 0.75f*x))
-            drawRoundRect(
-                brush = Brush.verticalGradient(listOf(front, foot)),
-                topLeft = Offset(2f*x, 12f*y), size = Size(28f*x, 16f*y),
-                cornerRadius = CornerRadius(3.2f*x, 3.2f*y)
-            )
-            drawRoundRect(color = rear.copy(alpha = 0.75f),
-                topLeft = Offset(2f*x, 12f*y), size = Size(28f*x, 16f*y),
-                cornerRadius = CornerRadius(3.2f*x, 3.2f*y),
-                style = Stroke(width = 0.75f*x))
-            drawLine(Color.White.copy(alpha = if (dark) 0.26f else 0.65f),
-                Offset(5f*x, 13.2f*y), Offset(27f*x, 13.2f*y), 0.95f*x)
-            drawLine(Color.Black.copy(alpha = if (dark) 0.18f else 0.08f),
-                Offset(5f*x, 26.3f*y), Offset(27f*x, 26.3f*y), 0.8f*x)
-        } else {
-            drawRoundRect(
-                Color.Black.copy(alpha = if (dark) 0.29f else 0.13f),
-                topLeft = Offset(7.5f*x, 4.5f*y), size = Size(22f*x, 25f*y),
-                cornerRadius = CornerRadius(2f*x, 2f*y)
-            )
-            val page = Path().apply {
-                moveTo(7f*x, 3f*y); lineTo(23f*x, 3f*y)
-                lineTo(29f*x, 9f*y); lineTo(29f*x, 26f*y)
-                quadraticBezierTo(29f*x, 28f*y, 27f*x, 28f*y)
-                lineTo(9f*x, 28f*y)
-                quadraticBezierTo(7f*x, 28f*y, 7f*x, 26f*y); close()
-            }
-            drawPath(path = page, brush = Brush.verticalGradient(listOf(sheet, sheetFoot)))
-            drawPath(path = page, color = line.copy(alpha = 0.65f),
-                style = Stroke(width = 0.7f*x))
-            val fold = Path().apply {
-                moveTo(23f*x, 3f*y); lineTo(23f*x, 9f*y)
-                lineTo(29f*x, 9f*y); close()
-            }
-            drawPath(path = fold, brush = Brush.verticalGradient(
-                listOf(sheetFoot, line.copy(alpha = 0.72f))))
-            drawLine(line, Offset(23f*x, 9f*y), Offset(29f*x, 9f*y), 0.7f*x)
+        // Cache only the geometry used by this glyph. Solid tonal surfaces
+        // preserve the archive metaphor without gradient shader/outline work.
+        val silhouette = if (isFolder) Path().apply {
+            moveTo(3f*x, 25f*y); lineTo(3f*x, 8f*y)
+            quadraticBezierTo(3f*x, 6f*y, 5.5f*x, 6f*y)
+            lineTo(12f*x, 6f*y); lineTo(15.5f*x, 9f*y)
+            lineTo(26f*x, 9f*y); quadraticBezierTo(29f*x, 9f*y, 29f*x, 12f*y)
+            lineTo(29f*x, 25f*y); close()
+        } else Path().apply {
+            moveTo(7f*x, 3f*y); lineTo(23f*x, 3f*y)
+            lineTo(29f*x, 9f*y); lineTo(29f*x, 26f*y)
+            quadraticBezierTo(29f*x, 28f*y, 27f*x, 28f*y)
+            lineTo(9f*x, 28f*y)
+            quadraticBezierTo(7f*x, 28f*y, 7f*x, 26f*y); close()
+        }
+        val detail = if (isFolder) null else Path().apply {
+            moveTo(23f*x, 3f*y); lineTo(23f*x, 9f*y)
+            lineTo(29f*x, 9f*y); close()
             for (i in 0..2) {
-                val lineY = (14f + i*4f)*y
-                drawLine(line.copy(alpha = 0.82f), Offset(11f*x, lineY),
-                    Offset((if (i == 2) 21f else 25f)*x, lineY), 0.92f*x)
+                val rowY = (14f + i*4f)*y
+                addRect(Rect(11f*x, rowY, (if (i == 2) 21f else 25f)*x, rowY + y))
             }
+        }
+        onDrawBehind {
+            if (isFolder) {
+                drawPath(path = silhouette, color = rear)
+                drawRoundRect(color = foot, topLeft = Offset(2f*x, 13f*y),
+                    size = Size(28f*x, 16f*y), cornerRadius = CornerRadius(3f*x, 3f*y))
+                drawRoundRect(color = front, topLeft = Offset(2f*x, 12f*y),
+                    size = Size(28f*x, 14f*y), cornerRadius = CornerRadius(3f*x, 3f*y))
+            } else {
+                drawPath(path = silhouette, color = sheet)
+                drawPath(path = detail!!, color = line)
+                drawRoundRect(color = sheetFoot, topLeft = Offset(9f*x, 26f*y),
+                    size = Size(18f*x, y), cornerRadius = CornerRadius(x, y))
+            }
+        }
+    })
+}
+@Composable
+private fun KnowledgeBreadcrumbs(index: KnowledgeHierarchy, id: String, onBrowse: (String?) -> Unit) {
+    val workspace = LocalNoteMediaWorkspaceKey.current
+    val scroll = key(workspace, id) { rememberScrollState() }
+    Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = { onBrowse(null) }) { Text("全部资料") }
+        index.breadcrumbs(id).filterNot { it.id == id }.forEach { node ->
+            TextButton(onClick = { onBrowse(node.id) }) { Text("› " + node.title.ifBlank { "无标题" }) }
         }
     }
 }
-@Composable
-private fun KnowledgeBreadcrumbs(index: KnowledgeHierarchy, id: String?, onBrowse: (String?) -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        TextButton(onClick = { onBrowse(null) }) { Text("全部资料") }
-        id?.let { index.breadcrumbs(it).forEach { node ->
-            TextButton(onClick = { onBrowse(node.id) }) { Text("› " + node.title.ifBlank { "无标题" }) }
-        } }
+
+// Keep the original rounded silhouette and bounded ripple. The cached path
+// clips the actual content draw, not a separate composited RenderNode.
+private fun Modifier.archiveRowChrome(fill: Color, edge: Color): Modifier = drawWithCache {
+    val radius = 13.dp.toPx().coerceAtMost(size.minDimension / 2f)
+    val corners = CornerRadius(radius, radius)
+    val outline = Path().apply {
+        addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(Offset.Zero, size), corners))
+    }
+    val stroke = 1.dp.toPx()
+    val inset = stroke / 2f
+    val borderRadius = (radius - inset).coerceAtLeast(0f)
+    onDrawWithContent {
+        drawRoundRect(color = fill, cornerRadius = corners)
+        clipPath(outline) { this@onDrawWithContent.drawContent() }
+        if (size.width > stroke && size.height > stroke) {
+            drawRoundRect(color = edge,
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - stroke, size.height - stroke),
+                cornerRadius = CornerRadius(borderRadius, borderRadius),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+        }
     }
 }
 
@@ -799,34 +863,33 @@ private fun KnowledgeHierarchyRow(node: KnowledgeHierarchyNode, index: Knowledge
     modifier: Modifier = Modifier, enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null, onOpen: () -> Unit) {
     val archive = knowledgeArchivePalette()
-    val pressSource = remember { MutableInteractionSource() }
-    val pressed by pressSource.collectIsPressedAsState()
-    val rowScale by animateFloatAsState(
-        targetValue = if (enabled && pressed) 0.992f else 1f,
-        animationSpec = tween(100, easing = FastOutSlowInEasing),
-        label = "knowledge-row-press"
-    )
-    Surface(modifier = modifier.fillMaxWidth().graphicsLayer {
-            scaleX = rowScale; scaleY = rowScale
-        }, shape = RoundedCornerShape(13.dp),
-        color = if (node.isFolder) archive.folder else archive.paper,
-        border = BorderStroke(1.dp, archive.edge),
-        tonalElevation = 0.dp, shadowElevation = 2.dp) {
-    ListItem(modifier = Modifier.fillMaxWidth().clickable(
-            interactionSource = pressSource, indication = LocalIndication.current,
-            enabled = enabled && index.issues[node.id] != KnowledgeHierarchyIssue.IDENTITY_CONFLICT,
-            onClick = onOpen),
-        headlineContent = { Text(node.title.ifBlank { "无标题" }, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-        leadingContent = { KnowledgeObjectGlyph(node.isFolder) },
-        supportingContent = { Text(when {
-            index.issues[node.id] == KnowledgeHierarchyIssue.IDENTITY_CONFLICT -> "记录编号冲突，已保护原页面和旧文件夹，暂停修改"
-            node.note?.encryption != null -> "加密页面"
-            index.issues.containsKey(node.id) -> "上级不可用，已放在目录中"
-            !node.writable -> "只读 · ${index.children(node.id).size} 个子项"
-            else -> "${if (node.isFolder) "文件夹" else "页面"} · ${index.children(node.id).size} 个子项"
-        }) }, trailingContent = trailing ?: { Text("›") },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent))
-    }
+    // The row owns opaque chrome, content and ripple clipping in a single
+    // cached draw scope. No per-row Surface graphics layer or elevation.
+    Row(modifier.fillMaxWidth()
+        .archiveRowChrome(if (node.isFolder) archive.folder else archive.paper, archive.edge)
+        .heightIn(min = 72.dp).clickable(
+                enabled = enabled && index.issues[node.id] != KnowledgeHierarchyIssue.IDENTITY_CONFLICT,
+                onClick = onOpen).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            KnowledgeObjectGlyph(node.isFolder)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(node.title.ifBlank { "无标题" }, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                Text(when {
+                    index.issues[node.id] == KnowledgeHierarchyIssue.IDENTITY_CONFLICT -> "记录编号冲突，已保护原页面和旧文件夹，暂停修改"
+                    node.note?.encryption != null -> "加密页面"
+                    index.issues.containsKey(node.id) -> "上级不可用，已放在目录中"
+                    !node.writable -> "只读 · ${index.children(node.id).size} 个子项"
+                    else -> "${if (node.isFolder) "文件夹" else "页面"} · ${index.children(node.id).size} 个子项"
+                }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(16.dp))
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                if (trailing != null) trailing() else Text("›")
+            }
+        }
 }
 
 // The inline list belongs to the document's own scroll surface. Keep entries
@@ -840,13 +903,10 @@ private fun KnowledgeHierarchyInlineRow(
 ) {
     val issue = index.issues[node.id]
     val archive = knowledgeArchivePalette()
-    val pressSource = remember { MutableInteractionSource() }
-    val pressed by pressSource.collectIsPressedAsState()
-    val rowScale by animateFloatAsState(
-        targetValue = if (enabled && pressed) 0.988f else 1f,
-        animationSpec = tween(100, easing = FastOutSlowInEasing),
-        label = "knowledge-inline-press"
-    )
+    // The parent document already animates as one navigation surface.
+    // A per-row spring retains another animated RenderNode for every child
+    // and may continue drawing after navigation. Use the native bounded
+    // ripple, as ordinary directory rows do, without a second scale layer.
     val descendantCount = index.children(node.id).size
     val supporting = when {
         issue == KnowledgeHierarchyIssue.IDENTITY_CONFLICT -> "记录编号冲突，暂不能打开"
@@ -858,13 +918,11 @@ private fun KnowledgeHierarchyInlineRow(
     }
     Row(
         modifier = Modifier.fillMaxWidth()
-            .graphicsLayer { scaleX = rowScale; scaleY = rowScale }
             .clip(RoundedCornerShape(11.dp))
             .background(archive.inline)
             .border(1.dp, archive.edge.copy(alpha = 0.72f), RoundedCornerShape(11.dp))
             .heightIn(min = 52.dp)
             .clickable(
-                interactionSource = pressSource, indication = LocalIndication.current,
                 enabled = enabled && issue != KnowledgeHierarchyIssue.IDENTITY_CONFLICT,
                 onClick = onOpen)
             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -887,6 +945,561 @@ private fun KnowledgeHierarchyInlineRow(
     }
 }
 
+__WORD_PDF_DRAWING__
+
+// Offline Word work scoped to the current directory.
+private object KnowledgeWordPreviewBridge {
+    private val available by lazy {
+        runCatching { System.loadLibrary("gridtimer_native") }.isSuccess
+    }
+    @JvmStatic private external fun nativePreview(input: ByteArray, attachmentSha256: String?): String?
+    @JvmStatic private external fun nativeCreateTextCopy(input: ByteArray): ByteArray?
+    @JvmStatic private external fun nativeCreateTextPdf(input: ByteArray): ByteArray?
+    @JvmStatic private external fun nativeCreateFormattedCopy(source: ByteArray, changes: ByteArray): ByteArray?
+    fun preview(input: ByteArray, attachmentSha256: String?): String? =
+        if (available) nativePreview(input, attachmentSha256) else null
+    fun createTextCopy(input: ByteArray): ByteArray? =
+        if (available) nativeCreateTextCopy(input) else null
+    fun createTextPdf(input: ByteArray): ByteArray? =
+        if (available) nativeCreateTextPdf(input) else null
+    fun createFormattedCopy(source: ByteArray, changes: ByteArray): ByteArray? =
+        if (available) nativeCreateFormattedCopy(source, changes) else null
+}
+
+private const val KNOWLEDGE_WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+internal fun NoteAttachment.isKnowledgeWordDocument(): Boolean =
+    kind == NoteAttachmentKind.FILE && (mimeType.equals(KNOWLEDGE_WORD_MIME, ignoreCase = true) ||
+        displayName.endsWith(".docx", ignoreCase = true))
+
+private data class KnowledgeWordDocument(
+    val uri: android.net.Uri?,
+    val paragraphs: List<String>,
+    val layoutHtml: String,
+    val layoutLimits: Set<String>,
+    val editable: Set<Int>,
+    val packageBytes: ByteArray
+)
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.wordDocumentTarget(id: String): Modifier = semantics {
+    testTagsAsResourceId = true
+    testTag = id
+}
+
+@Composable
+private fun KnowledgeWordLayoutPreview(html: String, modifier: Modifier = Modifier) {
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = modifier.wordDocumentTarget("word_layout_preview"),
+        factory = { context -> android.webkit.WebView(context).apply {
+            settings.javaScriptEnabled = false
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.blockNetworkLoads = true
+            settings.domStorageEnabled = false
+            settings.setSupportZoom(true)
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            webViewClient = object : android.webkit.WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean = true
+            }
+        } },
+        update = { view ->
+            if (view.tag != html) {
+                view.tag = html
+                view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
+        },
+        onRelease = { view -> view.stopLoading(); view.destroy() }
+    )
+}
+
+private data class KnowledgeWordPdfPage(
+    val index: Int,
+    val count: Int,
+    val image: androidx.compose.ui.graphics.ImageBitmap
+)
+
+private fun openGeneratedWordPdf(context: android.content.Context, bytes: ByteArray): android.graphics.pdf.PdfRenderer {
+    val temporary = java.io.File.createTempFile("word-preview-", ".pdf", context.cacheDir)
+    try {
+        temporary.outputStream().use { it.write(bytes) }
+        val descriptor = android.os.ParcelFileDescriptor.open(temporary, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        try {
+            // Keep only an open descriptor for the preview. Nothing is exposed to other apps.
+            check(temporary.delete())
+            return android.graphics.pdf.PdfRenderer(descriptor)
+        } catch (failure: Exception) {
+            runCatching { descriptor.close() }
+            throw failure
+        }
+    } finally {
+        if (temporary.exists()) temporary.delete()
+    }
+}
+
+@Composable
+private fun KnowledgeWordPdfPreview(bytes: ByteArray, saving: Boolean, status: String,
+    onClose: () -> Unit, onSave: () -> Unit, onShare: (() -> Unit)?) {
+    val context = LocalContext.current
+    var requestedPage by remember(bytes) { mutableIntStateOf(0) }
+    var page by remember(bytes) { mutableStateOf<KnowledgeWordPdfPage?>(null) }
+    var failed by remember(bytes) { mutableStateOf(false) }
+    LaunchedEffect(bytes) {
+        var renderer: android.graphics.pdf.PdfRenderer? = null
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                renderer = openGeneratedWordPdf(context, bytes)
+            }
+            val source = checkNotNull(renderer)
+            val count = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                source.pageCount.also { check(it in 1..512) }
+            }
+            snapshotFlow { requestedPage }.collect { index ->
+                page = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    source.openPage(index).use { opened ->
+                        val maxSide = maxOf(opened.width, opened.height)
+                        check(opened.width > 0 && opened.height > 0)
+                        val scale = 1200f / maxSide
+                        val width = (opened.width * scale).roundToInt().coerceAtLeast(1)
+                        val height = (opened.height * scale).roundToInt().coerceAtLeast(1)
+                        val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+                        bitmap.eraseColor(android.graphics.Color.WHITE)
+                        opened.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        KnowledgeWordPdfPage(index, count, bitmap.asImageBitmap())
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+                renderer?.close()
+            }
+        }
+    }
+    val current = page?.takeIf { it.index == requestedPage && !failed }
+    AlertDialog(onDismissRequest = { if (!saving) onClose() },
+        title = { Text("正文 PDF") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.fillMaxWidth().height(340.dp), contentAlignment = Alignment.Center) {
+                    when {
+                        failed -> Text("无法预览此 PDF。")
+                        current == null -> CircularProgressIndicator()
+                        else -> Image(current.image, contentDescription = "PDF ${current.index + 1} / ${current.count}",
+                            modifier = Modifier.fillMaxSize().wordDocumentTarget("word_pdf_page_${current.index + 1}"))
+                    }
+                }
+                if (current != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = !saving && current.index > 0, onClick = { requestedPage-- }) { Text("上一页") }
+                    Text("${current.index + 1} / ${current.count}")
+                    TextButton(enabled = !saving && current.index + 1 < current.count,
+                        modifier = Modifier.wordDocumentTarget("word_pdf_next"), onClick = { requestedPage++ }) { Text("下一页") }
+                }
+                if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            if (!failed) Row {
+                if (onShare != null) TextButton(enabled = !saving,
+                    modifier = Modifier.wordDocumentTarget("word_pdf_share"), onClick = onShare) { Text("分享 PDF") }
+                TextButton(enabled = !saving && current != null,
+                    modifier = Modifier.wordDocumentTarget("word_pdf_save"), onClick = onSave) { Text("保存 PDF") }
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !saving, modifier = Modifier.wordDocumentTarget("word_pdf_close"),
+                onClick = onClose) { Text("返回") }
+        })
+}
+
+@Composable
+internal fun KnowledgeWordPreviewAction(enabled: Boolean, attachment: NoteAttachment? = null,
+    onSaveToPage: (suspend (NoteAttachment, ByteArray) -> Boolean)? = null) {
+    val context = LocalContext.current
+    val workspaceKey = LocalNoteMediaWorkspaceKey.current
+    val active = LocalDocumentTransitionActive.current
+    val latestEnabled by rememberUpdatedState(enabled && active)
+    val latestActive by rememberUpdatedState(active)
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    var document by remember { mutableStateOf<KnowledgeWordDocument?>(null) }
+    var textMode by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf<String?>(null) }
+    var paragraphDraft by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var edits by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var pendingCopy by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    var pdfPreview by remember { mutableStateOf<ByteArray?>(null) }
+    var pdfShareUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var exportStatus by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf(false) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    fun closeDocument() {
+        document = null
+        textMode = false
+        draft = null
+        paragraphDraft = null
+        edits = emptyMap()
+        pendingCopy = null
+        pdfPreview = null
+        pdfShareUri = null
+        exportStatus = ""
+        error = false
+    }
+    LaunchedEffect(active) {
+        if (!active) {
+            job?.cancel()
+            job = null
+            loading = false
+            closeDocument()
+        }
+    }
+    // One verified provider write path for both formats. A stale callback for
+    // the other picker must never consume or publish the pending bytes.
+    fun completeExport(uri: android.net.Uri?, format: String) {
+        val pending = pendingCopy ?: return
+        if (pending.first != format) return
+        val bytes = pending.second
+        pendingCopy = null
+        val sourceUri = document?.uri
+        val sameDocument = uri != null && sourceUri != null && (uri == sourceUri ||
+            (uri.authority == sourceUri.authority && runCatching {
+                android.provider.DocumentsContract.getDocumentId(uri) ==
+                    android.provider.DocumentsContract.getDocumentId(sourceUri)
+            }.getOrDefault(false)))
+        if (uri == null || !latestActive || sameDocument) {
+            loading = false
+            if (latestActive && sameDocument) exportStatus = "请选择新的文件名。"
+        } else {
+            job = scope.launch {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { stream ->
+                            stream.write(bytes)
+                            stream.flush()
+                        }
+                        // Verify the actual provider bytes, not merely close success.
+                        checkNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
+                            val buffer = ByteArray(64 * 1024)
+                            var offset = 0
+                            while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val count = stream.read(buffer)
+                                if (count < 0) break
+                                check(count > 0 && count <= bytes.size - offset)
+                                for (i in 0 until count) check(buffer[i] == bytes[offset + i])
+                                offset += count
+                            }
+                            check(offset == bytes.size)
+                        }
+                    }
+                    if (latestActive) {
+                        if (format == "pdf") pdfShareUri = uri
+                        exportStatus = if (format == "pdf") "正文 PDF 已保存。" else "Word 副本已保存。"
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (latestActive) exportStatus = "副本保存失败，请检查目标文件。"
+                } finally {
+                    loading = false
+                }
+            }
+        }
+    }
+    val saveCopy = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument(
+            KNOWLEDGE_WORD_MIME)
+    ) { uri -> completeExport(uri, "docx") }
+    val savePdf = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri -> completeExport(uri, "pdf") }
+    val pageSaveReceipt = localizedUiText("已保存到原知识页。")
+    fun startExport(text: String, format: String, preserveFormatting: Boolean = false) {
+        if (!latestEnabled || loading) return
+        val source = document ?: return
+        val changes = edits
+        loading = true
+        exportStatus = ""
+        job = scope.launch {
+            try {
+                val copy = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    if (preserveFormatting) {
+                        val formatted = if (changes.isEmpty()) source.packageBytes else {
+                            val editsJson = kotlinx.serialization.json.JsonArray(changes.map { (index, value) ->
+                                check(value.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) == value)
+                                kotlinx.serialization.json.JsonObject(mapOf(
+                                    "index" to kotlinx.serialization.json.JsonPrimitive(index),
+                                    "text" to kotlinx.serialization.json.JsonPrimitive(value)
+                                ))
+                            }).toString().toByteArray(Charsets.UTF_8)
+                            checkNotNull(KnowledgeWordPreviewBridge.createFormattedCopy(source.packageBytes, editsJson))
+                        }
+                        if (format == "pdf") {
+                            val html = if (changes.isEmpty()) source.layoutHtml else {
+                                val preview = checkNotNull(KnowledgeWordPreviewBridge.preview(formatted,null))
+                                val root = kotlinx.serialization.json.Json.parseToJsonElement(preview) as kotlinx.serialization.json.JsonObject
+                                (root.getValue("layout_html") as kotlinx.serialization.json.JsonPrimitive).content
+                            }
+                            drawWordLayoutPdf(html)
+                        } else formatted
+                    } else {
+                        check(text.length <= 512 * 1024)
+                        val input = text.toByteArray(Charsets.UTF_8)
+                        check(input.toString(Charsets.UTF_8) == text)
+                        checkNotNull(if (format == "pdf") KnowledgeWordPreviewBridge.createTextPdf(input)
+                            else KnowledgeWordPreviewBridge.createTextCopy(input))
+                    }
+                }
+                if (latestActive) {
+                    if (format == "page") {
+                        val saved = attachment != null && onSaveToPage?.invoke(attachment, copy) == true
+                        loading = false
+                        if (saved) {
+                            closeDocument()
+                            android.widget.Toast.makeText(context, pageSaveReceipt, android.widget.Toast.LENGTH_SHORT).show()
+                        } else exportStatus = "保存失败，请重新打开当前附件后再试。"
+                    } else if (format == "pdf") {
+                        pdfShareUri = null
+                        pdfPreview = copy
+                        loading = false
+                    } else {
+                        pendingCopy = format to copy
+                        saveCopy.launch(if (preserveFormatting) "Word_编辑副本.docx" else "Word_文字副本.docx")
+                    }
+                } else loading = false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                pendingCopy = null
+                loading = false
+                if (latestActive) exportStatus = if (preserveFormatting && format == "pdf") "无法按当前分页生成 PDF，请检查超高表格行或图片。"
+                    else if (preserveFormatting) "无法保留格式另存，请检查段落文字。"
+                    else "无法生成副本，请检查正文格式和长度。"
+            }
+        }
+    }
+    fun openDocument(uri: android.net.Uri?) {
+        if (!latestEnabled || loading) return
+        closeDocument()
+        loading = true
+        job = scope.launch {
+            try {
+                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val stream = if (attachment != null) {
+                        checkNotNull(NoteMediaStore.verifiedAttachmentFile(context, workspaceKey, attachment)).inputStream()
+                    } else {
+                        checkNotNull(context.contentResolver.openInputStream(checkNotNull(uri)))
+                    }
+                    val maximum = 32 * 1024 * 1024
+                    val input = stream.use { source ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            check(count > 0 && count <= maximum - out.size())
+                            out.write(buffer, 0, count)
+                        }
+                        out.toByteArray()
+                    }
+                    // The native parser authenticates the exact bytes against the attachment's digest.
+                    val raw = checkNotNull(KnowledgeWordPreviewBridge.preview(input, attachment?.sha256))
+                    val root = kotlinx.serialization.json.Json.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
+                    val items = root["paragraphs"] as kotlinx.serialization.json.JsonArray
+                    val eligible = root["editable_paragraphs"] as kotlinx.serialization.json.JsonArray
+                    val editable = eligible.map { (it as kotlinx.serialization.json.JsonPrimitive).content.toInt() }.toSet()
+                    val layout = (root["layout_html"] as kotlinx.serialization.json.JsonPrimitive).content
+                    check(layout.isNotBlank())
+                    KnowledgeWordDocument(uri,
+                        items.map { (it as kotlinx.serialization.json.JsonPrimitive).content },
+                        layout, (root["layout_limits"] as kotlinx.serialization.json.JsonArray).map {
+                            (it as kotlinx.serialization.json.JsonPrimitive).content
+                        }.toSet(), editable, input)
+                }
+                if (latestEnabled) document = result
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (latestEnabled) error = true
+            } finally {
+                loading = false
+            }
+        }
+    }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (attachment == null && uri != null) openDocument(uri) }
+    TextButton(enabled = enabled && active && !loading, onClick = {
+        if (attachment == null) launcher.launch(arrayOf(KNOWLEDGE_WORD_MIME))
+        else openDocument(null)
+    }, colors = ButtonDefaults.textButtonColors(contentColor = knowledgeArchivePalette().ink),
+        modifier = Modifier.heightIn(min = 48.dp).wordDocumentTarget(if (attachment == null) "word_open" else "word_open_attachment")) {
+        Text(if (loading) "处理中…" else "打开 Word")
+    }
+    val openedDocument = document
+    val currentParagraph = paragraphDraft
+    val pdf = pdfPreview
+    if (active && pdf != null) {
+        val shareUri = pdfShareUri
+        val shareTitle = localizedUiText("分享 PDF")
+        KnowledgeWordPdfPreview(pdf, saving = loading, status = exportStatus,
+            onClose = { pdfPreview = null; pdfShareUri = null },
+            onSave = {
+                if (latestEnabled && !loading) {
+                    loading = true
+                    exportStatus = ""
+                    pendingCopy = "pdf" to pdf
+                    try {
+                        savePdf.launch("Word_正文.pdf")
+                    } catch (_: Exception) {
+                        pendingCopy = null
+                        loading = false
+                        exportStatus = "副本保存失败，请检查目标文件。"
+                    }
+                }
+            }, onShare = shareUri?.let { uri -> {
+                if (latestEnabled) {
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "application/pdf"
+                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                        clipData = android.content.ClipData.newRawUri(shareTitle, uri)
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runCatching { context.startActivity(android.content.Intent.createChooser(send, shareTitle)) }
+                        .onFailure { exportStatus = "无法分享此 PDF。" }
+                }
+            } })
+    } else if (active && openedDocument != null && !textMode) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { if (!loading) closeDocument() },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.fillMaxSize().padding(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Word 格式预览", style = MaterialTheme.typography.titleMedium)
+                        TextButton(modifier = Modifier.wordDocumentTarget("word_close"), onClick = { closeDocument() }) { Text("关闭") }
+                    }
+                    Text("保留正文样式、表格与常见图片。复杂版式可能与 Word 不同。", style = MaterialTheme.typography.labelSmall)
+                    WordPrintLimitNotice(openedDocument.layoutLimits)
+                    KnowledgeWordLayoutPreview(openedDocument.layoutHtml, Modifier.fillMaxWidth().weight(1f))
+                    TextButton(modifier = Modifier.wordDocumentTarget("word_edit_mode"), onClick = { textMode = true }) { Text("编辑正文与导出") }
+                }
+            }
+        }
+    } else if (active && (openedDocument != null || error)) {
+        val contents = remember(openedDocument, edits) {
+            openedDocument?.paragraphs.orEmpty().mapIndexed { index, text -> edits[index] ?: text }
+        }
+        val canAct = enabled && !loading
+        AlertDialog(
+            onDismissRequest = {
+                if (!loading && draft == null && currentParagraph == null && edits.isEmpty()) closeDocument()
+            },
+            title = { Text(when {
+                currentParagraph != null -> "修改段落"
+                draft != null -> "编辑文字副本"
+                else -> "Word 正文编辑"
+            }) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (error) Text("无法打开此 Word。请检查文件格式和大小。")
+                    else {
+                        val text = draft
+                        if (currentParagraph != null) {
+                            OutlinedTextField(value = currentParagraph.second,
+                                onValueChange = { paragraphDraft = currentParagraph.first to it; exportStatus = "" },
+                                enabled = canAct, modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 250.dp)
+                                    .wordDocumentTarget("word_edit_text"),
+                                label = { Text("段落文字") })
+                        } else if (text != null) {
+                            Text("文字副本仅包含正文。", style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(value = text, onValueChange = { draft = it; exportStatus = "" },
+                                enabled = canAct, modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp),
+                                label = { Text("正文") })
+                        } else {
+                            if (contents.isEmpty()) Text("没有可显示的正文")
+                            else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(contents.size) { i ->
+                                    Column {
+                                        MaterialText(contents[i].ifEmpty { " " }, style = MaterialTheme.typography.bodyMedium)
+                                        if (openedDocument != null && i in openedDocument.editable) {
+                                            val editLabel = localizedUiText("修改段落")
+                                            TextButton(enabled = canAct, onClick = {
+                                                paragraphDraft = i to contents[i]; exportStatus = ""
+                                            }, modifier = Modifier.wordDocumentTarget("word_edit_paragraph_$i").semantics {
+                                                contentDescription = "$editLabel ${i + 1}"
+                                            }) { Text("修改文字") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (draft == null && openedDocument != null) WordPrintLimitNotice(openedDocument.layoutLimits)
+                        if (exportStatus.isNotBlank()) Text(exportStatus, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                if (!error) Column(horizontalAlignment = Alignment.End) {
+                    if (currentParagraph != null) {
+                        val (index, text) = currentParagraph
+                        TextButton(enabled = canAct && '\n' !in text && '\t' !in text,
+                            modifier = Modifier.wordDocumentTarget("word_edit_done"), onClick = {
+                            edits = if (text == openedDocument?.paragraphs?.get(index)) edits - index
+                                else edits + (index to text)
+                            paragraphDraft = null
+                        }) { Text("完成修改") }
+                    } else {
+                        if (draft == null) {
+                            if (edits.isNotEmpty() && onSaveToPage != null) {
+                                TextButton(enabled = canAct,
+                                    modifier = Modifier.wordDocumentTarget("word_save_to_page"), onClick = {
+                                        startExport("", "page", preserveFormatting = true)
+                                    }) { Text("保存到原知识页") }
+                            }
+                            TextButton(enabled = canAct,
+                                modifier = Modifier.wordDocumentTarget("word_save_formatted"), onClick = {
+                                startExport("", "docx", preserveFormatting = true)
+                            }) { Text("保留格式另存") }
+                            if (edits.isEmpty()) TextButton(enabled = canAct, onClick = { textMode = false }) { Text("返回格式预览") }
+                            TextButton(enabled = canAct, onClick = { draft = contents.joinToString("\n") }) {
+                                Text("编辑文字副本")
+                            }
+                        } else {
+                            TextButton(enabled = canAct, onClick = {
+                                draft?.let { startExport(it, "docx") }
+                            }) { Text("另存为 Word") }
+                        }
+                        TextButton(enabled = canAct, modifier = Modifier.wordDocumentTarget("word_save_pdf"), onClick = {
+                            startExport(draft.orEmpty(), "pdf", preserveFormatting = draft == null)
+                        }) { if (draft == null) Text("版式转 PDF") else Text("正文转 PDF") }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !loading, modifier = Modifier.wordDocumentTarget("word_close"), onClick = {
+                    when {
+                        currentParagraph != null -> paragraphDraft = null
+                        draft != null -> draft = null
+                        else -> closeDocument()
+                    }
+                }) { Text(when {
+                    currentParagraph != null || draft != null -> "取消"
+                    edits.isNotEmpty() -> "放弃本次编辑"
+                    else -> "关闭"
+                }) }
+            }
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KnowledgeHierarchyActions(index: KnowledgeHierarchy, parentId: String?, busy: Boolean,
@@ -901,72 +1514,85 @@ private fun KnowledgeHierarchyActions(index: KnowledgeHierarchy, parentId: Strin
     } != true
     val canOpenBody = !busy && node?.note != null && onOpenBody != null &&
         index.issues[node.id] != KnowledgeHierarchyIssue.IDENTITY_CONFLICT
-    var managementOpen by remember(parentId) { mutableStateOf(false) }
+    var managementOpen by remember(workspace, parentId) { mutableStateOf(false) }
     LaunchedEffect(busy, node?.writable, parentId) {
         if (busy || node?.writable != true) managementOpen = false
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Button(enabled = canCreate,
-            onClick = { onRequest(KnowledgeHierarchyRequest("create_page", parentId = parentId)) },
-            modifier = Modifier.heightIn(min = 48.dp),
-            shape = RoundedCornerShape(11.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = archive.action, contentColor = archive.actionInk)) {
-            Text("新建子页面")
+    // This stationary panel is separate from the title spring. Reuse its bounded
+    // hardware layer across title frames. Child interactions still invalidate it.
+    Column(Modifier.fillMaxWidth().graphicsLayer {
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+    }, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Button(enabled = canCreate,
+                onClick = { onRequest(KnowledgeHierarchyRequest("create_page", parentId = parentId)) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(11.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = archive.action, contentColor = archive.actionInk)) {
+                Text("新建子页面", textAlign = TextAlign.Center)
+            }
+            OutlinedButton(enabled = canCreate,
+                onClick = { onRequest(KnowledgeHierarchyRequest("create_folder", parentId = parentId)) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(11.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                border = BorderStroke(1.dp, archive.edge),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = archive.ink)) {
+                Text("新建子文件夹", textAlign = TextAlign.Center)
+            }
         }
-        OutlinedButton(enabled = canCreate,
-            onClick = { onRequest(KnowledgeHierarchyRequest("create_folder", parentId = parentId)) },
-            modifier = Modifier.heightIn(min = 48.dp),
-            shape = RoundedCornerShape(11.dp),
-            border = BorderStroke(1.dp, archive.edge),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = archive.ink)) {
-            Text("新建子文件夹")
-        }
-        if (node != null) {
-            Box {
-                TextButton(enabled = canEdit || canOpenBody,
-                    onClick = { managementOpen = true },
-                    modifier = Modifier.heightIn(min = 48.dp).semantics {
-                        contentDescription = "管理当前页面或文件夹"
-                    }) { Text("管理 ▾", maxLines = 1, softWrap = false) }
-                DropdownMenu(expanded = managementOpen && !busy,
-                    onDismissRequest = { managementOpen = false }) {
-                    DropdownMenuItem(text = { Text("移动") }, enabled = canEdit,
-                        onClick = {
-                            managementOpen = false
-                            onRequest(KnowledgeHierarchyRequest("move", node.id, node.parentId))
-                        })
-                    DropdownMenuItem(text = { Text("重命名") }, enabled = canEdit,
-                        onClick = {
-                            managementOpen = false
-                            onRequest(KnowledgeHierarchyRequest("rename", node.id, node.parentId))
-                        })
-                    DropdownMenuItem(text = {
-                        Text(if (node.isFolder) "转为页面" else "转为文件夹")
-                    }, enabled = canConvert, onClick = {
-                        managementOpen = false
-                        onRequest(KnowledgeHierarchyRequest(
-                            if (node.isFolder) "to_page" else "to_folder", node.id, node.parentId))
-                    })
-                    if (onOpenBody != null && node.note != null) {
-                        DropdownMenuItem(text = { Text("查看与编辑正文") },
-                            enabled = canOpenBody, onClick = {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            key(workspace, parentId) { KnowledgeWordPreviewAction(enabled = !busy) }
+            if (node != null) {
+                Box {
+                    val manage = localizedUiText("管理")
+                    TextButton(enabled = canEdit || canOpenBody,
+                        onClick = { managementOpen = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = archive.ink),
+                        modifier = Modifier.heightIn(min = 48.dp).semantics {
+                            contentDescription = manage
+                        }) { Text("$manage ▾", maxLines = 1, softWrap = false) }
+                    DropdownMenu(expanded = managementOpen && !busy,
+                        onDismissRequest = { managementOpen = false }) {
+                        DropdownMenuItem(text = { Text("移动") }, enabled = canEdit,
+                            onClick = {
                                 managementOpen = false
-                                onOpenBody()
+                                onRequest(KnowledgeHierarchyRequest("move", node.id, node.parentId))
                             })
+                        DropdownMenuItem(text = { Text("重命名") }, enabled = canEdit,
+                            onClick = {
+                                managementOpen = false
+                                onRequest(KnowledgeHierarchyRequest("rename", node.id, node.parentId))
+                            })
+                        DropdownMenuItem(text = {
+                            Text(if (node.isFolder) "转为页面" else "转为文件夹")
+                        }, enabled = canConvert, onClick = {
+                            managementOpen = false
+                            onRequest(KnowledgeHierarchyRequest(
+                                if (node.isFolder) "to_page" else "to_folder", node.id, node.parentId))
+                        })
+                        if (onOpenBody != null && node.note != null) {
+                            DropdownMenuItem(text = { Text("查看与编辑正文") },
+                                enabled = canOpenBody, onClick = {
+                                    managementOpen = false
+                                    onOpenBody()
+                                })
+                        }
                     }
                 }
             }
+            KnowledgeLegalExclusionAction(workspace, parentId,
+                node?.title?.ifBlank { "无标题" } ?: "整个知识模块", index,
+                compact = true,
+                settingsLabel = when {
+                    node == null -> "知识设置"
+                    node.isFolder -> "文件夹设置"
+                    else -> "页面设置"
+                })
         }
-        KnowledgeLegalExclusionAction(workspace, parentId,
-            node?.title?.ifBlank { "无标题" } ?: "整个知识模块", index,
-            compact = true,
-            settingsLabel = when {
-                node == null -> "知识设置"
-                node.isFolder -> "文件夹设置"
-                else -> "页面设置"
-            })
     }
 }
 
@@ -985,7 +1611,7 @@ internal fun KnowledgeHierarchyPanel(index: KnowledgeHierarchy, parentId: String
     var expanded by rememberSaveable(workspace, parentId) { mutableStateOf(true) }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(160, easing = FastOutSlowInEasing),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
         label = "knowledge-children-chevron"
     )
     val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }
@@ -1095,10 +1721,8 @@ internal fun KnowledgeHierarchyPanel(index: KnowledgeHierarchy, parentId: String
         } else {
             AnimatedVisibility(
                 visible = expanded && children.isNotEmpty(),
-                enter = expandVertically(animationSpec = tween(190, easing = FastOutSlowInEasing)) +
-                    fadeIn(animationSpec = tween(130)),
-                exit = shrinkVertically(animationSpec = tween(155, easing = FastOutSlowInEasing)) +
-                    fadeOut(animationSpec = tween(100))
+                enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)),
+                exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { childRows() }
             }
@@ -1114,6 +1738,30 @@ private data class KnowledgeDirectoryDragVisual(
     val heightPx: Int
 )
 
+private class KnowledgeDirectoryMotion(initialOffset: Float) {
+    private val translation = Animatable(initialOffset)
+
+    // Move the cached title display list by a layer property. A draw modifier
+    // re-recorded the surrounding content on the API 35 simulator.
+    val titleLayer: Modifier = Modifier.graphicsLayer {
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
+        translationX = size.width * translation.value
+    }
+
+    suspend fun settle(active: Boolean) {
+        if (!active) translation.snapTo(0f)
+        else if (translation.value != 0f) {
+            // Wait for the incoming directory's first layout before moving its title.
+            withFrameNanos { }
+            translation.animateTo(0f, spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium,
+                visibilityThreshold = 0.001f
+            ))
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: String?, busy: Boolean,
@@ -1121,22 +1769,49 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
     onBack: () -> Unit, onBrowse: (String?) -> Unit,
     onOpen: (KnowledgeHierarchyNode) -> Unit, onRequest: (KnowledgeHierarchyRequest) -> Unit) {
     val workspace = LocalNoteMediaWorkspaceKey.current
+    val active = LocalDocumentTransitionActive.current
+    // One live directory only. Keep the scroll viewport, rows and drag
+    // coordinate system stationary. Animate only the incoming archive identity
+    // row, never the action buttons, card chrome or full-screen directory.
+    // The animated fraction is never read by composition or measurement.
+    // Navigation history is only sampled when the parent key changes. It is not
+    // observable UI state; writing it after composition must not invalidate the
+    // whole directory during the first animated frames.
+    val previousParent = remember(workspace) { java.util.concurrent.atomic.AtomicReference<String?>(parentId) }
+    val initialOffset = remember(workspace, parentId) {
+        if (!active || previousParent.get() == parentId) 0f
+        else {
+            val fromDepth = previousParent.get()?.let { index.breadcrumbs(it).size } ?: 0
+            val toDepth = parentId?.let { index.breadcrumbs(it).size } ?: 0
+            if (toDepth < fromDepth) -0.08f else 0.08f
+        }
+    }
+    SideEffect { previousParent.set(parentId) }
+    val motion = remember(workspace, parentId, initialOffset) { KnowledgeDirectoryMotion(initialOffset) }
+    LaunchedEffect(motion, active) { motion.settle(active) }
+    // The document transition frame owns the opaque window background.
+    val viewport = Modifier.fillMaxSize().clipToBounds()
+    Box(if (active) viewport else viewport.clearAndSetSemantics {}) {
+        KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,
+            titleMotion = motion.titleLayer,
+            onBack = onBack, onBrowse = onBrowse, onOpen = onOpen, onRequest = onRequest)
+        if (!active) DocumentEditorInputBarrier()
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: String?, busy: Boolean,
+    message: String, currentScope: () -> KnowledgeDirectoryOrderScope?,
+    titleMotion: Modifier,
+    onBack: () -> Unit, onBrowse: (String?) -> Unit,
+    onOpen: (KnowledgeHierarchyNode) -> Unit, onRequest: (KnowledgeHierarchyRequest) -> Unit) {
+    val workspace = LocalNoteMediaWorkspaceKey.current
     val context = LocalContext.current
     val active = LocalDocumentTransitionActive.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val workerScope = rememberCoroutineScope()
-    val destinationDepth = parentId?.let { index.breadcrumbs(it).size } ?: 0
-    var previousDepth by remember(workspace) { mutableIntStateOf(destinationDepth) }
-    val browserDirection = remember(workspace, parentId) {
-        if (destinationDepth < previousDepth) -1f else 1f
-    }
-    val entry = remember(workspace, parentId) { Animatable(0f) }
-    val entryDistancePx = with(density) { 14.dp.toPx() }
-    LaunchedEffect(workspace, parentId) {
-        previousDepth = destinationDepth
-        entry.animateTo(1f, animationSpec = tween(210, easing = FastOutSlowInEasing))
-    }
+    val workerScope = key(workspace, parentId) { rememberCoroutineScope() }
     val listState = key(workspace, parentId) { rememberLazyListState() }
     val directoryScope = remember(index, workspace, parentId, active, busy) {
         knowledgeDirectoryOrderScope(index, workspace, parentId, active && !busy)
@@ -1146,20 +1821,27 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
     val latestFreshScope by rememberUpdatedState(currentScope)
     val latestInteractive by rememberUpdatedState(active && !busy)
     val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }
-    var savedIds by remember(workspace, parentId) { mutableStateOf<List<String>>(emptyList()) }
-    var loaded by remember(workspace, parentId) { mutableStateOf(false) }
-    var loading by remember(workspace, parentId) { mutableStateOf(true) }
+    // Empty and singleton directories have exactly one possible visible order.
+    // A cardinality transition back to multiple children must acquire a fresh
+    // durable order before any drag or accessibility reorder can be admitted.
+    val needsStoredOrder = directoryScope.requiresStoredOrder
+    var savedIds by remember(workspace, parentId, needsStoredOrder) { mutableStateOf<List<String>>(emptyList()) }
+    var loaded by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(false) }
+    var loading by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(needsStoredOrder) }
     var saving by remember(workspace, parentId) { mutableStateOf(false) }
     var reload by remember(workspace, parentId) { mutableIntStateOf(0) }
-    var orderMessage by remember(workspace, parentId) { mutableStateOf("") }
+    var orderMessage by remember(workspace, parentId, needsStoredOrder) { mutableStateOf("") }
     var pendingIds by remember(workspace, parentId) { mutableStateOf<List<String>?>(null) }
     var previewIds by remember(workspace, parentId) { mutableStateOf<List<String>?>(null) }
     var dragging by remember(workspace, parentId) { mutableStateOf<KnowledgeDirectoryDragVisual?>(null) }
     var autoScrollJob by remember(workspace, parentId) { mutableStateOf<Job?>(null) }
     var autoScrollGeneration by remember(workspace, parentId) { mutableIntStateOf(0) }
-    var viewport by remember(workspace, parentId) { mutableStateOf<LayoutCoordinates?>(null) }
+    // Layout coordinates are event-time geometry, not a compositional input.
+    // Avoid a snapshot write from layout while the translated layer animates.
+    val viewport = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicReference<LayoutCoordinates?>(null) }
     val handleBounds = remember(workspace, parentId) { mutableMapOf<String, Rect>() }
-    val normalIds = knowledgeDirectoryOrderedIds(directoryScope, savedIds)
+    val normalIds = remember(directoryScope, savedIds) { knowledgeDirectoryOrderedIds(directoryScope, savedIds) }
+    val draggableIds = remember(directoryScope) { directoryScope.items.filter { it.canDrag }.mapTo(hashSetOf()) { it.id } }
     val displayedIds = pendingIds ?: previewIds ?: normalIds
     val latestDisplayedIds by rememberUpdatedState(displayedIds)
     val edgePx = with(density) { 64.dp.toPx() }
@@ -1322,7 +2004,8 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
             handleBounds.clear()
         }
     }
-    LaunchedEffect(workspace, parentId, reload) {
+    LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {
+        if (!needsStoredOrder) return@LaunchedEffect
         loading = true
         try {
             val stored = KnowledgeDirectoryOrderStore.load(context, workspace, parentId)
@@ -1349,7 +2032,7 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
     val canSort = active && !busy && !saving && loaded && !loading && directoryScope.canReorder && displayedIds.size > 1
     val navigationEnabled = active && !busy && !saving && dragging == null
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp)
-        .clipToBounds().onGloballyPositioned { viewport = it }
+        .onGloballyPositioned { viewport.set(it) }
         .pointerInput(workspace, parentId, callbacksAlive) {
             // The viewport owns the pointer: recycling an offscreen dragged row cannot end the gesture.
             awaitEachGesture {
@@ -1378,11 +2061,7 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
                 }
             }
         }) {
-        LazyColumn(Modifier.fillMaxSize().graphicsLayer {
-            val progress = entry.value
-            alpha = 0.94f + 0.06f * progress
-            translationX = browserDirection * entryDistancePx * (1f - progress)
-        }, state = listState, userScrollEnabled = dragging == null && !saving,
+        LazyColumn(Modifier.fillMaxSize(), state = listState, userScrollEnabled = active && dragging == null && !saving,
             contentPadding = PaddingValues(bottom = 100.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item(key = 0L) {
                 val archive = knowledgeArchivePalette()
@@ -1395,26 +2074,55 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
                     }
                     Text("知识目录", style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.SemiBold, color = archive.ink))
-                    if (busy || saving || loading) CircularProgressIndicator(Modifier.size(22.dp))
+                    // Reserve the same measured width before and after order
+                    // loading so completion does not move the header title.
+                    Box(Modifier.width(64.dp).heightIn(min = 22.dp),
+                        contentAlignment = Alignment.CenterEnd) {
+                        if (busy || saving) {
+                            CircularProgressIndicator(Modifier.size(22.dp))
+                        } else if (loading) {
+                            Text("读取排序", style = MaterialTheme.typography.labelSmall,
+                                color = archive.ink.copy(alpha = 0.72f), maxLines = 1)
+                        }
+                    }
                 }
                 if (parentId != null) KnowledgeBreadcrumbs(index, parentId) {
                     navigation { onBrowse(it) }
                 }
                 Spacer(Modifier.height(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = archive.paper,
-                    border = BorderStroke(1.dp, archive.edge),
-                    tonalElevation = 0.dp, shadowElevation = 3.dp
+                // Keep the opaque archive chrome and interactive controls fixed.
+                // Only the small, noninteractive identity row participates in
+                // directional motion; the action hit targets never translate.
+                Box(
+                    modifier = Modifier.fillMaxWidth().drawWithCache {
+                        val stroke = 1.dp.toPx()
+                        val inset = stroke / 2f
+                        val radius = 18.dp.toPx().coerceAtMost(size.minDimension / 2f)
+                        val outlineRadius = (radius - inset).coerceAtLeast(0f)
+                        onDrawBehind {
+                            drawRoundRect(color = archive.paper,
+                                cornerRadius = CornerRadius(radius, radius))
+                            if (size.width > stroke && size.height > stroke) {
+                                drawRoundRect(color = archive.edge,
+                                    topLeft = Offset(inset, inset),
+                                    size = Size(size.width - stroke, size.height - stroke),
+                                    cornerRadius = CornerRadius(outlineRadius, outlineRadius),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+                            }
+                        }
+                    }
                 ) {
                     Column(Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(Modifier.fillMaxWidth(),
+                        Row(modifier = titleMotion.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             KnowledgeObjectGlyph(node?.isFolder != false, Modifier.size(46.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(node?.title?.ifBlank { "无标题" } ?: "全部资料",
+                                val title = node?.title?.takeIf { it.isNotBlank() }
+                                    ?: localizedUiText(if (node == null) "全部资料" else "无标题")
+                                MaterialText(title,
+                                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.titleLarge.copy(
                                         fontWeight = FontWeight.SemiBold, color = archive.ink))
                                 Text(displayedIds.size.toString() + " 个子项",
@@ -1435,14 +2143,14 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
                     if (!loaded && !loading) TextButton(onClick = { orderMessage = ""; reload++ }) { Text("重试") }
                 }
             }
-            items(displayedIds, key = { it }) { id ->
+            itemsIndexed(displayedIds, key = { _, id -> id }) { position, id ->
                 val child = index.nodes[id]
                 if (child != null) {
                     val placeholder = dragging?.session?.draggedId == id
-                    val draggable = canSort && directoryScope.items.any { it.id == id && it.canDrag }
-                    val position = displayedIds.indexOf(id)
-                    DisposableEffect(id, handleBounds) { onDispose { handleBounds.remove(id) } }
-                    var rowModifier = if (dragging != null || pendingIds != null) Modifier.animateItemPlacement(tween(190, easing = FastOutSlowInEasing)) else Modifier
+                    val handleSlot = directoryScope.canReorder && displayedIds.size > 1 && id in draggableIds
+                    val draggable = canSort && handleSlot
+                    DisposableEffect(id, handleBounds, draggable) { onDispose { handleBounds.remove(id) } }
+                    var rowModifier = if (dragging != null || pendingIds != null) Modifier.animateItemPlacement(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) else Modifier
                     if (placeholder) rowModifier = rowModifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { }
                     else if (draggable) rowModifier = rowModifier.semantics {
                         customActions = buildList {
@@ -1453,15 +2161,25 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
                     KnowledgeHierarchyRow(child, index, modifier = rowModifier, enabled = navigationEnabled,
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (draggable) Box(Modifier.size(48.dp).semantics {
-                                    contentDescription = "$KNOWLEDGE_DIRECTORY_DRAG_LABEL，${child.title.ifBlank { "无标题" }}"
-                                    stateDescription = "第 ${position + 1} 项，共 ${displayedIds.size} 项"
-                                }.onGloballyPositioned { handle ->
-                                    val surface = viewport
-                                    if (surface?.isAttached == true && handle.isAttached) {
-                                        handleBounds[id] = surface.localBoundingBoxOf(handle, clipBounds = false)
+                                // Allocate identical row width during the
+                                // auxiliary order read. No inactive handle
+                                // receives a pointer target or sort semantics.
+                                if (handleSlot) {
+                                    val interaction = if (draggable) Modifier.semantics {
+                                        contentDescription = "$KNOWLEDGE_DIRECTORY_DRAG_LABEL，${child.title.ifBlank { "无标题" }}"
+                                        stateDescription = "第 ${position + 1} 项，共 ${displayedIds.size} 项"
+                                    }.onGloballyPositioned { handle ->
+                                        val surface = viewport.get()
+                                        if (surface?.isAttached == true && handle.isAttached) {
+                                            handleBounds[id] = surface.localBoundingBoxOf(handle, clipBounds = false)
+                                        }
+                                    } else Modifier.clearAndSetSemantics {}
+                                    Box(Modifier.size(48.dp).then(interaction),
+                                        contentAlignment = Alignment.Center) {
+                                        Text("⠿", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                            alpha = if (draggable) 1f else 0.38f))
                                     }
-                                }, contentAlignment = Alignment.Center) { Text("⠿", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                }
                                 KnowledgeLegalExclusionAction(workspace, child.id, child.title, index, compact = true)
                                 Text("›")
                             }
@@ -1472,14 +2190,10 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
             }
             if (displayedIds.isEmpty()) item(key = 1L) {
                 val archive = knowledgeArchivePalette()
-                Column(Modifier.fillMaxWidth().padding(top = 40.dp, bottom = 44.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    KnowledgeObjectGlyph(isFolder = true, modifier = Modifier.size(46.dp))
-                    Text("此处还没有页面或文件夹",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = archive.ink.copy(alpha = 0.76f))
-                }
+                Text("此处还没有页面或文件夹",
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
+                    style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                    color = archive.ink.copy(alpha = 0.76f))
             }
         }
         dragging?.let { visual ->
@@ -1598,7 +2312,9 @@ internal fun KnowledgeHierarchyActionDialog(request: KnowledgeHierarchyRequest, 
                     CircularProgressIndicator(Modifier.size(22.dp))
                     Text(if (stage == "waiting") "等待前序保存完成…" else "正在写入本地数据…")
                 }
-                if (waitingSeconds >= 8) Text("保存仍在进行。完成可靠提交前不会退出此窗口。",
+                if (waitingSeconds >= 8) Text(
+                    if (stage == "waiting") "前序任务仍在保存；若本次尚未开始，将自动结束等待并保留输入。"
+                    else "正在可靠写入，完成前不会重复提交。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -1611,25 +2327,47 @@ internal fun KnowledgeHierarchyActionDialog(request: KnowledgeHierarchyRequest, 
 
 // All exclusion UI is Android-only. The underlying encrypted policy never
 // changes knowledge data, shared synchronization state, or other risk modules.
+private data class KnowledgeLegalExclusionPolicy(
+    val rootExcluded: Boolean,
+    val ids: Set<String>
+)
+
 private object KnowledgeLegalExclusionRevisions {
     val values = androidx.compose.runtime.mutableStateMapOf<String, Int>()
-    // One disk/Keystore read per workspace revision, not one per visible row.
-    private val cache = HashMap<String, Pair<Int, Result<org.json.JSONObject>>>()
+    // Immutable parsed result is shared by all rows. The main thread only
+    // performs a nonblocking cache lookup; IO and Keystore stay off Main.
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Result<KnowledgeLegalExclusionPolicy>>>()
 
-    @Synchronized
-    fun load(
+    fun cached(workspaceKey: String, revision: Int): Result<KnowledgeLegalExclusionPolicy>? =
+        cache[workspaceKey]?.takeIf { it.first == revision }?.second
+
+    suspend fun load(
         context: android.content.Context,
         workspaceKey: String,
         revision: Int
-    ): Result<org.json.JSONObject> {
-        val previous = cache[workspaceKey]
-        if (previous != null && previous.first == revision) return previous.second
+    ): Result<KnowledgeLegalExclusionPolicy> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        loadOnWorker(context, workspaceKey, revision)
+    }
+
+    @Synchronized
+    private fun loadOnWorker(
+        context: android.content.Context,
+        workspaceKey: String,
+        revision: Int
+    ): Result<KnowledgeLegalExclusionPolicy> {
+        cached(workspaceKey, revision)?.let { return it }
         val current = runCatching {
-            org.json.JSONObject(
+            val policy = org.json.JSONObject(
                 com.ofairyo.gridtimer.data.LegalKnowledgeExclusionStore.snapshot(context, workspaceKey)
             )
+            val ids = buildSet {
+                val all = policy.optJSONArray("nodeIds")
+                if (all != null) for (i in 0 until all.length()) add(all.optString(i))
+            }
+            KnowledgeLegalExclusionPolicy(policy.optBoolean("rootExcluded"), ids)
         }
-        cache[workspaceKey] = revision to current
+        // A delayed old-revision reader cannot evict the newer result.
+        if ((cache[workspaceKey]?.first ?: revision) <= revision) cache[workspaceKey] = revision to current
         return current
     }
 }
@@ -1646,23 +2384,24 @@ private fun KnowledgeLegalExclusionAction(
     val context = LocalContext.current.applicationContext
     val archive = knowledgeArchivePalette()
     val revision = KnowledgeLegalExclusionRevisions.values[workspaceKey] ?: 0
-    val loaded = remember(workspaceKey, revision) {
-        KnowledgeLegalExclusionRevisions.load(context, workspaceKey, revision)
+    // Key the result to the revision so a stale policy is never actionable
+    // while a new workspace/revision is being loaded.
+    var loaded by remember(workspaceKey, revision) {
+        mutableStateOf(KnowledgeLegalExclusionRevisions.cached(workspaceKey, revision))
     }
-    val policy = loaded.getOrNull()
-    val ids = remember(policy) {
-        buildSet {
-            val all = policy?.optJSONArray("nodeIds")
-            if (all != null) for (i in 0 until all.length()) add(all.optString(i))
-        }
+    LaunchedEffect(context, workspaceKey, revision) {
+        if (loaded == null) loaded = KnowledgeLegalExclusionRevisions.load(context, workspaceKey, revision)
     }
-    val direct = if (nodeId == null) policy?.optBoolean("rootExcluded") == true else nodeId in ids
-    val inherited = nodeId != null && (
-        policy?.optBoolean("rootExcluded") == true ||
-        index.ancestors(nodeId).any { ancestor -> ancestor.id in ids }
-    )
-    var menuOpen by remember(workspaceKey, nodeId) { mutableStateOf(false) }
-    var confirmation by remember(workspaceKey, nodeId) { mutableStateOf(false) }
+    val policy = loaded?.getOrNull()
+    val ids = policy?.ids.orEmpty()
+    val direct = if (nodeId == null) policy?.rootExcluded == true else nodeId in ids
+    val inherited = remember(index, nodeId, policy) {
+        nodeId != null && policy != null && (
+            policy.rootExcluded || index.ancestors(nodeId).any { ancestor -> ancestor.id in ids }
+        )
+    }
+    var menuOpen by remember(workspaceKey, nodeId, revision) { mutableStateOf(false) }
+    var confirmation by remember(workspaceKey, nodeId, revision) { mutableStateOf(false) }
     var failure by remember(workspaceKey, nodeId) { mutableStateOf<String?>(null) }
     val nextExcluded = !direct
     val caption = when {
@@ -1670,15 +2409,16 @@ private fun KnowledgeLegalExclusionAction(
         direct -> "恢复参与法律分析"
         else -> "排除法律风险分析"
     }
-    val enabled = loaded.isSuccess && !inherited
+    val enabled = loaded?.isSuccess == true && !inherited
 
     if (compact) {
         Box {
-            TextButton(enabled = loaded.isSuccess, onClick = { menuOpen = true },
+            val settings = localizedUiText(settingsLabel ?: "法律风险分析设置")
+            TextButton(enabled = loaded?.isSuccess == true, onClick = { menuOpen = true },
                 colors = ButtonDefaults.textButtonColors(contentColor = archive.ink),
                 modifier = Modifier.heightIn(min = 48.dp).semantics {
-                    contentDescription = settingsLabel ?: "法律风险分析设置"
-                }) { Text(settingsLabel?.plus(" ▾") ?: "⋮", maxLines = 1, softWrap = false) }
+                    contentDescription = settings
+                }) { Text(if (settingsLabel != null) "$settings ▾" else "⋮", maxLines = 1, softWrap = false) }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(caption) },
@@ -1693,13 +2433,13 @@ private fun KnowledgeLegalExclusionAction(
             Text(if (nodeId == null && !direct) "排除整个知识模块" else caption)
         }
     }
-    if (loaded.isFailure) {
+    if (loaded?.isFailure == true) {
         Text("排除规则不可读取，法律分析已阻止发送。", color = MaterialTheme.colorScheme.error)
     }
     if (failure != null) {
         Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error)
     }
-    if (confirmation) {
+    if (confirmation && enabled) {
         AlertDialog(
             onDismissRequest = { confirmation = false },
             title = { Text(if (nextExcluded) "确认排除法律分析？" else "恢复参与法律分析？") },
@@ -1711,7 +2451,13 @@ private fun KnowledgeLegalExclusionAction(
                     "恢复后，这个范围将重新参与未来的法律风险分析；仍受其他上级排除规则约束。"
             ) },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = enabled, onClick = {
+                    // A queued click from a retired revision must not mutate the
+                    // new policy. The underlying store keeps its original checks.
+                    if ((KnowledgeLegalExclusionRevisions.values[workspaceKey] ?: 0) != revision) {
+                        confirmation = false
+                        return@TextButton
+                    }
                     val result = runCatching {
                         com.ofairyo.gridtimer.data.LegalKnowledgeExclusionStore.update(
                             context, workspaceKey, nodeId, nextExcluded

@@ -1,3 +1,4 @@
+// v3.0.2.72 - Exercise generic file publication, original-byte retention and rejection boundaries.
 // Rust-owned Android instrumentation-test templates emitted into Gradle's generated
 // androidTest source set. Keep executable Android behavior tests here so production
 // and test Kotlin remain generated from the Rust source tree.
@@ -8,6 +9,97 @@ pub struct KotlinAndroidTestSource {
 }
 
 pub const SOURCES: &[KotlinAndroidTestSource] = &[
+    KotlinAndroidTestSource {
+        path: "com/ofairyo/gridtimer/data/KnowledgeFileImportInstrumentedTest.kt",
+        contents: r####"
+package com.ofairyo.gridtimer.data
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class KnowledgeFileImportInstrumentedTest {
+    @Test fun fileReferencesSurviveHistoryAndRejectProtectedOrNonDocumentTargets() {
+        val file = NoteAttachment(id = "file-id", kind = NoteAttachmentKind.FILE,
+            displayName = "draft.docx", fileName = "note_file.docx",
+            mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        val note = NoteEntry(id = "page", kind = NoteEntryKind.DOCUMENT)
+        val attached = requireNotNull(note.withImportedImageAttachment(file, 10L))
+        assertEquals(file, attached.attachments.single())
+        assertEquals(file.id, attached.document.blocks.last().attachmentId)
+        assertEquals(listOf(file.id), attached.snapshotForHistory(11L).attachmentIds)
+        assertNull(note.copy(kind = NoteEntryKind.STICKY).withImportedImageAttachment(file, 12L))
+        assertNull(note.copy(encryption = NoteEncryptionEnvelope()).withImportedImageAttachment(file, 12L))
+    }
+
+    @Test fun opaqueFilesAreJournaledBeforePublicationAndPreservedExactly() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val directory = File(context.cacheDir, "knowledge-file-test-" + UUID.randomUUID()).apply { mkdirs() }
+        try {
+            val cases = listOf(
+                Triple(NoteAttachmentKind.FILE, "application/pdf", "reference.pdf"),
+                Triple(NoteAttachmentKind.FILE, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "draft.docx"),
+                Triple(NoteAttachmentKind.VIDEO, "video/mp4", "meeting.mp4"),
+                Triple(NoteAttachmentKind.AUDIO, "audio/mpeg", "recording.mp3")
+            )
+            for ((kind, mime, name) in cases) {
+                val target = File(directory, name)
+                val payload = byteArrayOf(0, 1, 2, 127, -1, 0, 42)
+                val digest = MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                var journaled: NoteAttachment? = null
+                val result = NoteMediaStore.importImageIntoFile(
+                    targetFile = target, inputStreamProvider = { ByteArrayInputStream(payload) },
+                    displayName = name, mimeType = mime, now = 1L, attachmentKind = kind,
+                    beforePublish = { attachment -> assertFalse(target.exists()); journaled = attachment }
+                )
+                assertEquals(result, journaled)
+                assertEquals(kind, result.kind)
+                assertEquals(mime, result.mimeType)
+                assertEquals(digest, result.sha256)
+                assertEquals(payload.size.toLong(), result.sizeBytes)
+                assertEquals(0, result.width)
+                assertEquals(0, result.height)
+                assertArrayEquals(payload, target.readBytes())
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun invalidImageAndOversizedOrEmptyFileNeverPublish() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val directory = File(context.cacheDir, "knowledge-file-failure-" + UUID.randomUUID()).apply { mkdirs() }
+        try {
+            for ((kind, payload) in listOf(
+                NoteAttachmentKind.IMAGE to byteArrayOf(1, 2, 3),
+                NoteAttachmentKind.FILE to ByteArray(16 * 1024 * 1024 + 1),
+                NoteAttachmentKind.VIDEO to byteArrayOf()
+            )) {
+                val target = File(directory, UUID.randomUUID().toString())
+                var journaled = false
+                val result = runCatching {
+                    NoteMediaStore.importImageIntoFile(
+                        targetFile = target, inputStreamProvider = { ByteArrayInputStream(payload) },
+                        displayName = "fixture", mimeType = "application/octet-stream", now = 1L,
+                        attachmentKind = kind, beforePublish = { journaled = true }
+                    )
+                }
+                assertTrue(result.isFailure)
+                assertFalse(journaled)
+                assertFalse(target.exists())
+            }
+            assertTrue(directory.listFiles().orEmpty().isEmpty())
+        } finally { directory.deleteRecursively() }
+    }
+}
+"####,
+    },
     KotlinAndroidTestSource {
         path: "com/ofairyo/gridtimer/data/WorkspaceIdentityRebindInstrumentedTest.kt",
         contents: r####"
@@ -1957,7 +2049,11 @@ mod tests {
 
     #[test]
     fn instrumentation_test_covers_actionable_identity_boundary_message() {
-        let source = SOURCES[0].contents;
+        let source = SOURCES
+            .iter()
+            .find(|source| source.path == "com/ofairyo/gridtimer/data/WorkspaceIdentityRebindInstrumentedTest.kt")
+            .expect("identity-rebind instrumentation source")
+            .contents;
         assert!(source.contains("workspace_binding_mismatch"));
         assert!(source.contains("workspace_identity_rebind_invalid"));
         assert!(source.contains("下载账户数据"));

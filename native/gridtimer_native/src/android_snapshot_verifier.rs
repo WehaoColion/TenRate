@@ -1,3 +1,7 @@
+// v3.0.2.106 - Reuse authenticated legacy payload digests only after exact bounded byte equality.
+// v3.0.2.87 - Reject malformed nonlegacy envelopes before reading large snapshot payloads.
+// v3.0.2.67 - Reject impossible payload digest metadata before hashing any snapshot bytes.
+// v3.0.2.15 - Reuse validated JSON schema headers by independently computed payload digest.
 // v3.0.2.10 - Parse plain and packed snapshot row metadata with the same rules.
 use jni::objects::{JByteArray, JClass, JString, ReleaseMode};
 use jni::sys::{jboolean, JNI_FALSE, JNI_TRUE};
@@ -54,14 +58,31 @@ pub fn verify_snapshot(
     let Some(table) = snapshot_table(prefix, supported) else {
         return false;
     };
-    if !hex_matches(ring::digest::digest(&SHA256, raw).as_ref(), expected) {
+    // The SQL guard treats a missing digest as a known failed proof, not
+    // permission to accept a row. Reject malformed metadata before scanning raw.
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    // Reject malformed nonlegacy envelope metadata before hashing a large
+    // payload. Empty legacy history envelopes retain their existing semantics.
+    let legacy_history = envelope.is_empty() && table == "snapshot_history";
+    if !legacy_history && (envelope.len() != 64 || !envelope.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return false;
+    }
+    // A cached digest is proof only for the exact previously authenticated bytes.
+    // Never trust the row's declared digest as a cache key. Sealed rows always
+    // perform their independent payload and envelope hashes.
+    let reused = if legacy_history { cached_legacy_digest(raw) } else { None };
+    let key: [u8; 32] = reused.unwrap_or_else(|| {
+        ring::digest::digest(&SHA256, raw).as_ref().try_into().expect("SHA256 length")
+    });
+    if !hex_matches(&key, expected) {
         return false;
     }
     // Old history rows predate envelope seals. They are never selected as current
     // by this fast path: verify their payload and BOTH schema barriers, but do not
     // use their unsealed revision/item count as authority. An unsealed current or
     // a present-but-invalid envelope must still use the original recovery path.
-    let legacy_history = envelope.is_empty() && table == "snapshot_history";
     if !legacy_history {
         let mut digest = Context::new(&SHA256);
         digest.update(prefix.as_bytes());
@@ -70,10 +91,43 @@ pub fn verify_snapshot(
             return false;
         }
     }
-    let Ok(header) = serde_json::from_slice::<SchemaHeader>(raw) else {
-        return false;
-    };
-    header.version.unwrap_or(i64::from(supported)) <= i64::from(supported)
+    // Every row still proves its actual bytes, its applicable envelope and
+    // declared schema. The independently proved digest keys the JSON header.
+    let accepted = VERIFIED_JSON_HEADER.with(|cached| {
+        if let Some((previous, version)) = cached.get() {
+            if previous == key {
+                return version.unwrap_or(i64::from(supported)) <= i64::from(supported);
+            }
+        }
+        let Ok(header) = serde_json::from_slice::<SchemaHeader>(raw) else {
+            return false;
+        };
+        cached.set(Some((key, header.version)));
+        header.version.unwrap_or(i64::from(supported)) <= i64::from(supported)
+    });
+    if accepted && legacy_history && reused.is_none() && raw.len() <= MAX_LEGACY_CACHE_BYTES {
+        LEGACY_PAYLOAD_PROOF.with(|slot| *slot.borrow_mut() = Some((raw.to_vec(), key)));
+    }
+    accepted
+}
+
+// Bounded per verifier worker, discarded on worker exit. This is only an
+// in-process proof of byte equality, never persisted or shared across threads.
+const MAX_LEGACY_CACHE_BYTES: usize = 256 * 1024;
+fn cached_legacy_digest(raw: &[u8]) -> Option<[u8; 32]> {
+    if raw.len() > MAX_LEGACY_CACHE_BYTES { return None; }
+    LEGACY_PAYLOAD_PROOF.with(|slot| {
+        slot.borrow().as_ref().and_then(|(bytes, digest)| {
+            (bytes.as_slice() == raw).then_some(*digest)
+        })
+    })
+}
+
+thread_local! {
+    static LEGACY_PAYLOAD_PROOF: std::cell::RefCell<Option<(Vec<u8>, [u8; 32])>> =
+        const { std::cell::RefCell::new(None) };
+    static VERIFIED_JSON_HEADER: std::cell::Cell<Option<([u8; 32], Option<i64>)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[no_mangle]
@@ -137,7 +191,7 @@ mod tests {
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
-    fn seal(raw: &[u8], schema: i32) -> (String, String, String) {
+    fn seal(raw: &[u8], schema: i64) -> (String, String, String) {
         let prefix = format!(
             "gridtimer-snapshot-envelope-v1\0snapshot_history\x001\0a\0{schema}\x007\x002\x0099\0"
         );
@@ -216,7 +270,9 @@ mod tests {
             assert_ne!(prefix, changed);
             assert!(!verify_snapshot(raw, &changed, &digest, &envelope, 15));
         }
-        assert!(!verify_snapshot(raw, &prefix, "bad", &envelope, 15));
+        for invalid in ["", "bad", &"z".repeat(64)] {
+            assert!(!verify_snapshot(raw, &prefix, invalid, &envelope, 15));
+        }
         assert!(!verify_snapshot(raw, &prefix, &digest, "bad", 15));
     }
 
@@ -241,10 +297,31 @@ mod tests {
     }
 
     #[test]
+    fn legacy_exact_byte_proof_rejects_same_length_corruption_and_wrong_metadata() {
+        LEGACY_PAYLOAD_PROOF.with(|slot| *slot.borrow_mut() = None);
+        let raw = br#"{"schemaVersion":15,"notes":[1]}"#;
+        let (prefix, digest, envelope) = seal(raw, 15);
+        assert!(cached_legacy_digest(raw).is_none());
+        assert!(verify_snapshot(raw, &prefix, &digest, "", 15));
+        assert!(cached_legacy_digest(raw).is_some());
+        let corrupt = br#"{"schemaVersion":15,"notes":[2]}"#;
+        assert_eq!(raw.len(), corrupt.len());
+        assert!(cached_legacy_digest(corrupt).is_none());
+        assert!(!verify_snapshot(corrupt, &prefix, &digest, "", 15));
+        assert!(!verify_snapshot(raw, &prefix, &"0".repeat(64), "", 15));
+        assert!(!verify_snapshot(raw, &prefix, &digest, "", 14));
+        assert!(!verify_snapshot(raw, &prefix.replace("snapshot_history", "current_snapshot"), &digest, "", 15));
+        assert!(!verify_snapshot(raw, &prefix.replace("\0a\0", "\0b\0"), &digest, &envelope, 15));
+        assert!(cached_legacy_digest(&vec![0; MAX_LEGACY_CACHE_BYTES + 1]).is_none());
+    }
+
+    #[test]
     fn raw_future_schema_cannot_hide_behind_a_supported_sealed_column() {
         for (schema, raw) in [
             (15, r#"{"notes":[{"schemaVersion":15}],"schemaVersion":16}"#),
             (16, r#"{"schemaVersion":15}"#),
+            // A 32-bit cursor would truncate this column to supported 15.
+            (4_294_967_311, r#"{"schemaVersion":15}"#),
             (15, r#"{"schemaVersion":9223372036854775807}"#),
             (15, r#"{"schemaVersion":15,"schemaVersion":16}"#),
             (15, "malformed"),
@@ -256,6 +333,22 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn repeated_payload_cache_never_bypasses_digest_envelope_or_schema() {
+        let raw = br#"{"schemaVersion":15,"notes":[]}"#;
+        let (prefix, digest, envelope) = seal(raw, 15);
+        assert!(verify_snapshot(raw, &prefix, &digest, &envelope, 15));
+        assert!(verify_snapshot(raw, &prefix, &digest, &envelope, 15));
+        assert!(!verify_snapshot(raw, &prefix, &digest, "invalid", 15));
+        assert!(!verify_snapshot(raw, &prefix, "invalid", &envelope, 15));
+        assert!(!verify_snapshot(raw, &prefix, &digest, &envelope, 14));
+        let changed = br#"{"schemaVersion":16,"notes":[]}"#;
+        assert!(!verify_snapshot(changed, &prefix, &digest, &envelope, 15));
+        let (other_prefix, other_digest, other_envelope) = seal(changed, 15);
+        assert!(!verify_snapshot(changed, &other_prefix, &other_digest, &other_envelope, 15));
+        assert!(verify_snapshot(raw, &prefix, &digest, &envelope, 15));
     }
 
     #[test]

@@ -1,3 +1,6 @@
+// v3.0.2.82 - Make plain sticky caret scrolling layout-owned and cancellable.
+// v3.0.2.79 - Publish sticky IME state before journal scheduling and read live disposal draft.
+// v3.0.2.71 - Move sticky draft materialization off the IME thread, capture exact input first.
 // v3.0.2.6 - Queue final sticky draft checkpoints before the SQLite commit.
 // v2.22.49.11 - Speed up Android note draft and local snapshot saves.
 const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
@@ -30,6 +33,96 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             replace_once(&mut source, MIRROR_REFRESH_OLD, MIRROR_REFRESH_NEW)?;
         }
         EDITOR => {
+            // Keep plain caret scrolling in one cancellable, exact-layout effect.
+            replace_once(&mut source, r####"                                requestEditorBodyVisible(
+                                    throttleMillis = 160L,
+                                    keyboardAware = imeBottomPx > 0
+                                )
+                            },
+                            onTextLayout"####, r####"                                // The layout-owned effect below handles caret visibility.
+                            },
+                            onTextLayout"####)?;
+            replace_once(&mut source, r####"                                    bodyFieldFocused = it.isFocused
+                                    if (it.isFocused) {
+                                        requestEditorBodyVisible(keyboardAware = true)
+                                    }
+                                },
+                            decorationBox"####, r####"                                    bodyFieldFocused = it.isFocused
+                                },
+                            decorationBox"####)?;
+            replace_once(&mut source, r####"            val layoutResult = markdownBodyLayoutResult ?: return
+            val cursorOffset = bodyFieldValue.selection.end.coerceIn("####, r####"            val layoutResult = markdownBodyLayoutResult ?: return
+            if (layoutResult.layoutInput.text.text != bodyFieldValue.text) return
+            val cursorOffset = bodyFieldValue.selection.end.coerceIn("####)?;
+            replace_once(&mut source, r####"            if (keyboardAware && imeBottomPx > 0) {
+                delay(120L)
+                runCatching { editorBodyBringIntoViewRequester.bringIntoView(adjustedRect) }
+            }"####, r####"            if (richTextEnabled && keyboardAware && imeBottomPx > 0) {
+                delay(120L)
+                if (richTextEnabled) {
+                    runCatching { editorBodyBringIntoViewRequester.bringIntoView(adjustedRect) }
+                }
+            }"####)?;
+            replace_once(&mut source, r####"        val layoutTextLength = layoutResult.layoutInput.text.text.length
+        val cursorOffset = bodyFieldValue.selection.end.coerceIn(
+            0,
+            minOf(bodyFieldValue.text.length, layoutTextLength)
+        )
+        val cursorRect = layoutResult.getCursorRect(cursorOffset)
+        requestEditorBodyVisible(
+            rect = Rect(
+                left = cursorRect.left,
+                top = cursorRect.top,
+                right = cursorRect.right,
+                bottom = cursorRect.bottom + 36f
+            ),
+            throttleMillis = if (imeBottomPx > 0) 96L else 72L,
+            keyboardAware = imeBottomPx > 0
+        )"####, r####"        val expected = bodyFieldValue
+        // Layout must describe the exact current text, not merely its length.
+        if (layoutResult.layoutInput.text.text != expected.text) return@LaunchedEffect
+        // Coalesce key bursts; this effect is cancelled by the next edit/layout.
+        delay(32L)
+        if (!bodyFieldFocused || richTextEnabled || bodyFieldValue != expected ||
+            markdownBodyLayoutResult !== layoutResult) return@LaunchedEffect
+        val cursorOffset = expected.selection.end.coerceIn(0, expected.text.length)
+        val cursorRect = layoutResult.getCursorRect(cursorOffset)
+        if (imeBottomPx > 0 && configuration.screenHeightDp >= 400 &&
+            cursorRect.top < with(density) { 24.dp.toPx() }) return@LaunchedEffect
+        val target = Rect(
+            left = cursorRect.left,
+            top = cursorRect.top,
+            right = cursorRect.right,
+            bottom = cursorRect.bottom + 36f + caretClearancePx
+        )
+        // No detached scroll coroutine or delayed repeat for the plain editor.
+        runCatching { editorBodyBringIntoViewRequester.bringIntoView(target) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }"####)?;
+            // As in the knowledge source editor, preserve literal authored input
+            // instead of inviting keyboard autocorrection on a paragraph commit.
+            replace_once(&mut source,
+                "                            value = bodyFieldValue,\n                            onValueChange = { updated ->",
+                "                            value = bodyFieldValue,\n                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),\n                            onValueChange = { updated ->")?;
+            // Keep undo's previous snapshot, then publish the exact TextFieldValue
+            // before scheduling the journal. Selection/composition-only updates
+            // do not create an undo entry or an unnecessary storage request.
+            replace_once(&mut source, r####"                                    if (safeValue.text != previous.text) {
+                                        pushUndoSnapshot()
+                                        journalLatestDraft(plainBodyOverride = safeValue.text)
+                                    }
+                                    bodyFieldValue = safeValue"####, r####"                                    val textChanged = safeValue.text != previous.text
+                                    if (textChanged) pushUndoSnapshot()
+                                    bodyFieldValue = safeValue
+                                    if (textChanged) journalLatestDraft(plainBodyOverride = safeValue.text)"####)?;
+            // rememberUpdatedState of a materialized value can lag a final IME
+            // event when disposal precedes the next recomposition. Read the
+            // authoritative editor state at disposal rather than a cached value.
+            replace_once(&mut source,
+                "    val latestEditSnapshot by rememberUpdatedState(currentEditSnapshot())",
+                "    val latestEditSnapshot by rememberUpdatedState(newValue = { currentEditSnapshot() })")?;
+            replace_once(&mut source,
+                "            editHistory.currentSnapshot = latestEditSnapshot",
+                "            editHistory.currentSnapshot = latestEditSnapshot()")?;
             replace_once(
                 &mut source,
                 "import kotlinx.coroutines.launch\nimport kotlinx.coroutines.withContext",
@@ -120,18 +213,24 @@ const JOURNAL_HELPER: &str = r####"    fun saveCapturedSticky(
     ) {
         nextJournalSequence += 1L
         val sequence = nextJournalSequence
+        // Capture the exact editor values on the IME thread, but defer document
+        // materialization until the surviving journal job owns its write lock.
         val base = editorBaseNote
-        val draft = base.toSmartisanDraftNote(
-            title = titleOverride,
-            plainBody = plainBodyOverride,
-            richBodyHtml = richBodyHtmlOverride,
-            richTextEnabled = richTextEnabledOverride,
-            accentSeed = accentSeed,
-            folderId = folderId,
-            pinned = pinned,
-            attachments = visibleAttachments
-        )
+        val capturedAccentSeed = accentSeed
+        val capturedFolderId = folderId
+        val capturedPinned = pinned
+        val capturedAttachments = visibleAttachments.toList()
         val write = {
+            val draft = base.toSmartisanDraftNote(
+                title = titleOverride,
+                plainBody = plainBodyOverride,
+                richBodyHtml = richBodyHtmlOverride,
+                richTextEnabled = richTextEnabledOverride,
+                accentSeed = capturedAccentSeed,
+                folderId = capturedFolderId,
+                pinned = capturedPinned,
+                attachments = capturedAttachments
+            )
             viewModel.journalNoteDraft(
                 workspaceKey = editorWorkspaceKey,
                 baseNote = base,

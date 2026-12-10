@@ -1,3 +1,79 @@
+// v3.0.2.93 - Pin read-only backup history cursor transaction on API 35+.
+// v3.0.2.92 - Authenticate history markers during pinned startup streaming.
+// v3.0.2.91 - Shared pinned persisted history manifest reader.
+// v3.0.2.90 - Authenticate actual persisted history source and pin host read snapshot.
+// v3.0.2.89 - Android SQLite authenticated chunk staging adapter.
+// v3.0.2.88 - Reuse directory parent ancestry proof across siblings.
+// v3.0.2.87 - Parallel independent exit evidence and early invalid envelope rejection.
+// v3.0.2.86 - Bound native history recovery allocations.
+// v3.0.2.85 - Coalesce document caret and guard live block input.
+// v3.0.2.84 - Fix stable Rust const integer widening.
+// v3.0.2.83 - Scoped native history chunk recovery bridge and plan optimization.
+// v3.0.2.82 - Layout-owned cancellable plain sticky caret scrolling.
+// v3.0.2.81 - Reduce accessibility probe round trips and require exact restart receipt.
+// v3.0.2.80 - Reject impossible history manifest lengths before allocation.
+// v3.0.2.79 - Preserve literal sticky input and live disposal state.
+// v3.0.2.78 - Bounded recent-history rejection evidence across burst saves.
+// v3.0.2.77 - Require exact half-million-row SQLite physical migration and readback.
+// v3.0.2.76 - Draw opaque directory card chrome directly in the retained motion layer.
+// v3.0.2.75 - Assign attachment caption and insertion action to the same transform.
+// v3.0.2.74 - Preserve attachment generation across localization and select identity instrumentation by path.
+// v3.0.2.73 - Connect ordinary knowledge block file import.
+// v3.0.2.72 - Generic knowledge file storage foundation.
+// v3.0.2.71 - Defer sticky journal materialization to its existing worker.
+// v3.0.2.70 - Bound startup rejection evidence on legacy databases.
+// v3.0.2.69 - Simplify archive row rendering.
+// v3.0.2.68 - Exact focused title input acceptance.
+// v3.0.2.67 - Skip impossible native prepass without accepting unverified history.
+// v3.0.2.66 - Native authenticated history recovery endpoint and shared SQLite verification.
+// v3.0.2.65 - Bind document save receipt to live captured content.
+// v3.0.2.64 - Android native chunk plan and translation-only render layer.
+// v3.0.2.63 - Require 100000-row exact history recovery.
+// v3.0.2.62 - Real storage maintenance progress and outcomes.
+// v3.0.2.61 - Transactional SQLite history migration contract.
+// v3.0.2.60 - Lossless history chunk codec foundation and expired share cache cleanup.
+// v3.0.2.59 - Resume verified history packing and measure fixed-length storage growth.
+// v3.0.2.58 - Split the IME probe roles to unblock strict signed builds.
+// v3.0.2.57 - Isolate knowledge motion and harden cross-version evidence probes.
+// v3.0.2.56 - Enforce compile-time IME-safe markers in document typing acceptance.
+// v3.0.2.55 - Isolate and compile Android emulator probes before signing.
+// v3.0.2.54 - Correct nested editor exit input in the save stress probe.
+// v3.0.2.53 - Accept the Japanese navigation label shown by the signed emulator.
+// v3.0.2.52 - Fix locale probe regression test compilation under warnings-as-errors.
+// v3.0.2.51 - Scope simulator evidence to motion and locale-visible controls.
+// v3.0.2.50 - Bind release identity to the checked-out commit and synchronized index.
+// v3.0.2.49 - Lossless history storage and physical reclaim.
+// v3.0.2.48 - Expand Android multilingual coverage.
+// v3.0.2.47 - Bound navigation layer to archive card.
+// v3.0.2.46 - Disambiguate actual document exit from observation delays.
+// v3.0.2.45 - Require fresh Android accessibility evidence.
+// v3.0.2.44 - Split local schema safety from optional historical acceleration.
+// v3.0.2.43 - Bound and measure SQLite migration resource hints.
+// v3.0.2.42 - Reduce archive glyph draw passes; preserve emulator gates.
+// v3.0.2.41 - Avoid redundant directory index work and expose frame bottlenecks.
+// v3.0.2.40 - Ensure compact AI composer focus extension is imported by the Rust generator.
+// v3.0.2.39 - Compact AI conversation layout, independent history and real emulator gate.
+// v3.0.2.38 - Compose component-local hook and production source-generation regression.
+// v3.0.2.37 - Current editor state owns composition, exact selection evidence, same-instant timer comparison.
+// v3.0.2.36 - Bounded index migration cache and forward history verification.
+// v3.0.2.35 - Preserve the baseline and add million-row stress with exact receipts.
+// v3.0.2.34 - Consolidate historical safety guards without changing authentication.
+// v3.0.2.33 - Canonical Android release identity and checked update history.
+// v3.0.2.32 - Record directory rendering changes.
+// v3.0.2.31 - Record candidate maintenance and diagnostic changes.
+// v3.0.2.30 - Record candidate maintenance priority changes.
+// v3.0.2.29 - Record probe-only correction.
+// v3.0.2.28 - Record real-device contention evidence.
+// v3.0.2.27 - Record candidate diagnostics.
+// v3.0.2.26 - Record automatic cleanup admission budget.
+// v3.0.2.25 - Record candidate scope.
+// v3.0.2.24 - Record startup verification diagnostics.
+// v3.0.2.23 - Record bounded history migration reads.
+// v3.0.2.22 - Record sticky input and share navigation verification.
+// v3.0.2.21 - Record stable directory row layout.
+// v3.0.2.20 - Record reduced directory loading animation.
+// v3.0.2.19 - Record every intervening Android candidate without implying acceptance.
+// v3.0.2.15 - Record continuous knowledge motion.
 // v3.0.2.14 - Record the bounded local save preflight.
 // v3.0.2.13 - Record exact autosave receipt reuse and exit measurement.
 // v3.0.2.11 - Record Markdown heading preservation in knowledge share images.
@@ -92,7 +168,13 @@
 // v2.23.1.1 - Add only this release's report sync details to Android history.
 // v2.23.1 - Generate the Android update history data from Rust-owned source.
 pub const PATH: &str = "com/ofairyo/gridtimer/ui/AndroidUpdateHistoryData.kt";
-pub const LATEST_VERSION: &str = "3.0.2.14";
+pub const LATEST_VERSION: &str = gridtimer_native::product_identity::ANDROID_APP_VERSION;
+
+pub fn checked_contents() -> Result<&'static str, String> {
+    gridtimer_native::product_identity::android_release_identity::ANDROID_RELEASE
+        .require_history_head(CONTENTS)?;
+    Ok(CONTENTS)
+}
 
 // Append a new AndroidUpdateEntry before the existing entries for each future release.
 // This in-app history starts at 2.23.1; earlier releases are intentionally absent.
@@ -122,6 +204,1437 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.29",
+        updatedAt = "",
+        summary = "修复 PDF 控件标识编译错误",
+        sections = listOf(AndroidUpdateSection("PDF 文档", listOf(
+            "局部声明 Compose 实验性语义接口，保留页面渲染与翻页、关闭的独立验收，签名前检查历史编译错误。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.28",
+        updatedAt = "",
+        summary = "PDF 阅读翻页与关闭验收",
+        sections = listOf(AndroidUpdateSection("PDF 文档", listOf(
+            "翻页按钮分两行等宽显示，使用独立控件标识核验渲染页及关闭后的附件界面，避免语言和窄屏布局影响操作。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.27",
+        updatedAt = "",
+        summary = "知识页 PDF 附件内置阅读",
+        sections = listOf(AndroidUpdateSection("PDF 文档", listOf(
+            "校验本地附件后直接在应用中逐页渲染，支持缩放、翻页及跳转，不依赖第三方阅读器；区分附件校验、权限和解析失败。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.26",
+        updatedAt = "",
+        summary = "从知识页插入菜单定位上传文件操作",
+        sections = listOf(AndroidUpdateSection("知识页附件", listOf(
+            "为编辑器的插入按钮、命令列表和上传文件操作提供稳定标识，供 Word 附件和旧库迁移的设备验收使用。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.25",
+        updatedAt = "",
+        summary = "修正 AI 对话入口的设备验收导航",
+        sections = listOf(AndroidUpdateSection("AI 问答", listOf(
+            "从知识页定位真正可点击的对话卡片，按需滚动，并核对应用自己的对话、历史和新对话控件。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.24",
+        updatedAt = "",
+        summary = "保留知识页 Word 的 PDF 版式",
+        sections = listOf(AndroidUpdateSection("Word 文档", listOf(
+            "从格式编辑直接生成 PDF，保留纸张尺寸、标题样式、表格、内嵌图片和手动分页，并显示复杂格式的兼容范围。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.23",
+        updatedAt = "",
+        summary = "增加双版本旧库整理验收",
+        sections = listOf(AndroidUpdateSection("存储整理", listOf(
+            "在 Android 35 和 36 上通过「我的」整理数 GB 旧库，逐条核对历史及替换前后的附件。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.22",
+        updatedAt = "",
+        summary = "保留设备恢复核验的原始清单",
+        sections = listOf(AndroidUpdateSection("历史恢复验收", listOf(
+            "在设备强停重启后按原清单核对历史，记录逐行核验回执后清理清单。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.21",
+        updatedAt = "",
+        summary = "从存储整理分批转换保留历史",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "在存储整理中显示已检查和已转换的实际条数，中断后继续上次的进度。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.20",
+        updatedAt = "",
+        summary = "复用知识目录操作区绘制",
+        sections = listOf(AndroidUpdateSection("目录动效", listOf(
+            "目录标题移动时复用静止操作区的图层，按钮状态变化时重新绘制。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.19",
+        updatedAt = "",
+        summary = "在 Word 阅读视图中保留标题层级和分段文字",
+        sections = listOf(AndroidUpdateSection("Word 阅读", listOf(
+            "按原文大纲和样式区分标题层级，朗读纯文字标题时连读各个格式片段。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.18",
+        updatedAt = "",
+        summary = "为设备历史核验的构建任务配置 Java 17",
+        sections = listOf(AndroidUpdateSection("历史恢复验收", listOf(
+            "启动 Android 命令行工具前选择 Java 17，使固定版本 NDK 的安装能在 Linux 构建机上运行。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.17",
+        updatedAt = "",
+        summary = "在后台整理时逐条核验并复用历史数据块",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "为同一工作区的较大历史复用内容相同的数据块，核验完整旧记录后提交；删除或隐私改写时释放失去最后引用的数据块。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.16",
+        updatedAt = "",
+        summary = "扩展固定长度正文的长期存储验收",
+        sections = listOf(AndroidUpdateSection("存储测量", listOf(
+            "在第 2500 次和第 3000 次真实保存分别测量占用，区分当前正文、版本和修订中的重复正文、数据库文件及 WAL。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.15",
+        updatedAt = "",
+        summary = "为数据库备份保留历史编码并核验分块历史",
+        sections = listOf(AndroidUpdateSection("本地备份", listOf(
+            "根据实际载荷保留压缩历史的编码；在同一事务中恢复分块历史，让备份可脱离原库读取。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.14",
+        updatedAt = "",
+        summary = "减少知识目录切换时底栏的重复绘制",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "在知识页复用底部导航栏的图层。按压、语言、主题或选择项变化时重新绘制。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.13",
+        updatedAt = "",
+        summary = "修复设备历史核验程序的构建环境",
+        sections = listOf(AndroidUpdateSection("历史恢复验收", listOf(
+            "在构建设备端 SQLite 核验程序前准备固定版本的 Android NDK，并检查编译器可以执行。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.12",
+        updatedAt = "",
+        summary = "区分正文按键在输入法前后的送达情况",
+        sections = listOf(AndroidUpdateSection("文档输入验收", listOf(
+            "模拟器在正文有焦点时记录输入法前的数字按下和释放总数，与编辑器接收量及实际保存的字节分别核对。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.11",
+        updatedAt = "",
+        summary = "模拟器连接短暂中断后重新读取导出图片清单",
+        sections = listOf(AndroidUpdateSection("文档与便签导出验收", listOf(
+            "文档和便签共用只读清单查询。连接短暂中断时重新查找同一次导出的 PNG，继续核对文件和图像内容。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.10",
+        updatedAt = "",
+        summary = "应用重启后在设备上逐行核对历史库",
+        sections = listOf(AndroidUpdateSection("设备历史回归", listOf(
+            "应用重新打开历史库并恢复后台整理后，验收在设备上只读检查每条原始记录，解码压缩记录并核对原始字节、摘要与行身份。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.9",
+        updatedAt = "",
+        summary = "减少目录往返时的全屏重复绘制",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "目录完全覆盖屏幕时，省去被遮住的首页渐变和重复底色。页面切换或浮层露出背景时恢复绘制。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.8",
+        updatedAt = "",
+        summary = "在原知识页保存 Word 段落修改",
+        sections = listOf(AndroidUpdateSection("Word 附件", listOf(
+            "修改段落后可保存为本页的新版本。历史版本保留先前附件，另存未编辑的 Word 副本保留原包字节。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.7",
+        updatedAt = "",
+        summary = "在 Rust 中生成并核对每条设备压力历史",
+        sections = listOf(AndroidUpdateSection("历史验收", listOf(
+            "设备验收生成器和 SQLite 回读测试统一使用 Rust。每条历史保留独立摘要，读回时核对正文和序号。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.6",
+        updatedAt = "",
+        summary = "逐行核对安卓压力验收数据和保存回执",
+        sections = listOf(AndroidUpdateSection("历史与保存验收", listOf(
+            "五十万及一百万条历史分别使用独立内容和 SHA-256，在设备上逐行比对。创建页面和目录要求在八秒内同时获得界面与 SQLite 回执。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.5",
+        updatedAt = "",
+        summary = "缩短缺少摘要时的大型历史库恢复路径",
+        sections = listOf(AndroidUpdateSection("启动恢复", listOf(
+            "先将可识别的缺摘要历史行连同原文保存在隔离区，再完整校验当前快照和剩余历史。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.4",
+        updatedAt = "",
+        summary = "恢复十万条历史记录的独立存储验收",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "签名工作流分别运行十万条和五十万条 SQLite 历史迁移，各自验证数据库物理缩减、重新打开后的逐条恢复和完整性。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.3",
+        updatedAt = "",
+        summary = "修正 Word 和 PDF 另存验收中的系统按钮识别",
+        sections = listOf(AndroidUpdateSection("文档验收", listOf(
+            "核对系统文件选择器和目标文件名，通过系统保存按钮另存文档，再读回文件核对内容。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.2",
+        updatedAt = "",
+        summary = "恢复 Linux 上的共享核心构建与安卓回归测试",
+        sections = listOf(AndroidUpdateSection("构建与验证", listOf(
+            "修复 Linux 编译隐私日志和旧库备份时的错误，安卓源码生成与 Word 回归可在云端执行。",
+            "新增旧格式备份回归，检查文件访问权限、保护模式和逐字节恢复。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.1",
+        updatedAt = "",
+        summary = "知识模块 Word 格式阅读",
+        sections = listOf(AndroidUpdateSection("知识模块", listOf(
+            "默认打开格式预览，支持段落与字符样式、表格和常见内嵌图片。",
+            "正文编辑与格式预览分离，原始文件不改写。复杂排版仍有兼容限制。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.132",
+        updatedAt = "",
+        summary = "修复安卓模拟器存储验收的设备连接中断",
+        sections = listOf(AndroidUpdateSection("安卓验收", listOf(
+            "仅在测试准备阶段恢复 ADB 连接，并实际核对 root UID。",
+            "不重放应用写入，不降低原有存储与保存验收门槛。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.131",
+        updatedAt = "",
+        summary = "修复 Word PDF 分享导致的正式版编译失败",
+        sections = listOf(AndroidUpdateSection("知识模块", listOf(
+            "在界面组合阶段解析 PDF 分享标题，点击回调只使用已解析的字符串。",
+            "保留 PDF 预览、分享权限及原有模拟器验收门槛。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.130",
+        updatedAt = "",
+        summary = "修复 GitHub 模拟器启动验收命令",
+        sections = listOf(AndroidUpdateSection("安卓验收", listOf(
+            "修正安装后被跨行条件中断的启动流程。",
+            "签名前逐行检查命令并回放同一失败样例。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.129",
+        updatedAt = "",
+        summary = "在应用内预览 Word 正文 PDF",
+        sections = listOf(AndroidUpdateSection("Word 与 PDF", listOf(
+            "生成正文 PDF 后可直接预览、翻页和保存。",
+            "保存并核对文件后，可从预览界面分享。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.128",
+        updatedAt = "",
+        summary = "在知识页内打开 Word 附件",
+        sections = listOf(AndroidUpdateSection("知识页", listOf(
+            "从知识页的 Word 文件卡进入应用内阅读，可修改支持的段落并保留格式另存。",
+            "离线校验附件后读取，原知识页附件保持原样。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.127",
+        updatedAt = "",
+        summary = "短暂写锁竞争时恢复保存",
+        sections = listOf(AndroidUpdateSection("本地保存", listOf(
+            "后台打开写事务遇到短暂的 SQLite 外部写锁时，重新尝试进入事务一次。",
+            "写入和确认由同一个事务完成，模拟器会记录争用结束后的保存结果。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.126",
+        updatedAt = "",
+        summary = "复用知识目录界面",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "切换文件夹时复用目录列表界面，由已有标题图层完成位移。",
+            "排序、滚动和 Word 会话按工作区与文件夹管理。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.125",
+        updatedAt = "",
+        summary = "提高连续按键压测密度",
+        sections = listOf(AndroidUpdateSection("输入验收", listOf(
+            "模拟器用一条同步输入命令发送全部连续按键，每个键短按一毫秒后释放。",
+            "按键次数、正文逐字核对、八秒门槛和强停重启验收照常执行。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.124",
+        updatedAt = "",
+        summary = "整理知识目录操作区",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "两个新建按钮等宽排列，Word、管理和设置集中在下方。",
+            "当前文件夹只在标题中显示，空目录减少重复图标，补齐 Word 和设置的界面翻译。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.123",
+        updatedAt = "",
+        summary = "验收 Word 文件的实际编辑和导出",
+        sections = listOf(AndroidUpdateSection("Word", listOf(
+            "使用 Android 模拟器的文件选择器打开 Word，修改标题，另存并重开副本。",
+            "校验原件、样式及表格，再用独立阅读器核对多页 PDF 的中英文正文。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.122",
+        updatedAt = "",
+        summary = "Word 段落保留格式另存",
+        sections = listOf(AndroidUpdateSection("Word", listOf(
+            "在知识目录打开 Word 后，可修改标记的段落，并保留原格式另存为副本。",
+            "只替换选中段落的文字，其余文档部件随副本保留。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.121",
+        updatedAt = "",
+        summary = "减轻知识目录导航的绘制负担",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "进入和返回文件夹时复用目录外框，只在绘制时移动标题，减少额外渲染层。",
+            "目录列表和操作按钮固定在原位，动效继续由真实模拟器验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.120",
+        updatedAt = "",
+        summary = "输入分发双边界取证",
+        sections = listOf(AndroidUpdateSection("输入完整性", listOf(
+            "模拟器增加 Activity 数字按键入口与正文焦点区间计数，区分窗口入口和编辑器入口。",
+            "仅记录聚合数量，不记录文字或单键内容，不消耗或重放事件，原压力测试门槛不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.119",
+        updatedAt = "",
+        summary = "修复 Android 完整生成流程回归验收",
+        sections = listOf(AndroidUpdateSection("构建验收", listOf(
+            "实时草稿断言移入实际发布生成流水线，直接核验最终编辑器的正文、文件夹、置顶及回执判断。",
+            "保留原编辑行为、数据安全和模拟器验收标准，修复早期测试夹具缺少后续生成阶段造成的构建阻塞。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.118",
+        updatedAt = "",
+        summary = "实时文档草稿统一捕获",
+        sections = listOf(AndroidUpdateSection("知识编辑", listOf(
+            "自动保存与显式文档操作使用同一实时草稿捕获逻辑，纳入最新正文、文件夹及置顶属性。",
+            "保存回执核对捕获对象的文件夹，不再与旧基础记录比较；不降低输入及保存验收门槛。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.117",
+        updatedAt = "",
+        summary = "Word 正文一键转 PDF",
+        sections = listOf(AndroidUpdateSection("知识文档", listOf(
+            "预览或编辑的正文可直接导出 A4 PDF；Rust 通过 JNI 使用 Android 字体排版和 PDF 接口。",
+            "按完整行分页、限制输出规模，统一另存和回读校验；不承诺原版式保真。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.116",
+        updatedAt = "",
+        summary = "知识目录 Word 纯文字副本编辑",
+        sections = listOf(AndroidUpdateSection("知识文档", listOf(
+            "在目录内打开 Word，编辑正文纯文字，通过系统文件选择器另存新的 DOCX 副本。",
+            "Rust 生成及重新解析校验，目标文件逐字节回读；不覆盖原件，不承诺布局保真。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.115",
+        updatedAt = "",
+        summary = "知识目录行绘制层合并",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "普通目录行使用同一缓存绘制作用域完成圆角背景、内容裁剪和边框，不再套用独立 Surface。",
+            "保留点击反馈、拖动排序、权限、布局和方向动效；原始动效验收门槛不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.114",
+        updatedAt = "",
+        summary = "历史架构保护索引稀疏化",
+        sections = listOf(AndroidUpdateSection("存储恢复", listOf(
+            "新迁移仅将未知和高于固定兼容下限的历史架构加入保护索引，既有全量索引保持不变。",
+            "数据库版本提升至10；正常历史存在性仍走完整编码索引，原恢复、未来架构保护及验收门槛不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.113",
+        updatedAt = "",
+        summary = "连续输入物理按键路径对照验收",
+        sections = listOf(AndroidUpdateSection("验收", listOf(
+            "快速输入使用逐键生成事件的系统物理按键路径对照，保留全部输入轮次、立即退出及完整持久化验证。",
+            "记录输入注入耗时和失败后的系统分发日志；不补写、重试或降低验收标准。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.112",
+        updatedAt = "",
+        summary = "历史架构异常预检与整数完整性",
+        sections = listOf(AndroidUpdateSection("存储恢复", listOf(
+            "利用现有索引发现未来版本历史时跳过必然失败的原生预扫描，仍走完整恢复流程。",
+            "原生扫描传递完整64位架构版本，避免32位截断。保持原始历史、完整恢复和保存保护。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.111",
+        updatedAt = "",
+        summary = "编辑输入边界取证与撤销快照修正",
+        sections = listOf(AndroidUpdateSection("知识编辑", listOf(
+            "修正撤销批次误捕获已经更新的正文；使用上一份已提交正文构建撤销快照。",
+            "模拟器退出时仅记录数字物理按键总数，不记录按键值或正文；原极限验收不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.110",
+        updatedAt = "",
+        summary = "快速正文输入状态读取优化",
+        sections = listOf(AndroidUpdateSection("知识编辑", listOf(
+            "正文输入组件直接读取最新字段状态，减少父列表传递旧字段快照的风险；Markdown 派生状态跨普通输入复用。",
+            "保留原输入事件、选区、组合输入、保存门槛和百万条极限验收，字符丢失根因及改善幅度待模拟器复验。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.109",
+        updatedAt = "",
+        summary = "消除空目录与单项目录的无效排序读取",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "空目录或只有一个子项时不读取本机排序，也不闪现排序加载状态；原有排序记录不删除。",
+            "目录重新具有多个子项时重新读取真实排序，成功前禁止拖动排序。保留现有动效与验收标准。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.108",
+        updatedAt = "",
+        summary = "知识目录动效与操作区域分离",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "保留方向性的标题滑入动画，档案卡片背景、操作按钮、目录列表及拖动坐标不参与位移。",
+            "减少动画层绘制范围并保留原模拟器帧预算，实际改善幅度待验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.107",
+        updatedAt = "",
+        summary = "极限退出保存失败证据补全",
+        sections = listOf(AndroidUpdateSection("验收", listOf(
+            "Rust 模拟器探针记录正文等值核验和界面保存状态，并在失败后独立读取合成测试页面的正文长度及字节。",
+            "保留八秒门槛、百万条历史及90次连续输入；此版不宣称生产保存逻辑已修复。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.106",
+        updatedAt = "",
+        summary = "降低重复旧历史载荷验证开销",
+        sections = listOf(AndroidUpdateSection("启动性能", listOf(
+            "Rust 对未封印旧历史仅在完整字节相等且先前已验证时复用摘要，单线程缓存上限256KiB。",
+            "每条记录仍检查实际内容、适用的封印与版本；索引迁移耗时和真实模拟器效果待验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.105",
+        updatedAt = "",
+        summary = "极限保存独立验收观察优化",
+        sections = listOf(AndroidUpdateSection("验收", listOf(
+            "Rust 模拟器探针使用只读 SQLite 连接核验完整正文，失败时公开独立界面及数据库观察耗时。",
+            "保留八秒门槛与真实界面、正文一致性要求；本次未修改生产保存逻辑。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.104",
+        updatedAt = "",
+        summary = "跨端长图导出回执修复候选",
+        sections = listOf(AndroidUpdateSection("跨端兼容", listOf(
+            "Windows 长图渲染结果保留在隔离页面，IPC 丢失时通过独立回执通道读取，超限立即失败。",
+            "Android 保存与动效验收仍待通过；本次不改变 Android 保存逻辑和 Windows 同步服务身份。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.103",
+        updatedAt = "",
+        summary = "减少只读快照游标的写锁竞争",
+        sections = listOf(AndroidUpdateSection("本地存储", listOf(
+            "API 35及以上的只读备份和隔离快照读取使用固定只读事务，不再额外预留写事务。",
+            "已有写事务原样复用，旧版安卓回退策略保留；极限保存和签名模拟器验收待执行。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.102",
+        updatedAt = "",
+        summary = "修复历史存储生成器耦合",
+        sections = listOf(AndroidUpdateSection("本地存储", listOf(
+            "历史压缩源行与回读直接使用统一的事务固定读取接口，不再依赖下游生成器替换旧 SQL 文本。",
+            "现有生产生成链路回归增加读取接口断言；签名构建及模拟器验收待执行。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.101",
+        updatedAt = "",
+        summary = "取消密钥变化触发的历史全表更新",
+        sections = listOf(AndroidUpdateSection("本地存储", listOf(
+            "旧密钥历史按工作区和持久游标后台逐条重新封装，不重置历史表。",
+            "原始数据校验不变，新增50万行索引寻址、工作区隔离与事务回滚测试，待构建验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.100",
+        updatedAt = "",
+        summary = "修复历史压缩生成器冲突",
+        sections = listOf(AndroidUpdateSection("本地存储", listOf(
+            "历史压缩由单一生成器负责，在已验证的后台事务内每次处理一条记录，不在启动读取路径执行。",
+            "保留原始数据校验及事务提交后游标推进；密钥变化时的全表更新仍待优化。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.99",
+        updatedAt = "",
+        summary = "限制历史迁移单次工作量",
+        sections = listOf(AndroidUpdateSection("本地存储", listOf(
+            "每次读取前最多尝试四条待压缩历史记录，按工作区继续处理，避免一次读取耗尽迁移队列。",
+            "保留原有数据校验；分块格式未启用，尚待模拟器和极限压力验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.98",
+        updatedAt = "",
+        summary = "Word 内部关系目标安全校验",
+        sections = listOf(AndroidUpdateSection("知识文档", listOf(
+            "拒绝伪装为内部关系的外部地址、缺失目标和含歧义编码的目标，保留合法相对路径。",
+            "此为离线文档安全基础修复，尚未提供保真编辑或 PDF 转换。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.97",
+        updatedAt = "",
+        summary = "知识内嵌子项绘制负载优化",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "移除正文内嵌子项独立按压缩放图层，使用与普通目录行一致的原生触控反馈，保留页面主导航动画及权限判断。",
+            "真实模拟器绘制性能仍须验收，原有帧耗时、保存和存储门槛不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.96",
+        updatedAt = "",
+        summary = "Word 外部关系安全校验",
+        sections = listOf(AndroidUpdateSection("知识文档", listOf(
+            "Rust 离线预览检查所有 OOXML 关系部件，拒绝外部关系及不合法关系 XML，并限制单部件与累计解压大小。",
+            "仍为临时只读文字预览，编辑、持久附件、PDF 和双模拟器验收尚未完成。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.95",
+        updatedAt = "",
+        summary = "知识目录内 Word 只读正文预览",
+        sections = listOf(AndroidUpdateSection("知识文档", listOf(
+            "接入系统 DOCX 文件选择与 Rust 离线正文预览，后台读取，有界解析，不修改原文件。",
+            "当前仅为临时只读文字预览，不保存附件，不支持完整排版、编辑或 PDF。需签名模拟器验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.94",
+        updatedAt = "",
+        summary = "知识 Word 离线正文预览内核",
+        sections = listOf(AndroidUpdateSection("知识文档", listOf(
+            "新增 Rust DOCX 正文解析内核，保留段落、换行、制表符和 Unicode，限定 ZIP 体积、条目、解压及 XML 深度。",
+            "宏与嵌入对象拒绝打开，外部链接不访问，原文件不改写；目前尚未接入知识页界面，不支持格式保真编辑或 PDF 导出。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.93",
+        updatedAt = "",
+        summary = "只读备份历史固定事务校验",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "Android API 35及以上的只读历史备份游标使用原生只读事务，允许固定快照内认证分块清单，不为验证而打开写权限。",
+            "旧系统仍拒绝未获固定事务保护的分块标记；生产迁移未启用，备份复制与隐私重写仍待接通。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.92",
+        updatedAt = "",
+        summary = "启动流式历史分块认证",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "API 35 及以上启动流式扫描识别精确分块标记，在固定 SQLite 线程内恢复并认证正文，再提交原生校验。",
+            "旧版启动批次兼容精确历史表扫描名称；普通历史格式及缓冲池路径保留，生产迁移标记尚未启用。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.91",
+        updatedAt = "",
+        summary = "历史分块清单与快照读取路径接入",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "快照读取与分块事务回读共用固定数据库事务及原始行认证信息，拒绝损坏、越界或缺失清单。",
+            "旧历史格式不变，尚未启用分块标记发布；启动流式校验、备份及隐私重写仍需完整接通。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.90",
+        updatedAt = "",
+        summary = "历史原始正文与固定事务读取校验",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "分块暂存前读取并核对原始历史行的实际正文，防止只凭元数据接受已损坏或变化的源记录。",
+            "宿主 SQLite 恢复在同一个读取事务内完成，迁移复用已读取的原始行；生产迁移仍未启用。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.89",
+        updatedAt = "",
+        summary = "历史分块事务写入适配",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "补齐 Android SQLite 同事务分块、清单写入及原始内容回读校验，限定工作区和历史行。",
+            "当前保留原历史格式，尚未开启生产迁移，待全部读取、备份及隐私路径兼容后启用。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.88",
+        updatedAt = "",
+        summary = "知识目录排序范围复用父级校验",
+        sections = listOf(AndroidUpdateSection("目录性能", listOf(
+            "同级页面共享父级路径校验，减少进入目录和拖动排序时的重复路径遍历与对象分配。",
+            "保留工作区、权限、损坏路径、循环保护及排序一致性检查。实际动效性能须经签名模拟器复验。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.87",
+        updatedAt = "",
+        summary = "正文退出验收并行取证与历史信封前置校验",
+        sections = listOf(AndroidUpdateSection("保存可靠性", listOf(
+            "真实退出后并行读取新鲜界面与 SQLite 完整正文，保留八秒总门槛、真实导航和重启逐字验收。",
+            "Rust 快照校验先拒绝格式错误的非旧版信封，避免对无效历史执行大载荷哈希。产品保存延迟及生产分块迁移仍需实际验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.86",
+        updatedAt = "",
+        summary = "历史分块恢复的有界内存与异常清单校验",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "按已核验分块逐步扩展恢复缓冲区，避免根据未核验的大清单一次性分配全部内存。",
+            "发现剩余分块不可能恢复声明长度时立即拒绝，保留完整摘要、原文与账户隔离校验。生产迁移及模拟器验收仍未完成。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.85",
+        updatedAt = "",
+        summary = "知识正文连续输入与光标滚动竞争优化",
+        sections = listOf(AndroidUpdateSection("输入稳定性", listOf(
+            "合并短时间连续光标滚动请求，过期文本、选区及视口不再触发滚动。",
+            "按当前编辑状态核验退格合并，拒绝已经删除的文本块的迟到输入。真实模拟器极限逐字验收门槛不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.84",
+        updatedAt = "",
+        summary = "修复历史分块稳定版 Rust 编译回归",
+        sections = listOf(AndroidUpdateSection("构建可靠性", listOf(
+            "使用稳定版 Rust 支持的常量整数扩展，保留分块边界、摘要及写入计划格式。",
+            "沿用完整压力验收及原有数据格式，尚未启用生产分块迁移。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.83",
+        updatedAt = "",
+        summary = "历史分块恢复接入与计划内存优化",
+        sections = listOf(AndroidUpdateSection("历史存储", listOf(
+            "补齐限定工作区及固定 SQLite 事务的原生分块恢复读取接口，保留摘要及完整原文验证。",
+            "分块计算预制查找表，写入计划单缓冲构造。旧生产数据格式不变，尚未启用分块迁移。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.82",
+        updatedAt = "",
+        summary = "便签原文光标滚动与输入稳定性",
+        sections = listOf(AndroidUpdateSection("输入稳定性", listOf(
+            "原文输入不再每次按键直接发起滚动，改由可取消的布局任务处理。",
+            "仅使用与当前原文完全一致的布局计算光标位置，避免旧布局及延时重复滚动干扰输入。仍需签名模拟器逐字与持久化验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.81",
+        updatedAt = "",
+        summary = "保存验收观测链路与重启逐字校验",
+        sections = listOf(AndroidUpdateSection("验收可靠性", listOf(
+            "真实无障碍树采集使用一次受检设备命令，仍要求删除旧文件、重新生成及完整读取。",
+            "重启后复用保存时的完整正文及块数相等校验，拒绝仅包含预期子串的错误数据。8秒门槛不变，仍需签名模拟器复验。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.80",
+        updatedAt = "",
+        summary = "历史分块清单异常长度前置校验",
+        sections = listOf(AndroidUpdateSection("存储安全", listOf(
+            "统一原文长度和分块数量的上下界校验，拒绝不可能恢复的损坏清单，避免先申请大块内存或读取分块。",
+            "不改变合法历史的格式、内容或校验摘要；增加失败路径和边界回归，仍须完整签名模拟器验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.79",
+        updatedAt = "",
+        summary = "便签原文输入与退出草稿状态优化",
+        sections = listOf(AndroidUpdateSection("便签输入", listOf(
+            "便签原文关闭键盘自动纠错，普通输入先更新文本及选区、组合状态再安排草稿写入，保留撤销记录。",
+            "退出保留草稿直接读取实时编辑状态而非上一次重组的快照。原有逐字校验、写入竞争、换行及重启验收门槛不变，仍须签名模拟器复验。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.78",
+        updatedAt = "",
+        summary = "优化百万条历史重启异常预检",
+        sections = listOf(AndroidUpdateSection("存储恢复", listOf(
+            "将可证明缺摘要的有界最近历史预检由64条扩大至256条，覆盖密集保存后仍保留的异常记录，避免已知必然失败的重复原生预扫描。",
+            "只在明确找到异常时进入原有完整恢复，不授予任何验证回执，不修改或删除历史记录；新增旧窗口漏检回放，仍须百万条签名模拟器复验。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.77",
+        updatedAt = "",
+        summary = "强化五十万条历史物理迁移验收",
+        sections = listOf(AndroidUpdateSection("存储验收", listOf(
+            "独立 SQLite 压力门禁由十万条提升到五十万条，保持每条完整正文、逐事务迁移、物理空间回收及重新打开数据库后逐条字节验证。",
+            "保留十万条与2500条回归入口，磁盘不足直接失败，禁止缩减数据；安卓真机模拟器保存与动效门槛不变。本版本仍需实际验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.76",
+        updatedAt = "",
+        summary = "减少知识目录导航的裁剪绘制开销",
+        sections = listOf(AndroidUpdateSection("知识目录", listOf(
+            "目录卡片直接绘制圆角底色和边线，移除动作区外层不必要的形状裁剪，保留方向性弹簧、按钮权限、排序及导航。",
+            "本次针对实际模拟器慢绘制统计优化，是否达到帧耗时门槛以新签名包复测为准。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.75",
+        updatedAt = "",
+        summary = "修复附件编辑器生成阶段冲突",
+        sections = listOf(AndroidUpdateSection("构建与验收", listOf(
+            "附件说明与插入段落入口由同一生成阶段统一处理，避免前置改写破坏后续定位。保留唯一锚点及原有插入、焦点和数据保护逻辑。",
+            "完整生产源码生成和签名模拟器验收仍需通过。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.74",
+        updatedAt = "",
+        summary = "修复文件上传生成及身份验收定位",
+        sections = listOf(AndroidUpdateSection("构建与验收", listOf(
+            "文件导入失败提示匹配稳定参数而非本地化调用名称，保留严格唯一定位；新增提示使用本地化接口。",
+            "身份保护仪器测试按路径选择，保留原有安全断言。签名构建、模拟器及附件验收仍需通过。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.73",
+        updatedAt = "",
+        summary = "普通知识块上传文件候选",
+        sections = listOf(AndroidUpdateSection("知识附件", listOf(
+            "普通未加密知识页插入菜单新增上传文件，沿用现有附件引用块、工作区隔离和历史引用机制，提供文件名卡片与校验后外部应用打开。",
+            "每批最多6个、单件16 MiB；结构化页面、加密页面和独立文件夹上传入口、内置播放器、Word 编辑和转 PDF 尚未完成。需签名模拟器验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.72",
+        updatedAt = "",
+        summary = "知识文件通用存储底层",
+        sections = listOf(AndroidUpdateSection("知识附件", listOf(
+            "新增内部通用文件导入路径，区分文件、视频、音频和图片，复用流式摘要、独立文件及恢复日志，不改变图片校验。",
+            "本轮仅完成存储基础候选，尚未开放页面、文件夹或块上传入口；保留现有16 MiB同步上限，新增仪器测试待执行。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.71",
+        updatedAt = "",
+        summary = "便签输入线程移除同步草稿构建",
+        sections = listOf(AndroidUpdateSection("便签保存", listOf(
+            "输入事件仅捕获当时的标题、正文、格式、附件及属性，将草稿文档构建移到原有后台日志任务的写锁内，减少逐字输入期间的同步工作。",
+            "保留原有序列保护、退出持久化和完整字符验收；实际丢字是否消除仍需签名模拟器复测。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.70",
+        updatedAt = "",
+        summary = "旧库启动增加有界异常摘要预检",
+        sections = listOf(AndroidUpdateSection("存储恢复", listOf(
+            "旧库没有可选摘要索引时，通过既有工作区时间索引检查最多64条近期历史；发现缺失摘要则直接进入完整恢复，不重复执行已知必败的原生预扫描。",
+            "未命中或查询失败不授予任何校验回执，保留原有完整校验、隔离和600秒恢复门槛，实际改善仍需双模拟器验证。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.69",
+        updatedAt = "",
+        summary = "减少知识目录条目重复渲染容器",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "普通目录条目保留单层圆角纸质卡片，直接排布图标、标题、说明和操作区，不再嵌套透明列表容器。",
+            "保留点击限制、拖拽、法律设置与原有帧耗时验收门槛，实际帧率仍需模拟器复测。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.68",
+        updatedAt = "",
+        summary = "新建标题逐段输入及焦点完整性验收",
+        sections = listOf(AndroidUpdateSection("知识验收", listOf(
+            "模拟器创建页面和文件夹时逐段核对聚焦输入框的完整标题，不以回车代替显式确认。",
+            "输入异常立即保留证据，不补写或放宽保存、持久化、压力测试门槛；仍需双模拟器复验。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.67",
+        updatedAt = "",
+        summary = "历史恢复预检避开必然失败的重复全量扫描",
+        sections = listOf(AndroidUpdateSection("存储维护", listOf(
+            "索引证实历史行缺少正文摘要时，启动直接进入既有完整恢复流程，不再先重复扫描百万条数据后才失败；不生成原生校验回执。",
+            "Rust 验证器在哈希前拒绝无效摘要格式，原正文校验、账户隔离和旧历史恢复规则不变。仍需双模拟器复验。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.66",
+        updatedAt = "",
+        summary = "历史分块原生恢复与账户隔离校验",
+        sections = listOf(AndroidUpdateSection("存储维护", listOf(
+            "新增 Rust 原生分块恢复接口，按原历史行工作区读取分块，校验清单长度、每块摘要、完整正文及原封签；SQLite 历史迁移验收共用该恢复逻辑。",
+            "生产数据库适配器尚未接通，不替换真实用户旧历史；仍需 Android 双模拟器迁移及极限验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.65",
+        updatedAt = "",
+        summary = "防止旧保存回执覆盖新输入并加强正文验收",
+        sections = listOf(AndroidUpdateSection("知识保存", listOf(
+            "正文和标题变更在输入事件内使旧保存回执失效；自动保存回执再次比较实际编辑内容，避免旧回执显示已保存。",
+            "真实模拟器正文验收改用完整正文相等校验，记录退出时无障碍读取和SQLite读回各自耗时；仍保留8秒门槛。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.64",
+        updatedAt = "",
+        summary = "接通Android历史分块原生编码接口并降低目录绘制开销",
+        sections = listOf(
+            AndroidUpdateSection("存储维护", listOf(
+                "Rust原生接口校验旧历史行摘要及封签后输出有界分块计划；拒绝损坏、跨工作区封签、未来版本及未封签输入。暂未替换生产历史行。"
+            )),
+            AndroidUpdateSection("知识动效", listOf(
+                "平移资料卡采用保留绘制层，取消强制离屏渲染；保留弹簧动画、单一资料卡移动及真实帧预算，待模拟器验证。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.63",
+        updatedAt = "",
+        summary = "历史迁移恢复增加十万条极限验收",
+        sections = listOf(AndroidUpdateSection("存储维护", listOf(
+            "保留2500条回归，新增独立十万条已封签历史的逐条迁移、物理回收、重开及逐字节恢复校验，禁止抽样或降负载。",
+            "宿主SQLite极限验收尚待实测，不代表Android生产迁移完成。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.62",
+        updatedAt = "",
+        summary = "存储整理增加真实阶段进度条并修复SQLite构建阻塞",
+        sections = listOf(AndroidUpdateSection("存储维护", listOf(
+            "显示准备、日志检查点、测量空闲页、数据库重写、最终检查点及复测；切换页面不丢状态，不伪造百分比，区分零回收与失败。",
+            "迁移契约使用当前SQLite依赖支持的整数与语句接口；旧库去重仍未接入生产数据库。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.61",
+        updatedAt = "",
+        summary = "新增真实SQLite历史迁移与物理回收契约测试",
+        sections = listOf(AndroidUpdateSection("存储维护", listOf(
+            "按工作区隔离分块，旧行独立校验与回读成功后才在同一事务发布；失败回滚，重复迁移不重复写入。",
+            "2500条完整旧历史逐条迁移、物理回收、重启逐条验证；当前为桌面SQLite契约，尚未接入Android生产数据库。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.60",
+        updatedAt = "",
+        summary = "新增无损历史分块编码基础及过期分享缓存清理",
+        sections = listOf(AndroidUpdateSection("存储维护", listOf(
+            "只回收超过七天、可重新生成的知识页分享PNG/HTML缓存；不触及正文、附件、拍摄暂存或永久导出。",
+            "新增内容寻址分块编码、逐块与全文SHA-256校验、2500轮固定正文历史回放测试；尚未接入SQLite生产迁移，不宣称旧库已缩小。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.59",
+        updatedAt = "",
+        summary = "修复后台历史压缩任务提前退出并加入独立存储增长验收",
+        sections = listOf(AndroidUpdateSection("存储维护", listOf(
+            "切换工作区后重新定位压缩队列；暂时无法取得安全校验或发生异常时延后重试，不丢弃历史。",
+            "API35/36 独立执行固定长度正文2500轮编辑保存并采集磁盘分项、SQLite页和真实保存回执。尚待实机证据，未宣称膨胀已修复。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.58",
+        updatedAt = "",
+        summary = "修复签名构建前的独立模拟器探针编译阻塞",
+        sections = listOf(AndroidUpdateSection("验收基础设施", listOf(
+            "保存探针仅引用运行时分块数字输入类型；正文与长图探针仅引用编译期固定数字标记，两者共用纯数字校验。",
+            "保留严格警告检查和历史负载、保存时限、真实模拟器门禁；本版仍需重新签名构建和完整验收。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.57",
+        updatedAt = "",
+        summary = "修复知识目录动效绘制与模拟器验收误判",
+        sections = listOf(
+            AndroidUpdateSection("知识目录渲染", listOf(
+                "导航动画由 KnowledgeDirectoryMotion 持有，离屏合成仅作用于资料卡，目录列表和触控坐标保持静止。",
+                "移除重复视口裁剪；知识场景底部导航取消阴影、环境背景与脉冲重绘，保留原有弹簧参数。"
+            )),
+            AndroidUpdateSection("验收可靠性", listOf(
+                "分享长图按连续一级标题、二级标题和正文序列识别，兼容前置段落换行，不再使用固定图像行号。",
+                "便签长文本按10位数字块节奏输入，并逐行校验实际输入；不自动补字，不放宽保存时限。",
+                "保留API35/36、50万/100万历史负载、SQLite竞争、强制退出和重启恢复验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.56",
+        updatedAt = "",
+        summary = "修复文档输入法自动纠错误判",
+        sections = listOf(
+            AndroidUpdateSection("文档输入验收", listOf(
+                "正文标题、段落、连续输入和退出保存标记统一使用编译期约束的数字文本，避免输入法自动插入空格或改写大小写。",
+                "文档输入探针与分享导出探针共用同一组正文标记，继续核验 Enter、区块位置、SQLite 保存回执及重启后的正文完整性。",
+                "新增 Rust 回归测试重放历史 CamelCase 和自然短语纠错，不放宽保存时限、历史负载或模拟器验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.55",
+        updatedAt = "",
+        summary = "隔离并提前编译安卓模拟器验收探针",
+        sections = listOf(
+            AndroidUpdateSection("验收稳定性", listOf(
+                "AI对话探针与多语言导航探针使用各自独立的Rust文本辅助模块，避免不同二进制共享未使用函数。",
+                "签名前逐个以warnings-as-errors模式编译动效、AI、多语言、保存和正文输入探针。",
+                "正文标题输入采用带空格的自然短语，避免API 36输入法自动纠正CamelCase后造成标题仍可见却被误判丢失。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.54",
+        updatedAt = "",
+        summary = "修复子页退出保存压力测试的系统返回操作",
+        sections = listOf(
+            AndroidUpdateSection("保存验收", listOf(
+                "第一次系统返回只收起输入法，探针随后发送第二次系统返回以真实退出子页编辑器。",
+                "不再依赖界面中不存在的工具栏返回按钮，退出后继续验证父目录、正文内容和持久化回执。",
+                "将系统返回状态转换固化为签名前 Rust 回归测试，防止再次把未触发退出误报为保存超时。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.53",
+        updatedAt = "",
+        summary = "修复日文知识导航标签模拟器验收误判",
+        sections = listOf(
+            AndroidUpdateSection("多语言验收", listOf(
+                "日文模拟器实际显示知識，与目录词条ナレッジ表达同一导航入口。",
+                "探针同时接受目录标准词条和已由真实无障碍树证明的日文等价标签，并保留实际匹配值。",
+                "通过签名前 Rust 回归测试回放 API 35 与 API 36 的历史失败，不放宽其他语言的精确匹配。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.52",
+        updatedAt = "",
+        summary = "修复中英文输入区验收回归测试编译问题",
+        sections = listOf(
+            AndroidUpdateSection("模拟器验收", listOf(
+                "保留输入框与图片入口的中英文识别规则。",
+                "将英文占位符标签纳入 Rust 历史失败回放，确保警告即错误的签名前检查通过。",
+                "本版仅修复验收契约编译问题，不改变应用正文保存和队列逻辑。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.51",
+        updatedAt = "",
+        summary = "修复知识动效与 AI 输入区模拟器验收误判",
+        sections = listOf(
+            AndroidUpdateSection("模拟器验收", listOf(
+                "知识动效探针只验证目录进入、返回、重新进入、录屏和独立帧耗时，不再把法律风险排除设置作为动效前置条件。",
+                "AI 输入区验收同时识别中文和英语提示，按模拟器实际显示的输入框与图片入口判断可见性。",
+                "将历史误判固化为签名前 Rust 回归测试，避免无关设置变化或语言差异阻断核心验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.50",
+        updatedAt = "",
+        summary = "统一安卓候选版本来源与发布记录校验",
+        sections = listOf(
+            AndroidUpdateSection("构建来源", listOf(
+                "Android版本号只读取当前构建提交中的app/build.gradle，分支名、PR标题和合并状态不参与版本选择。",
+                "候选APK文件名、Gradle版本身份、不可覆盖的候选标签和完整构建提交SHA必须一致。",
+                "发布索引首项必须与当前版本同步，缺少对应更新说明时在签名前拒绝构建。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.49",
+        updatedAt = "",
+        summary = "降低历史快照写入占用并提供无损存储整理",
+        sections = listOf(
+            AndroidUpdateSection("本机存储", listOf(
+                "2 Mi字符以内的历史快照在事务内直接写入认证压缩表示或原始数据，避免先分配完整原始历史记录。",
+                "我的页面新增存储整理，回收SQLite空闲页并检查点WAL，显示实际整理前后数据库占用，不删除正文、版本、附件或隔离数据。",
+                "整理须明确操作、有足够磁盘空间且不与前序写入冲突；尚待模拟器验证，非中文新增文案暂以英语显示。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.48",
+        updatedAt = "",
+        summary = "补齐多语言系统界面翻译及最终生成入口",
+        sections = listOf(
+            AndroidUpdateSection("多语言", listOf(
+                "最终界面生成统一接入翻译适配器，补齐十种非中文语言的目录、问答、工作台和保存提示核心词条。",
+                "已知界面词条缺少本语种时回退英语，保留既有译文和用户正文，不对存储内容进行替换。",
+                "增加十种非中文语言的实际模拟器切换与目录文案验收；动态文案及全界面覆盖仍待进一步审查。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.47",
+        updatedAt = "",
+        summary = "缩小知识目录导航动画的渲染范围",
+        sections = listOf(
+            AndroidUpdateSection("知识目录", listOf(
+                "导航时仅移动档案卡片，保持列表、滚动区域和拖拽坐标稳定，保留进退方向与弹簧动效。",
+                "继续使用同一实时目录、工作区和返回权限保护，不修改帧率验收标准。",
+                "百万条恢复在上版双系统低于600秒，极限退出与字符完整性问题仍未解决；本版待实际模拟器验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.46",
+        updatedAt = "",
+        summary = "细分百万条连续编辑后退出保存的实际耗时",
+        sections = listOf(
+            AndroidUpdateSection("知识保存", listOf(
+                "记录退出请求、持久化回执和导航发出三个阶段，不改变原有保存队列、工作区保护和持久化条件。",
+                "极限测试识别真实可见的文本或描述返回按钮，禁止点击目录或隐藏的过渡节点，并保留独立的应用回执日志。",
+                "百万条历史恢复已在前两版实测低于600秒，退出保存8秒和动效标准仍未通过；本版尚待真实模拟器复验。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.45",
+        updatedAt = "",
+        summary = "统一模拟器实时界面证据，阻断旧界面误判",
+        sections = listOf(
+            AndroidUpdateSection("验收可靠性", listOf(
+                "问答、正文编辑、知识导航、保存与便签探针共用Rust实时层级读取器；先删除旧文件，只读取成功生成的完整XML。",
+                "增加历史读取失败回放，不重复发送点击或键盘事件，不降低现有验收阈值。",
+                "本轮仅修复验收证据链，不宣称标题丢失、问答入口或动效问题已解决，继承V9数据库迁移优化。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.44",
+        updatedAt = "",
+        summary = "重构历史索引迁移，保留完整校验与本地保存保护",
+        sections = listOf(
+            AndroidUpdateSection("启动恢复", listOf(
+                "数据库升级到v9；旧库建立只覆盖工作区和数据版本的轻量索引，不同步构建需要读取大量正文溢出页的完整头部索引。",
+                "旧库缺少完整索引时，非空历史仍走完整校验；本地写入必须检查未知和未来版本，已有完整索引不删除。",
+                "保留全部历史、原签名、50万和百万条压测、600秒恢复及8秒保存时限；旧库后续冷启动仍可能较慢，实际收益待模拟器验证。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.43",
+        updatedAt = "",
+        summary = "优化百万条历史索引迁移的资源策略",
+        sections = listOf(
+            AndroidUpdateSection("启动恢复", listOf(
+                "针对百万条历史索引创建耗时接近600秒的问题，按设备内存预算调整临时缓存，并尝试系统支持的文件映射及排序线程提示。",
+                "记录SQLite实际采用的参数，迁移结束恢复原设置，不支持的提示保留原路径；强制索引创建和历史完整性校验保持不变。",
+                "原签名、50万及百万条压力测试、600秒恢复和8秒保存门槛不变。本版优化效果仍需模拟器验证。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.42",
+        updatedAt = "",
+        summary = "减少知识目录图标绘制指令，保留导航动效验收标准",
+        sections = listOf(
+            AndroidUpdateSection("知识目录", listOf(
+                "根据3.0.2.41模拟器绘制指令过慢的证据，文件夹与纸张图标改用少量实体色路径和圆角面，保留档案式色彩与形状。",
+                "减少每个图标的梯度着色和重复描边，不修改导航弹簧、卡顿阈值、数据安全或百万条压测规模。",
+                "本版尚待实际模拟器复验，启动索引迁移、极限退出保存和API 36标题编辑问题仍需定位。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.41",
+        updatedAt = "",
+        summary = "减少知识目录导航主线程重复计算，补充动效瓶颈证据",
+        sections = listOf(
+            AndroidUpdateSection("知识目录", listOf(
+                "仅当实时数据与当前目录使用完全相同的快照时复用现有层级索引；实时数据变化时仍重新验证权限、目录和排序范围。",
+                "独立动效测试记录系统错过同步、主线程、输入、位图上传、绘制及帧截止时间计数，不改变原卡顿比例和P90时限。",
+                "保留原签名和双模拟器50万及百万条压力测试，本版尚待实际验证。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.40",
+        updatedAt = "",
+        summary = "修复AI问答输入框焦点监听生成依赖",
+        sections = listOf(
+            AndroidUpdateSection("构建与验收", listOf(
+                "Rust生成紧凑问答输入框时同步补齐焦点监听扩展导入，解决3.0.2.39签名构建的实际编译错误。",
+                "保留原有输入法焦点行为、对话布局、签名及双模拟器压力验收门槛。本版尚待编译与模拟器验证。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.39",
+        updatedAt = "",
+        summary = "重构普通AI问答阅读、输入、历史及整段保存布局",
+        sections = listOf(
+            AndroidUpdateSection("AI问答", listOf(
+                "紧凑顶栏保留历史、新对话和关闭，历史独立显示，不再与正文混排。",
+                "整段保存固定在对话顶部，输入与图片选择、发送合并，隐去重复保存按钮及常驻长说明。",
+                "保留实际发送范围预览、模型设置、图片隐私提示、原有授权与本地持久化边界。",
+                "加入API 35和36签名APK实际界面验收。本版尚待模拟器验证。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.38",
+        updatedAt = "",
+        summary = "修复正文组件生成边界，并将实际生成流程纳入构建前验收",
+        sections = listOf(
+            AndroidUpdateSection("构建与验收", listOf(
+                "正文输入提交回调仅依赖正文组件内部稳定的焦点参数，不再要求拖拽及图片插入之前的旧签名。",
+                "生产Android源码生成与Rust构建前回归共用同一入口，实际生成正文、便签及数据库代码后再允许进入签名构建。",
+                "保留逐字验证、原签名、五十万和百万条压力规模及原有保存、恢复和动效验收门槛。本版尚待实际模拟器验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.37",
+        updatedAt = "",
+        summary = "统一正文输入提交与光标证据，稳定输入法及跨平台验收",
+        sections = listOf(
+            AndroidUpdateSection("正文与验收", listOf(
+                "正文原文编辑关闭输入法自动纠错；焦点离开时由编辑状态所有者提交最新组合输入，不再回放组件上一帧的旧值。",
+                "真实光标位置成为追加输入的前置证据，不以盲发方向键代替已到末尾的证明，保留所有原文与SQLite检查。",
+                "Windows连续计时回归按同一投影时刻比较计时值，不扩大原容差；只读模拟器取证增加有限重试。",
+                "保留五十万及百万条双档、八秒保存、600秒恢复及动效门槛。本版尚待完整验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.36",
+        updatedAt = "",
+        summary = "改善百万历史迁移与完整认证的读取局部性",
+        sections = listOf(
+            AndroidUpdateSection("本地存储", listOf(
+                "完整历史认证按已有工作区与编码队列索引的递增记录顺序读取，减少大库倒序回表造成的随机读取；不改变历史恢复优先级。",
+                "建立历史安全索引时临时使用有界SQLite页缓存，结束后恢复连接原有设置。输出缓存配置和分阶段耗时诊断。",
+                "五十万及百万条双档、全部实际正文认证、工作区隔离、八秒保存及600秒恢复限制保持不变。本版实际性能待验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.35",
+        updatedAt = "",
+        summary = "新增百万条历史极限压力档与精确输入失败分类",
+        sections = listOf(
+            AndroidUpdateSection("存储与输入验收", listOf(
+                "保留五十万条基线，并在API 35及36独立执行百万条真实SQLite历史档，每条仍包含至少16KiB附加数据。",
+                "极限档连续48轮正文编辑、90次突发输入和48次便签版本创建，保持八秒保存和原文及重启校验。",
+                "恢复前台后使用真实方向键把光标移至正文末尾；保留原文，记录输入顺序不符与持久化超时的不同证据。",
+                "百万条恢复仍使用原有600秒限制；本版尚未完成模拟器验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.34",
+        updatedAt = "",
+        summary = "合并历史快照安全索引，减少旧数据库迁移扫描",
+        sections = listOf(
+            AndroidUpdateSection("本地存储", listOf(
+                "以一个紧凑表达式索引维护缺摘要、未封装及数据版本状态，旧数据库由三次大表索引扫描改为一次。",
+                "迁移、备份导出和前台安全查询共用索引定义，保留完整历史认证、原始历史及工作区隔离。",
+                "继续执行五十万条压力测试、八秒正文保存及双系统模拟器验收；本版尚未完成验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.33",
+        updatedAt = "",
+        summary = "统一安卓版本、候选发布及模拟器验收契约",
+        sections = listOf(
+            AndroidUpdateSection("构建与验收", listOf(
+                "安卓构建配置作为唯一版本标识来源，Rust、应用内更新记录及真机验收读取同一版本和版本代码。",
+                "所有签名构建执行双系统版本保存验收和动效验收，候选包按提交发布，不覆盖历史资产。",
+                "目录返回验收使用真实可见节点与编辑器排除条件，保留五十万条、八秒、完整SQLite回执及动效门槛。本版待模拟器验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.32",
+        updatedAt = "",
+        summary = "减少知识目录首帧读取与条目图层开销",
+        sections = listOf(
+            AndroidUpdateSection("知识动效", listOf(
+                "法律排除规则按工作区与修订号后台读取及解析，未取得当前规则时禁用对应操作。",
+                "目录条目保留原生点击反馈，移除冗余的独立缩放图层；目录位移动效等待首帧提交后启动。",
+                "保留目录排序、工作区隔离及完整模拟器帧耗时门槛。本版本仍待验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.31",
+        updatedAt = "",
+        summary = "降低后台历史维护调度频率并修复验收日志采集",
+        sections = listOf(
+            AndroidUpdateSection("存储与验收", listOf(
+                "单行历史压缩之间至少间隔一秒，慢事务自动延长间隔；保留全部认证和原始历史数据。",
+                "只读日志采集限定相关标签并允许有限重试，保留失败状态及原始诊断证据。",
+                "标题回车失败增加界面证据；保留50万条历史、8秒保存门槛及独立动效验收。启动恢复仍待优化。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.30",
+        updatedAt = "",
+        summary = "避免活跃交互与后台快照维护争抢保存资源",
+        sections = listOf(
+            AndroidUpdateSection("存储性能", listOf(
+                "后台恢复镜像及历史压缩同时考虑用户交互和最近提交完成时间，避免在连续操作时抢占写锁。",
+                "无有效预检凭据时不启动历史压缩事务；记录后台维护实际持锁耗时。",
+                "保留50万条压力规模、8秒真实保存回执及完整历史校验。本版本仍待模拟器验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.29",
+        updatedAt = "",
+        summary = "纠正前后台保存验收光标位置并保留失败输入证据",
+        sections = listOf(
+            AndroidUpdateSection("存储验收", listOf(
+                "恢复编辑焦点后使用文档末尾组合键，不再使用只能到达当前行末尾的按键。",
+                "失败时记录预期正文与真实可编辑正文，保留8秒及完整顺序、SQLite回执和重启检查。",
+                "便签输入丢字和真机数据库锁阻塞仍未确认解决；本轮只修正验收工具。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.28",
+        updatedAt = "",
+        summary = "覆盖未追踪的数据库监视器持有者",
+        sections = listOf(
+            AndroidUpdateSection("本机存储", listOf(
+                "真机3.0.2.25仍记录399.536秒监视器等待，SQLite事务入口等待为零。",
+                "为历史摘要隔离、当前快照匹配、隐私清理、旧快照封装、备份和历史压缩记录同一监视器的持有者及耗时。",
+                "不改变监视器保护范围和事务顺序，慢操作诊断在外层监视器释放后记录；不记录正文、账户标识或路径。实际阻塞原因和新版本表现待验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.27",
+        updatedAt = "",
+        summary = "扩展 Android 16 存储验收并细分数据库升级耗时",
+        sections = listOf(
+            AndroidUpdateSection("存储验收", listOf(
+                "新增 API 36 模拟器的完整五十万条历史负载验收，保留 API 35 测试与原有完整性门槛。",
+                "分别记录三项历史守卫索引创建时间，用于定位冷启动数据库打开阶段的长延迟。",
+                "本轮未减少验证或改变历史保留规则；新测试结果待确认。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.26",
+        updatedAt = "",
+        summary = "阻止自动附件回收触发无界历史核验",
+        sections = listOf(
+            AndroidUpdateSection("本机存储", listOf(
+                "普通自动附件回收先检查有界历史扫描预算，避免同步后为清理附件长期占用数据库监视器。",
+                "超出预算或读取失败时保留全部附件和历史；不跳过核验后继续删除。启动恢复及隐私清除原有验证不变。",
+                "大型工作区附件回收需要后续增量机制，真机长等待及全部性能门槛仍待验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.25",
+        updatedAt = "",
+        summary = "针对真机本地保存锁等待改进并发调度",
+        sections = listOf(
+            AndroidUpdateSection("本机存储", listOf(
+                "普通账户合并在写锁外准备，提交前核对工作区及原始状态；冲突重新计算，绝不覆盖较新的编辑。",
+                "近期知识或便签写入及后台期间暂停非必要历史压缩和延迟镜像刷新，保留全部持久化和隐私保护检查。",
+                "增加数据库锁持有阶段诊断及连续编辑中切换后台再恢复的真实模拟器验收。真机长等待仍需回归确认。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.24",
+        updatedAt = "",
+        summary = "恢复历史维护生成链并细化启动核验",
+        sections = listOf(
+            AndroidUpdateSection("本机存储", listOf(
+                "撤回与后续生成器冲突的批量压缩候选，保留启动后单条维护和前台写入优先。",
+                "记录数据库打开、历史元数据探查、真实扫描进度与回退原因，定位五十万条恢复耗时。",
+                "不改变完整校验、事务边界、数据保留及八秒保存验收标准。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.23",
+        updatedAt = "",
+        summary = "优化大量历史快照的启动迁移",
+        sections = listOf(
+            AndroidUpdateSection("本机存储", listOf(
+                "历史压缩由逐条查询改为事务内有界批量读取及批量读回核对，减少游标重复创建。",
+                "保留每条记录的摘要、封套验证、原始数据保护及写入后的精确校验；不缩减历史记录。",
+                "五十万条历史快照冷启动与保存性能仍须实际模拟器验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.22",
+        updatedAt = "",
+        summary = "区分便签输入完整性与版本保存验收",
+        sections = listOf(
+            AndroidUpdateSection("模拟器验收", listOf(
+                "五十万条负载下，先核对原始输入的逐字节完整性，再计时验证版本保存。",
+                "发现缺字立即保留证据并判定失败，不自动补写、不放宽八秒时限。",
+                "分享后重新进入便签时区分系统分享界面和桌面，继续验证富文本往返。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.21",
+        updatedAt = "",
+        summary = "稳定知识目录转场期间的行布局",
+        sections = listOf(
+            AndroidUpdateSection("知识目录", listOf(
+                "目录排序读取期间保留拖动手柄所需的空间，读取完成后再启用排序操作。",
+                "保留当前目录、权限、加载完成状态及排序写入检查；稳定标题区布局。",
+                "动效与五十万条历史快照压力测试仍须实际验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.20",
+        updatedAt = "",
+        summary = "减少目录切换中的重复动画",
+        sections = listOf(
+            AndroidUpdateSection("知识目录", listOf(
+                "读取本机目录排序时显示静态状态，避免加载指示器和目录转场同时持续绘制。",
+                "仍保留保存中的进度指示、目录排序安全检查及原有转场。",
+                "继续执行五十万条历史快照及真实动效验收，结果尚待确认。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.19",
+        updatedAt = "",
+        summary = "同步更新记录与安卓版本标识",
+        sections = listOf(
+            AndroidUpdateSection("构建与验收", listOf(
+                "补齐此前候选版本的应用内更新记录，保留正式签名和版本一致性检查。",
+                "继续执行五十万条历史快照、便签原文与分享图片以及知识动效验收；本候选尚未完成全部验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.18",
+        updatedAt = "2026-11-26 02:01",
+        summary = "提升历史快照压力测试规模（候选）",
+        sections = listOf(
+            AndroidUpdateSection("存储验收", listOf(
+                "模拟器内分批生成五十万条真实 SQLite 历史快照，保留每条额外数据填充和摘要核验。",
+                "前台保存时限保持八秒，继续核对进程重启后的资料完整性。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.17",
+        updatedAt = "2026-11-26 01:58",
+        summary = "减少知识目录动画期间的重复状态更新（候选）",
+        sections = listOf(
+            AndroidUpdateSection("知识目录", listOf(
+                "导航记录和布局坐标不再触发不必要的界面重组。",
+                "同步 Rust 产品标识及安卓打包版本，动效改善幅度待实测。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.16",
+        updatedAt = "2026-11-26 01:48",
+        summary = "完善便签版本回执验收（候选）",
+        sections = listOf(
+            AndroidUpdateSection("便签验收", listOf(
+                "计时前显示实际版本栏，分别核对界面回执和 SQLite 正文回执。",
+                "保持八秒时限及逐字节正文核验，未将候选标记为已通过。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.2.15",
+        updatedAt = "2026-11-24 19:41",
+        summary = "改善知识模块转场与交互的连续性",
+        sections = listOf(
+            AndroidUpdateSection("知识动效", listOf(
+                "知识目录和文档采用同一方向性弹簧转场，移除整页叠加淡入淡出，返回沿原方向退出。",
+                "目录展开、按压和拖动归位采用无过冲弹簧；直接拖动和画布手势保持即时响应。",
+                "保留加密页面访问限制、本地保存、目录排序和原有同步格式。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.2.14",
         updatedAt = "2026-11-24 17:35",
