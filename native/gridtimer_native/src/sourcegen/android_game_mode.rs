@@ -330,7 +330,7 @@ internal object GameTimerModeStore {
 
     fun isGameSlot(slotId: Int): Boolean {
         val context = appContext ?: return false
-        return read(context) == GameTimerMode.GAME && selectedSlotId(context) == slotId
+        return !gameModeUsesWorkMicroBreak(read(context), slotId, selectedSlotId(context))
     }
 
     fun baselineElapsedMillis(context: Context): Long =
