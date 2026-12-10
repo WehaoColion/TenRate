@@ -93,7 +93,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             )?;
             replace(
                 &mut source,
-                "    private val microBreakMonitorJob = scope.launch {\n        initializationJob.join()\n        GameTimerReminderScheduler.sync(appContext, _appData.value)\n        monitorMicroBreaks()\n    }",
+                "    private val microBreakMonitorJob = scope.launch {\n        initializationJob.join()\n        monitorMicroBreaks()\n    }",
                 "        GameTimerReminderScheduler.sync(appContext, _appData.value)\n        launch(Dispatchers.Default) { monitorBellDeadlines() }\n        monitorMicroBreaks()",
             )?;
             replace(
