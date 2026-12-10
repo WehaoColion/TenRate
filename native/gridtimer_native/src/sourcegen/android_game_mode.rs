@@ -30,26 +30,15 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     val contentSpacing = if (compactLayout) 14.dp else 16.dp
     val context = LocalContext.current
     var gameTimerMode by remember(slot.id) {
-        mutableStateOf(GameTimerModeStore.read(context))
+        mutableStateOf(
+            if (GameTimerModeStore.read(context) == GameTimerMode.GAME &&
+                GameTimerModeStore.selectedSlotId(context) == slot.id
+            ) GameTimerMode.GAME else GameTimerMode.WORK
+        )
     }
     var modeChangePending by remember(slot.id) { mutableStateOf(false) }
     val gameModeScope = rememberCoroutineScope()
     val modeHaptic = rememberHapticPerformer()
-    LaunchedEffect(slot.id) {
-        if (gameTimerMode == GameTimerMode.GAME &&
-            GameTimerModeStore.selectedSlotId(context) != slot.id
-        ) {
-            val changed = runCatching {
-                GridTimerApplication.timerRepository(context)
-                    .setGameTimerMode(slot.id, GameTimerMode.GAME)
-            }.getOrDefault(false)
-            if (changed) gameTimerMode = GameTimerMode.GAME
-            else {
-                gameTimerMode = GameTimerModeStore.read(context)
-                Toast.makeText(context, "游戏模式恢复失败，请重试", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
 "####,
             )?;
             replace(
