@@ -1,3 +1,4 @@
+// v3.0.3.33 - Guard game reminders when exact-alarm access is unavailable.
 // v3.0.3.32 - Add independent work/game timer modes and a ten-minute game rest reminder.
 // v3.0.3.31 - Drive knowledge-page return transitions from explicit nested navigation history.
 // v3.0.3.30 - Finalized TenRate launcher icon and adaptive monochrome assets.
@@ -207,6 +208,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.33",
+        updatedAt = "",
+        summary = "修复游戏计时提醒的闹钟权限兼容",
+        sections = listOf(AndroidUpdateSection("游戏计时提醒", listOf(
+            "安排精确提醒前先检查系统是否授予精确闹钟访问权限；未授予时使用系统允许的非精确闹钟回退，避免构建及运行时权限异常。",
+            "不新增强制权限申请，游戏提醒在系统限制下仍可能延后送达；计时本身不受影响。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.32",
         updatedAt = "",
