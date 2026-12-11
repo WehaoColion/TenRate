@@ -49,7 +49,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             replace(
                 &mut source,
                 "package com.ofairyo.gridtimer.ui\n",
-                "package com.ofairyo.gridtimer.ui\n\nimport androidx.compose.ui.graphics.Path\nimport com.ofairyo.gridtimer.GridTimerApplication\nimport com.ofairyo.gridtimer.data.GameTimerMode\nimport com.ofairyo.gridtimer.data.GameTimerModeStore\n",
+                "package com.ofairyo.gridtimer.ui\n\nimport androidx.compose.foundation.layout.fillMaxHeight\nimport com.ofairyo.gridtimer.GridTimerApplication\nimport com.ofairyo.gridtimer.data.GameTimerMode\nimport com.ofairyo.gridtimer.data.GameTimerModeStore\n",
             )?;
             replace(
                 &mut source,
@@ -202,7 +202,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 "        return workSlots\n            .asSequence()\n            .filter { it.runningSinceEpochMillis != null }",
             )?;
             let anchor = "    suspend fun resetSlot(";
-            let method = r####"    suspend fun setGameTimerMode(slotId: Int, mode: GameTimerMode): Boolean {
+            let method = r####"    internal suspend fun setGameTimerMode(slotId: Int, mode: GameTimerMode): Boolean {
         awaitInitialized()
         val previousMode = GameTimerModeStore.read(appContext)
         val previousGameSlotId = if (previousMode == GameTimerMode.GAME) {
@@ -757,6 +757,7 @@ private fun GameTimerModeFanSelector(
     val gameDescription = com.ofairyo.gridtimer.i18n.localizedUiText(
         if (!workSelected) "游戏模式，当前已选中" else "选择游戏模式"
     )
+    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
     Box(modifier = Modifier.size(width = 64.dp, height = 40.dp)) {
         Canvas(modifier = Modifier.matchParentSize()) {
             val center = Offset(size.width / 2f, size.height * 1.28f)
@@ -767,20 +768,20 @@ private fun GameTimerModeFanSelector(
                 right = center.x + radius,
                 bottom = center.y + radius
             )
-            val workPath = Path().apply {
+            val workPath = androidx.compose.ui.graphics.Path().apply {
                 moveTo(center.x, center.y)
                 arcTo(bounds, 200f, 70f, false)
                 close()
             }
-            val gamePath = Path().apply {
+            val gamePath = androidx.compose.ui.graphics.Path().apply {
                 moveTo(center.x, center.y)
                 arcTo(bounds, 270f, 70f, false)
                 close()
             }
             drawPath(workPath, workColor)
             drawPath(gamePath, gameColor)
-            drawPath(workPath, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f), style = Stroke(width = 1.dp.toPx()))
-            drawPath(gamePath, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f), style = Stroke(width = 1.dp.toPx()))
+            drawPath(workPath, outlineColor, style = Stroke(width = 1.dp.toPx()))
+            drawPath(gamePath, outlineColor, style = Stroke(width = 1.dp.toPx()))
         }
         Row(modifier = Modifier.fillMaxSize()) {
             Box(
