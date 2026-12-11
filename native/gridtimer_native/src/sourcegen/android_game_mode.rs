@@ -1,4 +1,4 @@
-// v3.0.3.32 - Add a persistent work/game timer mode and a ten-minute game rest reminder.
+// v3.0.3.33 - Check exact-alarm access before scheduling game reminders.
 // Re-arm game alarms from repository lifecycle and device-boot events.
 const SCREEN: &str = "com/ofairyo/gridtimer/ui/GridTimerScreen.kt";
 const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
@@ -347,6 +347,7 @@ pub fn render_manifest(path: &str, base: &str) -> Result<String, String> {
 pub const PATH: &str = "com/ofairyo/gridtimer/data/GameTimerMode.kt";
 pub const CONTENTS: &str = r####"package com.ofairyo.gridtimer.data
 
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -376,6 +377,9 @@ internal fun gameReminderDelayMillis(currentElapsedMillis: Long, baselineElapsed
     val elapsed = (currentElapsedMillis - baselineElapsedMillis).coerceAtLeast(0L)
     return (GAME_TIMER_INTERVAL_MILLIS - elapsed).coerceAtLeast(0L)
 }
+
+internal fun gameReminderCanUseExactAlarm(apiLevel: Int, permissionAvailable: Boolean): Boolean =
+    apiLevel < Build.VERSION_CODES.S || permissionAvailable
 
 internal fun gameModeUsesWorkMicroBreak(mode: GameTimerMode, slotId: Int, gameSlotId: Int?): Boolean =
     mode != GameTimerMode.GAME || gameSlotId != slotId
@@ -487,21 +491,40 @@ internal object GameTimerReminderScheduler {
         )
         val triggerAt = now + remaining.coerceAtLeast(750L)
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
-        runCatching {
-            alarmManager.setExactAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAt,
-                pendingIntent(context)
-            )
-        }.recoverCatching {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAt,
-                pendingIntent(context)
-            )
-        }.onFailure {
-            Log.w("GameTimerReminder", "Could not schedule the next game reminder.", it)
+        val operation = pendingIntent(context)
+        val exactScheduled = runCatching {
+            if (canScheduleExactAlarm(alarmManager)) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAt,
+                    operation
+                )
+                true
+            } else {
+                false
+            }
+        }.onFailure { throwable ->
+            Log.w("GameTimerReminder", "Could not schedule the exact game reminder.", throwable)
+        }.getOrDefault(false)
+
+        if (!exactScheduled) {
+            runCatching {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAt,
+                    operation
+                )
+            }.onFailure { throwable ->
+                Log.w("GameTimerReminder", "Could not schedule the fallback game reminder.", throwable)
+            }
         }
+    }
+
+    @SuppressLint("ScheduleExactAlarm")
+    private fun canScheduleExactAlarm(alarmManager: AlarmManager): Boolean {
+        val permissionAvailable = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            alarmManager.canScheduleExactAlarms()
+        return gameReminderCanUseExactAlarm(Build.VERSION.SDK_INT, permissionAvailable)
     }
 
     private fun pendingIntent(context: Context): PendingIntent {
@@ -663,6 +686,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GameTimerModePolicyTest {
+    @Test fun exactAlarmFallsBackWhenSpecialAccessIsUnavailable() {
+        assertTrue(gameReminderCanUseExactAlarm(30, false))
+        assertFalse(gameReminderCanUseExactAlarm(31, false))
+        assertTrue(gameReminderCanUseExactAlarm(31, true))
+        assertFalse(gameReminderCanUseExactAlarm(35, false))
+    }
+
     @Test fun gameReminderUsesOnlyActiveElapsedTimeAndRepeatsEveryTenMinutes() {
         assertEquals(1L, gameReminderDelayMillis(
             currentElapsedMillis = 599_999L,
