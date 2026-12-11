@@ -201,7 +201,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 "        return slots\n            .asSequence()\n            .filter { it.runningSinceEpochMillis != null }",
                 "        return workSlots\n            .asSequence()\n            .filter { it.runningSinceEpochMillis != null }",
             )?;
-            let anchor = "    suspend fun resetSlot(slotId: Int) {";
+            let anchor = "    suspend fun resetSlot(";
             let method = r####"    suspend fun setGameTimerMode(slotId: Int, mode: GameTimerMode): Boolean {
         awaitInitialized()
         val previousMode = GameTimerModeStore.read(appContext)
@@ -265,7 +265,12 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     }
 
 "####;
-            replace(&mut source, anchor, &format!("{method}{anchor}"))?;
+            let anchor_count = source.matches(anchor).count();
+            if anchor_count != 1 {
+                return Err(format!("game timer reset method insertion anchor must occur once (found {anchor_count})"));
+            }
+            let anchor_index = source.find(anchor).ok_or("game timer reset method insertion anchor disappeared")?;
+            source.insert_str(anchor_index, &method);
             replace(
                 &mut source,
                 "        GameTimerModeStore.select(appContext, mode, selectedSlot, now)\n        affectedIds.forEach { MicroBreakReminderNotifier.cancelSlot(appContext, it) }",
@@ -320,11 +325,17 @@ pub fn render_manifest(path: &str, base: &str) -> Result<String, String> {
         return Ok(base.to_owned());
     }
     let mut source = base.to_owned();
-    replace(
-        &mut source,
-        "    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />",
-        "    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />\n    <uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" />",
-    )?;
+    let boot_permission = "    <uses-permission android:name=\\\"android.permission.RECEIVE_BOOT_COMPLETED\\\" />";
+    let boot_permission_count = source.matches(boot_permission).count();
+    match boot_permission_count {
+        0 => replace(
+            &mut source,
+            "    <uses-permission android:name=\\\"android.permission.POST_NOTIFICATIONS\\\" />",
+            &format!("    <uses-permission android:name=\\\"android.permission.POST_NOTIFICATIONS\\\" />\\n{boot_permission}"),
+        )?,
+        1 => {}
+        _ => return Err("duplicate RECEIVE_BOOT_COMPLETED permission in generated Android manifest".into()),
+    }
     replace(
         &mut source,
         "        <receiver\n            android:name=\".notifications.TimerNotificationActionReceiver\"",
