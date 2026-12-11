@@ -9,7 +9,7 @@ use std::{
 
 const PACKAGE: &str = "com.ofairyo.gridtimer";
 const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
-const VERSION: &str = "3.0.3.32";
+const VERSION: &str = "3.0.3.33";
 const MODE_WORK_ID: &str = "game_timer_mode_work";
 const MODE_GAME_ID: &str = "game_timer_mode_game";
 const GAME_RECEIVER: &str = "GameTimerReminderReceiver";
@@ -163,8 +163,8 @@ fn run(root: &Path) -> Result<(), String> {
     cmd(&["wait-for-device"])?;
     let package = cmd(&["shell", "dumpsys", "package", PACKAGE])?;
     if !package.contains(&format!("versionName={VERSION}")) ||
-       !package.contains("versionCode=30166") {
-        return Err("The installed package is not the exact signed 3.0.3.32 / 30166 candidate".into());
+       !package.contains("versionCode=30167") {
+        return Err("The installed package is not the exact signed 3.0.3.33 / 30167 candidate".into());
     }
     let sdk = cmd(&["shell", "getprop", "ro.build.version.sdk"])?;
     if sdk.trim() != "35" { return Err(format!("Expected Android API 35, observed {}", sdk.trim())); }
