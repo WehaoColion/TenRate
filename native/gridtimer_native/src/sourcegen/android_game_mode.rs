@@ -476,6 +476,7 @@ internal object GameTimerReminderScheduler {
         sync(context, slot)
     }
 
+    @SuppressLint("ScheduleExactAlarm")
     fun sync(context: Context, slot: TimerSlot) {
         if (GameTimerModeStore.read(context) != GameTimerMode.GAME ||
             GameTimerModeStore.selectedSlotId(context) != slot.id ||
@@ -520,7 +521,6 @@ internal object GameTimerReminderScheduler {
         }
     }
 
-    @SuppressLint("ScheduleExactAlarm")
     private fun canScheduleExactAlarm(alarmManager: AlarmManager): Boolean {
         val permissionAvailable = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             alarmManager.canScheduleExactAlarms()
