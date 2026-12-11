@@ -15,6 +15,33 @@ fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn insert_before_in_function(
+    source: &mut String,
+    function_start: &str,
+    function_end: &str,
+    anchor: &str,
+    insertion: &str,
+    description: &str,
+) -> Result<(), String> {
+    let start = source
+        .find(function_start)
+        .ok_or_else(|| format!("game timer function missing for {description}: {function_start}"))?;
+    let end = source[start..]
+        .find(function_end)
+        .map(|offset| start + offset)
+        .ok_or_else(|| format!("game timer function boundary missing for {description}: {function_end}"))?;
+    let mut function = source[start..end].to_owned();
+    let count = function.matches(anchor).count();
+    if count != 1 {
+        return Err(format!(
+            "game timer anchor must occur once within {description} (found {count}): {anchor}"
+        ));
+    }
+    function = function.replacen(anchor, &format!("{insertion}{anchor}"), 1);
+    source.replace_range(start..end, &function);
+    Ok(())
+}
+
 pub fn render(path: &str, base: &str) -> Result<String, String> {
     let mut source = base.to_owned();
     match path {
@@ -101,40 +128,68 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 "            decodeNativeAppData(\n                NativeOptimizerBridge.startSlotAppDataJson(",
                 "            if (!GameTimerModeStore.isGameSlot(slotId)) decodeNativeAppData(\n                NativeOptimizerBridge.startSlotAppDataJson(",
             )?;
-            replace(
+            insert_before_in_function(
                 &mut source,
-                "        syncTimerLiveUpdate()\n    }\n\n    suspend fun pauseSlot(slotId: Int) {",
-                "        GameTimerReminderScheduler.sync(appContext, _appData.value)\n        syncTimerLiveUpdate()\n    }\n\n    suspend fun pauseSlot(slotId: Int) {",
+                "    suspend fun startSlot(",
+                "    suspend fun pauseSlot(",
+                "        syncTimerLiveUpdate()",
+                "        GameTimerReminderScheduler.sync(appContext, _appData.value)\n",
+                "startSlot",
             )?;
             replace(
                 &mut source,
                 "decodeNativeAppData(\n                NativeOptimizerBridge.pauseSlotsAppDataJson(",
                 "if (targetSlotIds.none { GameTimerModeStore.isGameSlot(it) }) decodeNativeAppData(\n                NativeOptimizerBridge.pauseSlotsAppDataJson(",
             )?;
-            replace(
+            insert_before_in_function(
                 &mut source,
-                "        targetSlotIds.forEach { MicroBreakReminderNotifier.cancelSlot(appContext, it) }\n        syncTimerLiveUpdate()\n    }\n\n    suspend fun resetSlot(slotId: Int) {",
-                "        targetSlotIds.forEach { MicroBreakReminderNotifier.cancelSlot(appContext, it) }\n        GameTimerReminderScheduler.sync(appContext, _appData.value)\n        syncTimerLiveUpdate()\n    }\n\n    suspend fun resetSlot(slotId: Int) {",
+                "    suspend fun pauseSlots(",
+                "    suspend fun resetSlot(",
+                "        syncTimerLiveUpdate()",
+                "        GameTimerReminderScheduler.sync(appContext, _appData.value)\n",
+                "pauseSlots",
             )?;
             replace(
                 &mut source,
                 "decodeNativeAppData(\n                NativeOptimizerBridge.resetSlotAppDataJson(",
                 "if (!GameTimerModeStore.isGameSlot(slotId)) decodeNativeAppData(\n                NativeOptimizerBridge.resetSlotAppDataJson(",
             )?;
-            replace(
+            insert_before_in_function(
                 &mut source,
-                "        persistNow(\"slot_reset\")\n        MicroBreakReminderNotifier.cancelSlot(appContext, slotId)\n        syncTimerLiveUpdate()",
-                "        persistNow(\"slot_reset\")\n        if (GameTimerModeStore.isGameSlot(slotId)) withContext(Dispatchers.IO) { GameTimerModeStore.setBaseline(appContext, 0L) }\n        MicroBreakReminderNotifier.cancelSlot(appContext, slotId)\n        GameTimerReminderScheduler.sync(appContext, _appData.value)\n        syncTimerLiveUpdate()",
+                "    suspend fun resetSlot(",
+                "    suspend fun archiveSlot(",
+                "        MicroBreakReminderNotifier.cancelSlot(appContext, slotId)",
+                "        if (GameTimerModeStore.isGameSlot(slotId)) withContext(Dispatchers.IO) { GameTimerModeStore.setBaseline(appContext, 0L) }\n",
+                "resetSlot baseline",
+            )?;
+            insert_before_in_function(
+                &mut source,
+                "    suspend fun resetSlot(",
+                "    suspend fun archiveSlot(",
+                "        syncTimerLiveUpdate()",
+                "        GameTimerReminderScheduler.sync(appContext, _appData.value)\n",
+                "resetSlot scheduler",
             )?;
             replace(
                 &mut source,
                 "            NativeOptimizerBridge.archiveSlotAppDataJson(\n                appDataJson = json.encodeToString(resolved),",
                 "            if (!GameTimerModeStore.isGameSlot(slotId)) NativeOptimizerBridge.archiveSlotAppDataJson(\n                appDataJson = json.encodeToString(resolved),",
             )?;
-            replace(
+            insert_before_in_function(
                 &mut source,
-                "        persistNow(\"slot_archive\")\n        MicroBreakReminderNotifier.cancelSlot(appContext, slotId)\n        syncTimerLiveUpdate()",
-                "        persistNow(\"slot_archive\")\n        if (GameTimerModeStore.isGameSlot(slotId)) _appData.value.slots.firstOrNull { it.id == slotId }?.let { current -> withContext(Dispatchers.IO) { GameTimerModeStore.select(appContext, GameTimerMode.WORK, current, now) } }\n        MicroBreakReminderNotifier.cancelSlot(appContext, slotId)\n        GameTimerReminderScheduler.sync(appContext, _appData.value)\n        syncTimerLiveUpdate()",
+                "    suspend fun archiveSlot(",
+                "    suspend fun restoreArchivedTask(",
+                "        MicroBreakReminderNotifier.cancelSlot(appContext, slotId)",
+                "        if (GameTimerModeStore.isGameSlot(slotId)) _appData.value.slots.firstOrNull { it.id == slotId }?.let { current -> withContext(Dispatchers.IO) { GameTimerModeStore.select(appContext, GameTimerMode.WORK, current, now) } }\n",
+                "archiveSlot mode reset",
+            )?;
+            insert_before_in_function(
+                &mut source,
+                "    suspend fun archiveSlot(",
+                "    suspend fun restoreArchivedTask(",
+                "        syncTimerLiveUpdate()",
+                "        GameTimerReminderScheduler.sync(appContext, _appData.value)\n",
+                "archiveSlot scheduler",
             )?;
             replace(
                 &mut source,
