@@ -1,3 +1,4 @@
+[Android 3.0.3.33 修复游戏计时提醒的闹钟权限兼容](android/release_notes_v3.0.3.33.md)。
 [Android 3.0.3.32 新增工作与游戏双模式计时](android/release_notes_v3.0.3.32.md)。
 [Android 3.0.3.31 修复知识子页面反向返回转场](android/release_notes_v3.0.3.31.md)。
 [Android 3.0.3.30 十倍率全新几何品牌图标](android/release_notes_v3.0.3.30.md)。
