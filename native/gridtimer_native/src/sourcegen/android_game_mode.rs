@@ -325,13 +325,13 @@ pub fn render_manifest(path: &str, base: &str) -> Result<String, String> {
         return Ok(base.to_owned());
     }
     let mut source = base.to_owned();
-    let boot_permission = "    <uses-permission android:name=\\\"android.permission.RECEIVE_BOOT_COMPLETED\\\" />";
+    let boot_permission = "    <uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" />";
     let boot_permission_count = source.matches(boot_permission).count();
     match boot_permission_count {
         0 => replace(
             &mut source,
-            "    <uses-permission android:name=\\\"android.permission.POST_NOTIFICATIONS\\\" />",
-            &format!("    <uses-permission android:name=\\\"android.permission.POST_NOTIFICATIONS\\\" />\\n{boot_permission}"),
+            "    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />",
+            &format!("    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />\n{boot_permission}"),
         )?,
         1 => {}
         _ => return Err("duplicate RECEIVE_BOOT_COMPLETED permission in generated Android manifest".into()),
