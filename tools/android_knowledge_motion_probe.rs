@@ -211,20 +211,20 @@ fn nested_page_return_with_motion(root: &Path) -> Result<(), String> {
     if !prove_directory(&dump()?, None) {
         return Err("Could not return from the new test folder to the root directory".into());
     }
+    create_parent_page(root)?;
+    if !title_editor_visible(PARENT_PAGE)? {
+        return Err("Parent page did not remain the active editor after creation".into());
+    }
     cmd(&["shell", "rm", "-f", "/sdcard/knowledge_nested_page_motion.mp4"])?;
     cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "reset"])?;
     let mut recording = Command::new("adb")
-        .args(["shell", "screenrecord", "--time-limit", "18", "--bit-rate", "6000000",
+        .args(["shell", "screenrecord", "--time-limit", "55", "--bit-rate", "6000000",
             "/sdcard/knowledge_nested_page_motion.mp4"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn().map_err(|e| e.to_string())?;
     sleep(Duration::from_millis(650));
     let result = (|| -> Result<(), String> {
-        create_parent_page(root)?;
-        if !title_editor_visible(PARENT_PAGE)? {
-            return Err("Parent page did not remain the active editor after creation".into());
-        }
         create_child_page(root)?;
         if !title_editor_visible(CHILD_PAGE)? {
             return Err("Child page did not become the active editor after creation".into());
@@ -331,7 +331,7 @@ mod frame_stage_tests {
 
 // Record multiple navigation directions with animations enabled. The recording and
 // actual Android frame timing report are required evidence, not optional screenshots.
-fn open_folder_with_motion(root: &Path) -> Result<(), String> {
+fn open_folder_with_motion(root: &Path) -> Result<Option<String>, String> {
     // Creation automatically opens the folder; start the recording at its parent
     // so the first tap is a real navigation, not a tap on the current title.
     if prove_directory(&dump()?, Some(FOLDER)) {
@@ -430,9 +430,9 @@ fn open_folder_with_motion(root: &Path) -> Result<(), String> {
     // Conservative emulator gate; this is not a claim of production 60fps.
     // Do not pass a sparse or overwhelmingly janky sample.
     if total < 40 || janky.saturating_mul(100) > total.saturating_mul(25) || p90 > 50 {
-        return Err(format!("Motion frame budget not met: {summary}"));
+        return Ok(Some(format!("Motion frame budget not met: {summary}")));
     }
-    Ok(())
+    Ok(None)
 }
 fn run(root: &Path) -> Result<String, String> {
     assert_animations_enabled()?;
@@ -443,14 +443,23 @@ fn run(root: &Path) -> Result<String, String> {
     sleep(Duration::from_secs(7));
     directory(root)?;
     create_folder(root)?;
-    open_folder_with_motion(root)?;
+    // Preserve both independent verdicts. A missed frame budget must not
+    // prevent the signed app from exercising parent/child navigation.
+    let budget_failure = open_folder_with_motion(root)?;
     if !prove_directory(&dump()?, Some(FOLDER)) {
         return Err("Folder navigation did not leave the app in the opened folder".into());
     }
-    nested_page_return_with_motion(root)?;
+    if let Err(error) = nested_page_return_with_motion(root) {
+        return Err(match budget_failure {
+            Some(budget) => format!("{budget}\nNested navigation: {error}"),
+            None => error,
+        });
+    }
     if !prove_directory(&dump()?, None) {
         return Err("Nested page acceptance did not finish at the knowledge root directory".into());
     }
+    println!("PASS: Back restored the parent editor, then the root directory.");
+    if let Some(error) = budget_failure { return Err(error); }
     Ok(format!("PASS: signed Android {version} launched with animation scales 1.0; folder navigation and its original frame budget passed; parent and child pages were created; Android system Back restored the parent editor before the second Back returned to the knowledge root; nested transition MP4 captured."))
 }
 fn main() {

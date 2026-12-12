@@ -1,3 +1,4 @@
+// v3.0.3.35 - Preserve PDF characters and retire stale game reminders.
 // v3.0.3.34 - Preserve rapid hardware digits and respect notification permission.
 // v3.0.3.33 - Guard game reminders when exact-alarm special access is unavailable.
 // v3.0.3.31 - Reverse nested knowledge-page transitions from explicit navigation history.
@@ -264,8 +265,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 34
-        versionCode 30168
-        versionName '3.0.3.34'
+        versionCode 30169
+        versionName '3.0.3.35'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'

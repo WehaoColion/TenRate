@@ -959,6 +959,7 @@ private object KnowledgeWordPreviewBridge {
     @JvmStatic private external fun nativePreview(input: ByteArray, attachmentSha256: String?): String?
     @JvmStatic private external fun nativeCreateTextCopy(input: ByteArray): ByteArray?
     @JvmStatic private external fun nativeCreateTextPdf(input: ByteArray): ByteArray?
+    @JvmStatic private external fun nativeRestorePdfCharacters(pdf: ByteArray, characters: ByteArray): ByteArray?
     @JvmStatic private external fun nativeCreateFormattedCopy(source: ByteArray, changes: ByteArray): ByteArray?
     fun preview(input: ByteArray, attachmentSha256: String?): String? =
         if (available) nativePreview(input, attachmentSha256) else null
@@ -966,6 +967,8 @@ private object KnowledgeWordPreviewBridge {
         if (available) nativeCreateTextCopy(input) else null
     fun createTextPdf(input: ByteArray): ByteArray? =
         if (available) nativeCreateTextPdf(input) else null
+    fun restorePdfCharacters(pdf: ByteArray, characters: java.util.BitSet): ByteArray =
+        if (available && !characters.isEmpty()) nativeRestorePdfCharacters(pdf, characters.toByteArray()) ?: pdf else pdf
     fun createFormattedCopy(source: ByteArray, changes: ByteArray): ByteArray? =
         if (available) nativeCreateFormattedCopy(source, changes) else null
 }
@@ -1522,10 +1525,10 @@ private fun KnowledgeHierarchyActions(index: KnowledgeHierarchy, parentId: Strin
     LaunchedEffect(busy, node?.writable, parentId) {
         if (busy || node?.writable != true) managementOpen = false
     }
-    // This stationary panel is separate from the title spring. Reuse its bounded
-    // hardware layer across title frames. Child interactions still invalidate it.
+    // Keep the display list independent from the title without allocating a
+    // transparent intermediate surface for an already opaque button panel.
     Column(Modifier.fillMaxWidth().graphicsLayer {
-        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
     }, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -1749,7 +1752,8 @@ private class KnowledgeDirectoryMotion(initialOffset: Float) {
     // re-recorded the surrounding content on the API 35 simulator.
     val titleLayer: Modifier = Modifier.graphicsLayer {
         compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
-        translationX = size.width * translation.value
+        // Avoid resampling text at fractional positions on every spring frame.
+        translationX = kotlin.math.round(size.width * translation.value)
     }
 
     suspend fun settle(active: Boolean) {

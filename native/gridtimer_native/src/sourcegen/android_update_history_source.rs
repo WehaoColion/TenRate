@@ -209,6 +209,21 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.35",
+        updatedAt = "",
+        summary = "修复 Word 转 PDF 的汉字复制和游戏提醒残留",
+        sections = listOf(
+            AndroidUpdateSection("知识", listOf(
+                "修复部分汉字在 PDF 中显示正常、复制或搜索时却变成部首的问题。",
+                "切换文件夹时减少操作区的额外绘制，标题移动时对齐像素。"
+            )),
+            AndroidUpdateSection("计时", listOf(
+                "按有效游戏时间满 10 分钟提醒，暂停或切回工作时清除上一轮通知。",
+                "简体中文界面使用中文计时通知分类。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.34",
         updatedAt = "",
         summary = "修正知识页快速输入和游戏提醒权限处理",

@@ -433,7 +433,8 @@ internal object GameTimerModeStore {
     fun select(context: Context, mode: GameTimerMode, slot: TimerSlot, now: Long): Boolean {
         install(context)
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-        val changed = read(context) != mode || selectedSlotId(context) != slot.id
+        val previousSlot = selectedSlotId(context)
+        val changed = read(context) != mode || previousSlot != slot.id
         val editor = preferences.edit()
             .putString(MODE, mode.name)
             .putInt(SLOT_ID, slot.id)
@@ -441,6 +442,7 @@ internal object GameTimerModeStore {
             editor.putLong(BASELINE, slot.activeElapsedAt(now))
         }
         if (!editor.commit()) return false
+        if (changed && previousSlot != null) GameTimerReminderNotification.cancel(context, previousSlot)
         if (mode == GameTimerMode.WORK) GameTimerReminderScheduler.cancel(context)
         return true
     }
@@ -472,6 +474,7 @@ internal object GameTimerReminderScheduler {
             slot == null || slot.runningSinceEpochMillis == null
         ) {
             cancel(context)
+            if (slotId != null) GameTimerReminderNotification.cancel(context, slotId)
             return
         }
         sync(context, slot)
@@ -629,7 +632,7 @@ internal class GameTimerReminderReceiver : BroadcastReceiver() {
                 }
                 val elapsed = slot.activeElapsedAt(System.currentTimeMillis())
                 val baseline = GameTimerModeStore.baselineElapsedMillis(appContext)
-                if (elapsed - baseline >= GAME_TIMER_INTERVAL_MILLIS - 2_000L) {
+                if (gameReminderDelayMillis(elapsed, baseline) == 0L) {
                     if (!GameTimerModeStore.setBaseline(appContext, elapsed)) {
                         GameTimerReminderScheduler.cancel(appContext)
                         return@launch

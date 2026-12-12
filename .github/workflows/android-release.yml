@@ -37,6 +37,8 @@ jobs:
           ./android_repository_contract_tests --nocapture
           rustc +stable --edition=2021 -D warnings tools/android_repository_contract.rs -o android_repository_contract
           ./android_repository_contract
+          rustc +stable --edition=2021 -D warnings --test tools/android_game_timer_mode_probe.rs -o android_game_probe_tests
+          ./android_game_probe_tests
 
   history-readback-probe:
     name: Build the read-only Android SQLite history verifier
@@ -200,7 +202,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Product identity tests failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib note_documents::tests
           if ($LASTEXITCODE -ne 0) { throw 'Document storage compatibility failed' }
-          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib knowledge_word::tests
+          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib knowledge_word::
           if ($LASTEXITCODE -ne 0) { throw 'Word interoperability and attachment integrity failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_canvas::tests
           if ($LASTEXITCODE -ne 0) { throw 'Rust customer canvas and graph tests failed' }

@@ -135,14 +135,49 @@ fn alarm_snapshot() -> Result<String, String> {
 
 fn game_alarm_pending(report: &str) -> Result<bool, String> {
     // Historical delivery and cancellation entries survive a real cancel.
-    let (_, pending) = report.split_once("Pending alarm batches:")
-        .or_else(|| report.split_once("Pending alarms:"))
+    let (live, _) = report.split_once("Pending user blocked background alarms:")
+        .ok_or("Incomplete alarm dump: active section has no closing boundary")?;
+    let (_, pending) = live.split_once(" pending alarms:")
+        .or_else(|| live.split_once("Pending alarm batches:"))
+        .or_else(|| live.split_once("Pending alarms:"))
         .ok_or("Missing active alarm section in dumpsys alarm")?;
-    Ok(pending.lines().skip(1).take_while(|line| {
-        line.trim().is_empty() || line.starts_with("    ") ||
-        line.trim_start().starts_with("Batch{") || line.contains("RTC_WAKEUP #") ||
-        line.contains("Alarm{")
-    }).any(|line| line.contains(GAME_ACTION)))
+    let active_tag = format!("tag=*walarm*:{GAME_ACTION}");
+    Ok(pending.lines().any(|line| line.trim() == active_tag))
+}
+
+fn active_game_notification() -> Result<bool, String> {
+    let keys = cmd(&["shell", "cmd", "notification", "list"])?;
+    if keys.contains("Unknown command") || keys.contains("Exception") {
+        return Err("Android did not provide the active notification list".into());
+    }
+    Ok(keys.lines().any(|key| {
+        let mut parts = key.trim().split('|');
+        parts.nth(1) == Some(PACKAGE) && parts.next() == Some("78001")
+    }))
+}
+
+fn observe_reminder(root: &Path, resumed: Instant) -> Result<(), String> {
+    // The first few active seconds precede restart and pause. Allow for
+    // emulator scheduling and the platform's inexact alarm fallback.
+    loop {
+        if active_game_notification()? { break; }
+        if resumed.elapsed() > Duration::from_secs(900) {
+            return Err("No visible game reminder within 15 minutes of resume".into());
+        }
+        sleep(Duration::from_secs(5));
+    }
+    let seconds = resumed.elapsed().as_secs();
+    fs::write(root.join("game_reminder_elapsed.txt"), format!("seconds_after_resume={seconds}\n"))
+        .map_err(|e| e.to_string())?;
+    if seconds < 480 { return Err(format!("Unexpected early reminder {seconds}s after resume")); }
+    cmd(&["shell", "cmd", "statusbar", "expand-notifications"])?;
+    sleep(Duration::from_millis(900));
+    let result = capture(root, "10_game_reminder_delivered");
+    cmd(&["shell", "cmd", "statusbar", "collapse"])?;
+    result?;
+    wait_alarm(true, root, "10_game_next_alarm")?;
+    println!("Visible game notification 78001 after {seconds}s from resume, next alarm armed.");
+    Ok(())
 }
 
 fn wait_alarm(expected: bool, root: &Path, phase: &str) -> Result<(), String> {
@@ -216,14 +251,19 @@ fn run(root: &Path) -> Result<(), String> {
     capture(root, "07_game_timer_paused")?;
     wait_alarm(false, root, "08_game_alarm_cancelled_while_paused")?;
 
+    let resumed = Instant::now();
     tap_label(&["继续", "继续任务", "继续计时", "开始计时"])?;
     capture(root, "09_game_timer_resumed")?;
     wait_alarm(true, root, "10_game_alarm_rearmed_after_resume")?;
+    observe_reminder(root, resumed)?;
 
     let work = tap_id(MODE_WORK_ID)?;
     require_selected(&work, MODE_WORK_ID, "工作模式，当前已选中")?;
     capture(root, "11_work_mode_restored")?;
     wait_alarm(false, root, "12_game_alarm_cancelled_on_work_switch")?;
+    if active_game_notification()? {
+        return Err("A stale game reminder remained after switching back to work".into());
+    }
 
     cmd(&["shell", "am", "force-stop", PACKAGE])?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
@@ -253,7 +293,8 @@ fn main() {
              PASS: signed candidate installed on API 35; work is the default; \
              game mode selection persisted across force-stop; the ten-minute alarm \
              was present while running, re-armed after restart and resume, cancelled \
-             on pause and work-mode switch; work mode survived restart. \
+             on pause and work-mode switch; a real game notification arrived, the next \
+             interval was armed and switching to work cleared the notification; work mode survived restart. \
              Screenshots, accessibility hierarchies, alarm dumps and runtime logs are attached.\n"
         ),
         Err(error) => format!(
@@ -265,4 +306,18 @@ fn main() {
     let _ = fs::write(root.join("report.md"), &report);
     println!("{report}");
     if result.is_err() { std::process::exit(1); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cancelled_alarm_history_cannot_stand_in_for_pending_delivery() {
+        let tag = format!("tag=*walarm*:{GAME_ACTION}");
+        let report = |pending: &str| format!(
+            "  1 pending alarms: \n    RTC_WAKEUP #1: Alarm{{...}}\n      {pending}\n  Pending user blocked background alarms: \n{tag}\n");
+        assert_eq!(game_alarm_pending(&report(&tag)), Ok(true));
+        assert_eq!(game_alarm_pending(&report("tag=*walarm*:another.action")), Ok(false));
+        assert!(game_alarm_pending(&tag).is_err());
+    }
 }
