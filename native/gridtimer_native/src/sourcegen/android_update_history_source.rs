@@ -209,6 +209,14 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.39",
+        updatedAt = "",
+        summary = "修复知识页快速连续输入时偶发漏掉数字的问题",
+        sections = listOf(AndroidUpdateSection("知识", listOf(
+            "连续输入数字时按当前光标和选区依次写入，保留输入法组字、软键盘和快捷键的处理方式。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.38",
         updatedAt = "",
         summary = "修复 Word 保存到原知识页后新版附件丢失的问题",

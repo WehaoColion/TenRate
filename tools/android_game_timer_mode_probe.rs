@@ -112,9 +112,10 @@ fn tap(node: &Node) -> Result<(), String> {
     Ok(())
 }
 
-fn tap_id(selector: &str) -> Result<(), String> {
+fn tap_id(root: &Path, selector: &str) -> Result<(), String> {
     for _ in 0..12 {
         let xml = dump()?;
+        if android_launcher_overlay::wait_once(root, &xml, cmd)? { continue; }
         if let Some(node) = find_node(&xml, selector) { return tap(&node); }
         sleep(Duration::from_millis(450));
     }
@@ -212,6 +213,32 @@ fn capture_mode(root: &Path, name: &str, expected: &str) -> Result<(), String> {
     require_selected(&capture(root, name)?, expected)
 }
 
+// The Pixel launcher on a fresh image can still be processing first boot
+// after sys.boot_completed. Require a responsive home screen before starting
+// the measured application. Never dismiss an application ANR.
+fn await_home(root: &Path) -> Result<(), String> {
+    cmd(&["shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
+        "-c", "android.intent.category.HOME"])?;
+    let started = Instant::now();
+    let mut ready = 0;
+    while started.elapsed() < Duration::from_secs(90) {
+        let xml = dump()?;
+        if android_launcher_overlay::wait_once(root, &xml, cmd)? {
+            ready = 0;
+            continue;
+        }
+        if xml.contains("package=\"com.google.android.apps.nexuslauncher\"")
+            || xml.contains("package=\"com.android.launcher3\"") {
+            ready += 1;
+            if ready == 3 { return Ok(()); }
+        } else {
+            ready = 0;
+        }
+        sleep(Duration::from_secs(3));
+    }
+    Err("The emulator never presented a stable home screen before launch".into())
+}
+
 fn run(root: &Path) -> Result<(), String> {
     cmd(&["wait-for-device"])?;
     let package = cmd(&["shell", "dumpsys", "package", PACKAGE])?;
@@ -221,6 +248,7 @@ fn run(root: &Path) -> Result<(), String> {
 
     cmd(&["shell", "pm", "clear", PACKAGE])?;
     cmd(&["shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS"])?;
+    await_home(root)?;
     let _ = cmd(&["logcat", "-c"]);
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     cmd(&["shell", "cmd", "locale", "set-app-locales", PACKAGE, "--user", "0", "--locales", "zh-CN"])?;
@@ -228,10 +256,10 @@ fn run(root: &Path) -> Result<(), String> {
     fs::write(root.join("app_locales.txt"), locale).map_err(|e| e.to_string())?;
 
     capture_mode(root, "01_home_default_work", MODE_WORK_ID)?;
-    tap_id(MODE_GAME_ID)?;
+    tap_id(root, MODE_GAME_ID)?;
     capture_mode(root, "02_game_mode_selected", MODE_GAME_ID)?;
 
-    tap_id("focus_timer_start")?;
+    tap_id(root, "focus_timer_start")?;
     capture(root, "03_game_timer_started")?;
     wait_alarm(true, root, "04_game_alarm_scheduled")?;
 
@@ -241,17 +269,17 @@ fn run(root: &Path) -> Result<(), String> {
     capture_mode(root, "05_game_mode_after_restart", MODE_GAME_ID)?;
     wait_alarm(true, root, "06_game_alarm_rearmed_after_restart")?;
 
-    tap_id("focus_timer_pause")?;
+    tap_id(root, "focus_timer_pause")?;
     capture(root, "07_game_timer_paused")?;
     wait_alarm(false, root, "08_game_alarm_cancelled_while_paused")?;
 
     let resumed = Instant::now();
-    tap_id("focus_timer_resume")?;
+    tap_id(root, "focus_timer_resume")?;
     capture(root, "09_game_timer_resumed")?;
     wait_alarm(true, root, "10_game_alarm_rearmed_after_resume")?;
     observe_reminder(root, resumed)?;
 
-    tap_id(MODE_WORK_ID)?;
+    tap_id(root, MODE_WORK_ID)?;
     capture_mode(root, "11_work_mode_restored", MODE_WORK_ID)?;
     wait_alarm(false, root, "12_game_alarm_cancelled_on_work_switch")?;
     if active_game_notification()? {
@@ -279,6 +307,12 @@ fn main() {
         std::process::exit(2);
     }
     let result = run(&root);
+    if result.is_err() {
+        let _ = capture(&root, "failure");
+        if let Ok(events) = cmd(&["logcat", "-b", "events", "-d", "-s", "am_anr:I"]) {
+            let _ = fs::write(root.join("failure_anrs.txt"), events);
+        }
+    }
     let report = match &result {
         Ok(()) => format!(
             "# Android {VERSION} work/game mode acceptance\n\n\

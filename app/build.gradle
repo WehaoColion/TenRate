@@ -1,3 +1,4 @@
+// v3.0.3.39 - Keep unclassified virtual digits on the live editor selection.
 // v3.0.3.38 - Associate timer mode descriptions with the selected controls.
 // v3.0.3.37 - Decouple broadcast completion from historical workspace restore.
 // v3.0.3.36 - Bound timer controls and expose mutually exclusive mode selection.
@@ -268,8 +269,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 34
-        versionCode 30172
-        versionName '3.0.3.38'
+        versionCode 30173
+        versionName '3.0.3.39'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'

@@ -1329,9 +1329,9 @@ jobs:
           profile: pixel_6
           disable-animations: false
           emulator-boot-timeout: 600
-          # Use a supported software renderer. Keep the native Pixel 6 surface,
-          # all animation scales and the release frame budget unchanged.
-          emulator-options: -no-window -gpu lavapipe -noaudio -no-boot-anim -no-snapshot -camera-back none
+          # Keep Pixel 6 native size, full animations and the original frame
+          # budget. Record the actual driver independently of the requested GPU.
+          emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: |
             set -eu
             adb install -r motion_apk/tenfold_v*.apk

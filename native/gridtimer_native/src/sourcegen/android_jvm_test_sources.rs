@@ -134,6 +134,25 @@ import kotlinx.coroutines.CompletableDeferred
 
 class TenfoldEditingTest {
 
+    @Test fun documentDigitSourceChangesPreserveSelectionAndRespectImeOwnership() {
+        val selection = TextFieldValue("a23b", TextRange(3, 1))
+        fun edit(live: TextFieldValue = selection, source: Int = android.view.InputDevice.SOURCE_UNKNOWN,
+            virtual: Boolean = true, soft: Boolean = false, plain: Boolean = true,
+            keyCode: Int = android.view.KeyEvent.KEYCODE_7, value: Int = '7'.code) =
+            directDocumentEdit(live, source, virtual, soft, plain, false, keyCode, value)
+        val changed = requireNotNull(edit())
+        assertEquals("a7b", changed.text)
+        assertEquals(TextRange(2), changed.selection)
+        assertEquals("a77b", edit(changed, android.view.InputDevice.SOURCE_KEYBOARD)?.text)
+        assertNull(edit(virtual = false))
+        assertNull(edit(soft = true))
+        assertNull(edit(plain = false))
+        assertNull(edit(source = android.view.InputDevice.SOURCE_DPAD))
+        assertNull(edit(value = '9'.code))
+        assertNull(edit(keyCode = android.view.KeyEvent.KEYCODE_A, value = 'a'.code))
+        assertNull(edit(selection.copy(composition = TextRange(1, 3))))
+    }
+
     @Test fun onlyAnOpaqueSettledNotebookCanCoverTheHomeBackdrop() {
         fun covered(settled: Boolean = true, background: Float = 1f, scale: Float = 1f,
             alpha: Float = 1f, lift: Float = 0f, radius: Int = 0) =

@@ -1,3 +1,4 @@
+// v3.0.3.39 - Keep unclassified virtual digit presses in the same edit stream.
 // v3.0.3.34 - Route plain hardware digits through the live field before IME dispatch.
 // v3.0.2.120 - Distinguish activity dispatch from body preview input without consuming any key.
 // v3.0.2.119 - Verify late draft projection in the actual release pipeline, not the early transform fixture.
@@ -273,29 +274,45 @@ private fun Modifier.auditBodyBeforeIme(counts: LongArray?): Modifier {
 // same burst. Sending one half through the IME and committing the other half
 // here can reorder callbacks and overwrite the latest selection. Soft input,
 // physical keyboard composition, dead keys and shortcuts remain IME-owned.
+internal fun directDocumentEdit(
+    live: TextFieldValue, source: Int, virtual: Boolean, soft: Boolean,
+    plain: Boolean, shifted: Boolean, keyCode: Int, value: Int
+): TextFieldValue? {
+    if (soft || live.composition != null) return null
+    val keyboard = android.view.InputDevice.SOURCE_KEYBOARD
+    val fromKeyboard = (source and keyboard) == keyboard
+    val number = plain && value in '0'.code..'9'.code &&
+        keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9
+    // Android can deliver a coherent numeric key event with no declared source.
+    // Limit this case to the virtual device and an exact key/character pair.
+    val unclassifiedDigit = source == android.view.InputDevice.SOURCE_UNKNOWN &&
+        virtual && number && keyCode - android.view.KeyEvent.KEYCODE_0 == value - '0'.code
+    val directText = virtual && (plain || shifted) && value in ' '.code..'~'.code
+    if (!unclassifiedDigit && !(fromKeyboard && (directText || number))) return null
+    val from = live.selection.min
+    val next = live.text.replaceRange(from, live.selection.max, value.toChar().toString())
+    return TextFieldValue(next, TextRange(from + 1))
+}
+
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun Modifier.bodyDirectKeys(
+    counts: LongArray?,
     read: () -> TextFieldValue,
     change: (TextFieldValue) -> Unit
 ): Modifier = onPreInterceptKeyBeforeSoftKeyboard { event ->
     val key = event.nativeKeyEvent
-    if (key.action != android.view.KeyEvent.ACTION_DOWN || key.isCanceled ||
-        !key.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD) ||
-        key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0
-    ) return@onPreInterceptKeyBeforeSoftKeyboard false
-    val value = key.unicodeChar
-    val directText = key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD &&
-        (key.hasNoModifiers() || key.hasModifiers(android.view.KeyEvent.META_SHIFT_ON)) &&
-        value in ' '.code..'~'.code
-    val number = key.hasNoModifiers() && value in '0'.code..'9'.code &&
-        key.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9
-    if (!directText && !number) return@onPreInterceptKeyBeforeSoftKeyboard false
-    val live = read()
-    if (live.composition != null) return@onPreInterceptKeyBeforeSoftKeyboard false
-    val from = live.selection.min
-    val to = live.selection.max
-    val next = live.text.replaceRange(from, to, value.toChar().toString())
-    change(TextFieldValue(next, TextRange(from + 1)))
+    if (key.action != android.view.KeyEvent.ACTION_DOWN || key.isCanceled)
+        return@onPreInterceptKeyBeforeSoftKeyboard false
+    val next = directDocumentEdit(read(), key.source,
+        key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+        key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0,
+        key.hasNoModifiers(), key.hasModifiers(android.view.KeyEvent.META_SHIFT_ON),
+        key.keyCode, key.unicodeChar) ?: return@onPreInterceptKeyBeforeSoftKeyboard false
+    change(next)
+    if (counts != null && key.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {
+        counts[2]++
+        if (key.source == android.view.InputDevice.SOURCE_UNKNOWN) counts[3]++
+    }
     true
 }
 "#);
@@ -308,7 +325,7 @@ private fun Modifier.bodyDirectKeys(
     replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
         "                                .onPreviewKeyEvent { event ->",
         r#"                                .auditBodyBeforeIme(preImeKeyCounts)
-                                .bodyDirectKeys(readTextFieldState, onTextChanged)
+                                .bodyDirectKeys(preImeKeyCounts, readTextFieldState, onTextChanged)
                                 .onPreviewKeyEvent { event ->
                                     if (event.type == KeyEventType.KeyDown &&
                                         event.nativeKeyEvent.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {
@@ -321,6 +338,7 @@ private fun Modifier.bodyDirectKeys(
             "phase=document_exit_input_boundary numericKeyDowns=${editorPhysicalKeyDowns[0]} " +
                 "bodyFocusedActivityNumericDowns=${windowBodyAudit?.count() ?: -1L} " +
                 "preImeBodyDowns=${preImeKeyCounts?.get(0)} preImeBodyUps=${preImeKeyCounts?.get(1)} " +
+                "directDigits=${preImeKeyCounts?.get(2)} unclassifiedDigits=${preImeKeyCounts?.get(3)} " +
                 "bodyFocusSegments=${windowBodyAudit?.segments ?: 0} " +
                 "activitySessionNumericDowns=${com.ofairyo.gridtimer.EmulatorNumericInputAudit.numericDowns - activityInputBaseline}")"#)?;
     // Hardware Backspace must be authorized by the live editor field, not
@@ -356,7 +374,7 @@ private fun Modifier.bodyDirectKeys(
     // Emulator-only aggregate: no key values, text, IDs or per-key logging.
     val auditPhysicalKeys = remember { com.ofairyo.gridtimer.EmulatorNumericInputAudit.enabled }
     val editorPhysicalKeyDowns = remember(editorSession) { longArrayOf(0L) }
-    val preImeKeyCounts = remember(editorSession) { if (auditPhysicalKeys) longArrayOf(0L, 0L) else null }
+    val preImeKeyCounts = remember(editorSession) { if (auditPhysicalKeys) LongArray(4) else null }
     val activityInputBaseline = remember(editorSession) { com.ofairyo.gridtimer.EmulatorNumericInputAudit.numericDowns }
     val windowBodyAudit = remember(editorSession) {
         if (auditPhysicalKeys) com.ofairyo.gridtimer.EmulatorBodyInputWindow() else null
