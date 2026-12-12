@@ -209,6 +209,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.42",
+        updatedAt = "",
+        summary = "处理知识页连续输入后返回仍停在编辑器的问题",
+        sections = listOf(AndroidUpdateSection("知识", listOf(
+            "正文输入时，返回键先收起可见键盘并释放输入焦点。再次返回时核对保存结果，再退出页面。",
+            "正在组字、选择文字或取消按键时保留系统处理方式。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.41",
         updatedAt = "2026-12-12 11:23",
         summary = "修复游戏计时满十分钟只有通知没有休息铃声的问题",

@@ -1,3 +1,5 @@
+[Android 3.0.3.42 分开处理收起键盘和退出知识页](android/release_notes_v3.0.3.42.md)。
+
 [Android 3.0.3.41 修复游戏计时满十分钟只有通知没有休息铃声](android/release_notes_v3.0.3.41.md)。
 
 [Android 3.0.3.40 保留 Word 附件卡片并统一知识页菜单语言](android/release_notes_v3.0.3.40.md)。

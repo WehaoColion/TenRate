@@ -264,31 +264,7 @@ fn capture_mode(root: &Path, name: &str, expected: &str) -> Result<(), String> {
     require_selected(&capture(root, name)?, expected)
 }
 
-// The Pixel launcher on a fresh image can still be processing first boot
-// after sys.boot_completed. Require a responsive home screen before starting
-// the measured application. Never dismiss an application ANR.
-fn await_home(root: &Path) -> Result<(), String> {
-    cmd(&["shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
-        "-c", "android.intent.category.HOME"])?;
-    let started = Instant::now();
-    let mut ready = 0;
-    while started.elapsed() < Duration::from_secs(90) {
-        let xml = dump()?;
-        if android_launcher_overlay::wait_once(root, &xml, cmd)? {
-            ready = 0;
-            continue;
-        }
-        if xml.contains("package=\"com.google.android.apps.nexuslauncher\"")
-            || xml.contains("package=\"com.android.launcher3\"") {
-            ready += 1;
-            if ready == 3 { return Ok(()); }
-        } else {
-            ready = 0;
-        }
-        sleep(Duration::from_secs(3));
-    }
-    Err("The emulator never presented a stable home screen before launch".into())
-}
+mod android_launcher_ready;
 
 fn run(root: &Path) -> Result<(), String> {
     cmd(&["wait-for-device"])?;
@@ -299,7 +275,7 @@ fn run(root: &Path) -> Result<(), String> {
 
     cmd(&["shell", "pm", "clear", PACKAGE])?;
     cmd(&["shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS"])?;
-    await_home(root)?;
+    android_launcher_ready::await_home(root)?;
     let _ = cmd(&["logcat", "-c"]);
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     cmd(&["shell", "cmd", "locale", "set-app-locales", PACKAGE, "--user", "0", "--locales", "zh-CN"])?;

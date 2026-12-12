@@ -176,6 +176,7 @@ fn elements(xml: &str) -> Vec<Node> {
 }
 mod android_fresh_hierarchy;
 mod android_launcher_overlay;
+mod android_launcher_ready;
 fn dump() -> Result<String, String> {
     android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/knowledge_appearance.xml", 6)
 }
@@ -625,7 +626,7 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
     let trace = cmd(&["logcat", "-d", "-s", "NoteSaveLatency:I"]);
     let trace = trace.unwrap_or_else(|error| format!("Exit diagnostic unavailable: {error}"));
     fs::write(root.join("body_exit_receipt_trace.txt"), &trace).map_err(|e| e.to_string())?;
-    for line in trace.lines().filter(|line| line.contains("phase=document_exit_")) {
+    for line in trace.lines().filter(|line| line.contains("phase=document_exit_") || line.contains("phase=document_keyboard_dismissed")) {
         println!("Nested exit app evidence: {line}");
     }
     if !exited || elapsed > EDIT_BUDGET_MS {
@@ -1594,6 +1595,7 @@ mod startup_events {
 
 fn storage_growth(root: &Path) -> Result<String, String> {
     ensure_emulator_root()?;
+    android_launcher_ready::await_home(root)?;
     let version = installed_version(&cmd(&["shell", "dumpsys", "package", PACKAGE])?)?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(7));

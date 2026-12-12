@@ -134,6 +134,23 @@ import kotlinx.coroutines.CompletableDeferred
 
 class TenfoldEditingTest {
 
+    @Test fun hardwareBackDismissesOnlyOneKeyboardWithoutInterceptingComposition() {
+        val press = DocumentKeyboardBack()
+        val field = TextFieldValue("123", TextRange(3))
+        val composing = field.copy(composition = TextRange(0, 3))
+        assertFalse(press.begin(1, true, composing))
+        assertFalse(press.begin(2, true, field.copy(selection = TextRange(0, 2))))
+        assertTrue(press.begin(3, true, field))
+        assertFalse(press.release(2, false, field))
+        assertFalse(press.release(3, true, field))
+        assertTrue(press.begin(4, true, field))
+        assertFalse(press.release(4, false, composing))
+        assertTrue(press.begin(5, true, field))
+        assertTrue(press.release(5, false, field))
+        assertFalse(press.release(5, false, field))
+        assertFalse(press.begin(6, false, field))
+    }
+
     @Test fun documentDigitSourceChangesPreserveSelectionAndRespectImeOwnership() {
         val selection = TextFieldValue("a23b", TextRange(3, 1))
         fun edit(live: TextFieldValue = selection, source: Int = android.view.InputDevice.SOURCE_UNKNOWN,

@@ -1,3 +1,4 @@
+// v3.0.3.42 - Complete a visible keyboard dismissal before leaving the editor.
 // v3.0.3.39 - Keep unclassified virtual digit presses in the same edit stream.
 // v3.0.3.34 - Route plain hardware digits through the live field before IME dispatch.
 // v3.0.2.120 - Distinguish activity dispatch from body preview input without consuming any key.
@@ -254,7 +255,58 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
     // the optional emulator counters independent of production key routing.
     replace_once(source, "import androidx.compose.ui.input.key.onPreviewKeyEvent",
         "import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard\nimport androidx.compose.ui.input.key.onPreviewKeyEvent")?;
+    replace_once(source, "import androidx.compose.foundation.layout.imePadding\n",
+        "import androidx.compose.foundation.layout.imePadding\nimport androidx.compose.foundation.layout.ime\n")?;
     source.push_str(r#"
+// A completed hardware Back press can close one visible keyboard, never
+// both the keyboard and the page. The existing BackHandler owns page exit.
+internal class DocumentKeyboardBack {
+    private var pressedAt: Long? = null
+    fun begin(time: Long, visible: Boolean, field: TextFieldValue): Boolean {
+        pressedAt = time.takeIf { visible && field.composition == null && field.selection.collapsed }
+        return pressedAt != null
+    }
+    fun owns(time: Long): Boolean = pressedAt == time
+    fun release(time: Long, cancelled: Boolean, field: TextFieldValue): Boolean {
+        if (!owns(time)) return false
+        pressedAt = null
+        return !cancelled && field.composition == null && field.selection.collapsed
+    }
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun Modifier.dismissDocumentKeyboard(read: () -> TextFieldValue, audit: Boolean): Modifier {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    val insets = WindowInsets.ime
+    val active = LocalDocumentTransitionActive.current
+    val press = remember(active) { DocumentKeyboardBack() }
+    return onPreInterceptKeyBeforeSoftKeyboard { event ->
+        val key = event.nativeKeyEvent
+        if (!active || key.keyCode != android.view.KeyEvent.KEYCODE_BACK ||
+            !key.hasNoModifiers() || key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0
+        ) return@onPreInterceptKeyBeforeSoftKeyboard false
+        when (key.action) {
+            android.view.KeyEvent.ACTION_DOWN -> {
+                if (key.repeatCount != 0) press.owns(key.downTime)
+                else press.begin(key.downTime, insets.getBottom(density) > 0, read())
+            }
+            android.view.KeyEvent.ACTION_UP -> {
+                if (!press.owns(key.downTime)) return@onPreInterceptKeyBeforeSoftKeyboard false
+                if (press.release(key.downTime, key.isCanceled, read())) {
+                    keyboard?.hide()
+                    focus.clearFocus(force = true)
+                    if (audit) android.util.Log.i("NoteSaveLatency", "phase=document_keyboard_dismissed")
+                }
+                true
+            }
+            else -> false
+        }
+    }
+}
+
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun Modifier.auditBodyBeforeIme(counts: LongArray?): Modifier {
     if (counts == null) return this
@@ -325,6 +377,7 @@ private fun Modifier.bodyDirectKeys(
     replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
         "                                .onPreviewKeyEvent { event ->",
         r#"                                .auditBodyBeforeIme(preImeKeyCounts)
+                                .dismissDocumentKeyboard(readTextFieldState, preImeKeyCounts != null)
                                 .bodyDirectKeys(preImeKeyCounts, readTextFieldState, onTextChanged)
                                 .onPreviewKeyEvent { event ->
                                     if (event.type == KeyEventType.KeyDown &&

@@ -1039,7 +1039,8 @@ mod tests {
             assert!(editor.contains("KeyboardOptions(autoCorrect = false)"));
             assert_eq!(editor.matches(".auditBodyBeforeIme(preImeKeyCounts)").count(), 1);
             assert!(editor.contains("if (counts == null) return this"));
-            let pre_ime = editor.split("return onPreInterceptKeyBeforeSoftKeyboard { event ->").nth(1).unwrap()
+            let audit = editor.split_once("private fun Modifier.auditBodyBeforeIme(").unwrap().1;
+            let pre_ime = audit.split("return onPreInterceptKeyBeforeSoftKeyboard { event ->").nth(1).unwrap()
                 .split("\n}").next().unwrap();
             assert!(pre_ime.contains("ACTION_DOWN -> counts[0]++"));
             assert!(pre_ime.contains("ACTION_UP -> counts[1]++"));

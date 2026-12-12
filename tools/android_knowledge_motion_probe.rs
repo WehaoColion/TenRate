@@ -60,6 +60,7 @@ fn elements(xml: &str) -> Vec<Node> {
 }
 mod android_fresh_hierarchy;
 mod android_launcher_overlay;
+mod android_launcher_ready;
 fn dump() -> Result<String, String> {
     android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/knowledge_appearance.xml", 6)
 }
@@ -440,6 +441,7 @@ fn run(root: &Path) -> Result<String, String> {
     cmd(&["wait-for-device"])?;
     let package_info = cmd(&["shell", "dumpsys", "package", PACKAGE])?;
     let version = installed_version(&package_info)?;
+    android_launcher_ready::await_home(root)?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(7));
     directory(root)?;
