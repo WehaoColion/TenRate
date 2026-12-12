@@ -92,12 +92,16 @@ fn dump() -> Result<String, String> {
 fn capture(root: &Path, name: &str) -> Result<String, String> {
     let xml = dump()?;
     fs::write(root.join(format!("{name}.xml")), &xml).map_err(|e| e.to_string())?;
+    screenshot(root, name)?;
+    Ok(xml)
+}
+
+fn screenshot(root: &Path, name: &str) -> Result<(), String> {
     let image = adb(&["exec-out", "screencap", "-p"])?;
     if !image.status.success() || !image.stdout.starts_with(b"\x89PNG") {
         return Err(format!("{name}: screenshot not available"));
     }
-    fs::write(root.join(format!("{name}.png")), image.stdout).map_err(|e| e.to_string())?;
-    Ok(xml)
+    fs::write(root.join(format!("{name}.png")), image.stdout).map_err(|e| e.to_string())
 }
 
 fn find_node(xml: &str, selector: &str) -> Option<Node> {
@@ -138,34 +142,48 @@ fn game_alarm_pending(report: &str) -> Result<bool, String> {
     Ok(pending.lines().any(|line| line.trim() == active_tag))
 }
 
-fn active_game_notification() -> Result<bool, String> {
-    let keys = cmd(&["shell", "cmd", "notification", "list"])?;
+fn game_notification_key(keys: &str) -> Result<Option<&str>, String> {
     if keys.contains("Unknown command") || keys.contains("Exception") {
         return Err("Android did not provide the active notification list".into());
     }
-    Ok(keys.lines().any(|key| {
-        let mut parts = key.trim().split('|');
-        parts.nth(1) == Some(PACKAGE) && parts.next() == Some("78001")
+    Ok(keys.lines().map(str::trim).find(|key| {
+        let mut parts = key.split('|');
+        parts.next() == Some("0") && parts.next() == Some(PACKAGE)
+            && parts.next() == Some("78001")
     }))
+}
+
+fn current_notification() -> Result<Option<String>, String> {
+    let keys = cmd(&["shell", "cmd", "notification", "list"])?;
+    Ok(game_notification_key(&keys)?.map(str::to_owned))
 }
 
 fn observe_reminder(root: &Path, resumed: Instant) -> Result<(), String> {
     // The first few active seconds precede restart and pause. Allow for
     // emulator scheduling and the platform's inexact alarm fallback.
-    loop {
-        if active_game_notification()? { break; }
+    let delivered = loop {
+        if let Some(key) = current_notification()? { break key; }
         if resumed.elapsed() > Duration::from_secs(900) {
             return Err("No visible game reminder within 15 minutes of resume".into());
         }
         sleep(Duration::from_secs(5));
-    }
+    };
     let seconds = resumed.elapsed().as_secs();
     fs::write(root.join("game_reminder_elapsed.txt"), format!("seconds_after_resume={seconds}\n"))
         .map_err(|e| e.to_string())?;
     if seconds < 480 { return Err(format!("Unexpected early reminder {seconds}s after resume")); }
     cmd(&["shell", "cmd", "statusbar", "expand-notifications"])?;
     sleep(Duration::from_millis(900));
-    let result = capture(root, "10_game_reminder_delivered");
+    // The system shade updates the elapsed time continuously, so UIAutomator
+    // cannot reliably wait for idle. Require the same live notification key
+    // on both sides of the actual screenshot. App controls still require XML.
+    let result = (|| -> Result<(), String> {
+        screenshot(root, "10_game_reminder_delivered")?;
+        if current_notification()?.as_ref() != Some(&delivered) {
+            return Err("The game notification vanished during screen capture".into());
+        }
+        fs::write(root.join("10_game_reminder_delivered.txt"), &delivered).map_err(|e| e.to_string())
+    })();
     cmd(&["shell", "cmd", "statusbar", "collapse"])?;
     result?;
     wait_alarm(true, root, "10_game_next_alarm")?;
@@ -282,7 +300,7 @@ fn run(root: &Path) -> Result<(), String> {
     tap_id(root, MODE_WORK_ID)?;
     capture_mode(root, "11_work_mode_restored", MODE_WORK_ID)?;
     wait_alarm(false, root, "12_game_alarm_cancelled_on_work_switch")?;
-    if active_game_notification()? {
+    if current_notification()?.is_some() {
         return Err("A stale game reminder remained after switching back to work".into());
     }
 
@@ -337,6 +355,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_live_game_notification_for_the_active_emulator_user_counts() {
+        let key = format!("0|{PACKAGE}|78001|null|10281");
+        assert_eq!(game_notification_key(&key).unwrap(), Some(key.as_str()));
+        assert!(game_notification_key(&key.replace("78001", "78002")).unwrap().is_none());
+        assert!(game_notification_key(&key.replace(PACKAGE, "com.example")).unwrap().is_none());
+        assert!(game_notification_key(&format!("1{key}")).unwrap().is_none());
+        assert!(game_notification_key("Unknown command").is_err());
+    }
     #[test]
     fn mode_requires_exclusive_selection_independent_of_language() {
         let control = |id: &str, checked: bool, label: &str| format!(

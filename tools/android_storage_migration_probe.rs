@@ -275,6 +275,17 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     let sql = history_fixture_sql::EMPTY_CHUNK_FIXTURE_TO_V5.replace('\'', "'\"'\"'");
     cmd(&["shell", &format!("sqlite3 -batch -bail {DATABASE} '{sql}'")])?;
     require_stopped_app()?;
+    // FULL auto-vacuum can free pages during conversion, bypassing the
+    // low-space VACUUM barrier. Keep pages on the tiny stopped emulator
+    // fixture only, before seeding history. Leave app policy unchanged.
+    let layout = cmd(&["shell", &format!("sqlite3 -batch -bail {DATABASE} 'PRAGMA auto_vacuum; PRAGMA auto_vacuum=NONE; VACUUM; PRAGMA auto_vacuum; PRAGMA quick_check;'")])?;
+    let fields: Vec<_> = layout.split_whitespace().collect();
+    if !matches!(fields.as_slice(), ["0" | "1" | "2", "0", "ok"]) {
+        return Err(format!("Legacy fixture must retain unused pages for explicit reclaim: {layout}"));
+    }
+    receipt(root, "fixture_layout.txt", &layout)?;
+    println!("Migration fixture auto_vacuum before={} after=0 quick_check=ok", fields[0]);
+    require_stopped_app()?;
     println!(
         "{}",
         cmd(&[

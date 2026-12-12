@@ -1,3 +1,5 @@
+[Android 3.0.3.40 保留 Word 附件卡片并统一知识页菜单语言](android/release_notes_v3.0.3.40.md)。
+
 [Android 3.0.3.39 处理知识页快速输入偶发漏数字](android/release_notes_v3.0.3.39.md)。
 
 [Android 3.0.3.38 修复 Word 新版附件丢失并完善计时读屏提示](android/release_notes_v3.0.3.38.md)。

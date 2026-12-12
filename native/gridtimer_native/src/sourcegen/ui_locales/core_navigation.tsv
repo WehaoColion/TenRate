@@ -26,6 +26,17 @@ AI 问答	AI chat	AI चैट	Chat con IA	محادثة الذكاء الاصط�
 正在恢复本机数据	Restoring local data	स्थानीय डेटा पुनर्स्थापित हो रहा है	Restaurando datos locales	جارٍ استعادة البيانات المحلية	Restauration des données locales	স্থানীয় ডেটা পুনরুদ্ধার হচ্ছে	Restaurando dados locais	Memulihkan data lokal	مقامی ڈیٹا بحال ہو رہا ہے	ローカルデータを復元中
 数据准备完成后自动进入工作台	The workspace will open when your data is ready	डेटा तैयार होने पर कार्यस्थल खुलेगा	El espacio de trabajo se abrirá cuando los datos estén listos	ستفتح مساحة العمل عندما تصبح البيانات جاهزة	L’espace de travail s’ouvrira lorsque les données seront prêtes	ডেটা প্রস্তুত হলে কর্মক্ষেত্র খুলবে	O espaço de trabalho abrirá quando os dados estiverem prontos	Ruang kerja akan terbuka saat data siap	ڈیٹا تیار ہونے پر کام کی جگہ کھل جائے گی	データの準備ができ次第ワークスペースが開きます
 个子项	items	आइटम	elementos	عناصر	éléments	আইটেম	itens	item	اشیا	件の項目
+1 个子项	1 item	1 आइटम	1 elemento	عنصر واحد	1 élément	১টি আইটেম	1 item	1 item	ایک شے	1 件の項目
+子项	Items	आइटम	Elementos	العناصر	Éléments	আইটেম	Itens	Item	اشیا	項目
+文件夹 ·	Folder ·	फ़ोल्डर ·	Carpeta ·	مجلد ·	Dossier ·	ফোল্ডার ·	Pasta ·	Folder ·	فولڈر ·	フォルダ ·
+页面 ·	Page ·	पृष्ठ ·	Página ·	صفحة ·	Page ·	পৃষ্ঠা ·	Página ·	Halaman ·	صفحہ ·	ページ ·
+只读	Read only	केवल पढ़ने के लिए	Solo lectura	للقراءة فقط	Lecture seule	শুধু পড়ার জন্য	Somente leitura	Hanya baca	صرف پڑھنے کے لیے	読み取り専用
+新建子页面或子文件夹	New subpage or subfolder	नया उपपृष्ठ या सबफ़ोल्डर	Nueva subpágina o subcarpeta	صفحة فرعية أو مجلد فرعي جديد	Nouvelle sous-page ou nouveau sous-dossier	নতুন উপপৃষ্ঠা বা সাবফোল্ডার	Nova subpágina ou subpasta	Subhalaman atau subfolder baru	نیا ذیلی صفحہ یا ذیلی فولڈر	サブページまたはサブフォルダを作成
+更多页面操作	More page actions	पृष्ठ की और कार्रवाइयाँ	Más acciones de página	مزيد من إجراءات الصفحة	Autres actions sur la page	পৃষ্ঠার আরও কাজ	Mais ações da página	Tindakan halaman lainnya	صفحے کے مزید اختیارات	その他のページ操作
+子页面	Subpage	उपपृष्ठ	Subpágina	صفحة فرعية	Sous-page	উপপৃষ্ঠা	Subpágina	Subhalaman	ذیلی صفحہ	サブページ
+子文件夹	Subfolder	सबफ़ोल्डर	Subcarpeta	مجلد فرعي	Sous-dossier	সাবফোল্ডার	Subpasta	Subfolder	ذیلی فولڈر	サブフォルダ
+已展开	Expanded	विस्तृत	Desplegado	موسّع	Déplié	প্রসারিত	Expandido	Diperluas	کھلا ہوا	展開中
+已收起	Collapsed	संक्षिप्त	Contraído	مطوي	Replié	সংকুচিত	Recolhido	Diciutkan	بند	折りたたみ中
 继续提问	Ask another question	अगला प्रश्न पूछें	Hacer otra pregunta	طرح سؤال آخر	Poser une autre question	আরেকটি প্রশ্ন করুন	Fazer outra pergunta	Ajukan pertanyaan lagi	مزید سوال پوچھیں	次の質問
 暂无历史对话。	No previous chats.	अभी कोई पिछली चैट नहीं है।	No hay chats anteriores.	لا توجد محادثات سابقة.	Aucune discussion précédente.	আগের কোনো চ্যাট নেই।	Nenhuma conversa anterior.	Belum ada riwayat obrolan.	کوئی پچھلی چیٹ نہیں۔	過去のチャットはありません。
 等待前序保存完成…	Waiting for previous save…	पिछले सहेजने की प्रतीक्षा…	Esperando el guardado anterior…	بانتظار انتهاء الحفظ السابق…	En attente de l’enregistrement précédent…	আগের সংরক্ষণের অপেক্ষায়…	Aguardando salvamento anterior…	Menunggu penyimpanan sebelumnya…	پچھلے محفوظ کرنے کا انتظار…	前回の保存完了を待機中…

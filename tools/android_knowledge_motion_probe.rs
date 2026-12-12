@@ -196,10 +196,10 @@ fn create_parent_page(root: &Path) -> Result<(), String> {
     Ok(())
 }
 fn create_child_page(root: &Path) -> Result<(), String> {
-    if !tap_any(&["新建子页面或子文件夹", "新建 ▾"])? {
+    if !tap_any(&["新建子页面或子文件夹", "New subpage or subfolder", "新建 ▾", "New ▾"])? {
         return Err("Parent editor child-page action not visible".into());
     }
-    if !tap_any(&["子页面", "New subpage"])? {
+    if !tap_any(&["子页面", "Subpage", "New subpage"])? {
         return Err("Child-page creation menu item not visible".into());
     }
     fill_create_page_dialog(root, CHILD_PAGE, "09_child_page_dialog")?;

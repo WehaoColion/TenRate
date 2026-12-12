@@ -1553,6 +1553,28 @@ class TenfoldEditingTest {
         assertEquals(1L, session.saveRequestGeneration.value)
     }
 
+    @Test fun replacingAFileKeepsItsBlockThroughEditsUndoAndRedo() {
+        val attachment = NoteBlock(id = "doc", type = NoteBlockType.IMAGE, attachmentId = "before", caption = "说明")
+        val other = attachment.copy(id = "removed", attachmentId = "deleted")
+        val start = initial(false).copy(blocks = initial(false).blocks + attachment + other)
+        val session = DocumentEditorSession(start, false)
+        session.acceptAttachmentIds(setOf("before", "deleted"))
+        val liveText = TextFieldValue("未提交", TextRange(2), TextRange(0, 2))
+        session.textFieldStates["text"] = liveText
+        session.undoStack.add(start)
+        session.redoStack.add(start)
+        val published = attachment.copy(attachmentId = "after", caption = "文件名")
+        session.acceptAttachmentIds(setOf("after"), listOf(published))
+        val expected = initial(false).blocks + attachment.copy(attachmentId = "after")
+        assertEquals(expected, session.blocks.value)
+        assertEquals(expected, session.undoStack.single().blocks)
+        assertEquals(expected, session.redoStack.single().blocks)
+        assertEquals(liveText, session.textFieldStates["text"])
+        assertEquals(1L, session.saveRequestGeneration.value)
+        session.acceptAttachmentIds(setOf("after"), listOf(published))
+        assertEquals(1L, session.saveRequestGeneration.value)
+    }
+
     @Test fun firstAttachmentObservationDoesNotRemoveUnknownLegacyBlocks() {
         val image = NoteBlock(id = "image", type = NoteBlockType.IMAGE, attachmentId = "legacy")
         val session = DocumentEditorSession(initial(false).copy(blocks = listOf(image)), false)

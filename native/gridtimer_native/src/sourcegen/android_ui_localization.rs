@@ -340,12 +340,6 @@ pub fn finalize_ui(path: &str, source: &str) -> String {
             "import androidx.compose.material3.*\nimport com.ofairyo.gridtimer.i18n.Text\n", 1);
     }
     output = output.replace("androidx.compose.material3.Text(", "com.ofairyo.gridtimer.i18n.Text(");
-    // Translate only known system fragments at explicit UI boundaries.
-    // No substring replacement over user-entered or stored content.
-    if path.ends_with("/KnowledgeHierarchyUi.kt") || output.contains("private fun KnowledgeHierarchyBrowserFrame(") {
-        output = output.replace("displayedIds.size.toString() + \" 个子项\"",
-            "displayedIds.size.toString() + \" \" + com.ofairyo.gridtimer.i18n.localizedUiText(\"个子项\")");
-    }
     output
 }
 
