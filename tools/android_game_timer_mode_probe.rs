@@ -9,10 +9,14 @@ use std::{
 
 const PACKAGE: &str = "com.ofairyo.gridtimer";
 const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
-const VERSION: &str = "3.0.3.33";
+#[allow(dead_code)]
+#[path = "../native/gridtimer_native/src/android_release_identity.rs"]
+mod android_release_identity;
+mod android_fresh_hierarchy;
+use android_release_identity::{installed_version, ANDROID_APP_VERSION as VERSION};
 const MODE_WORK_ID: &str = "game_timer_mode_work";
 const MODE_GAME_ID: &str = "game_timer_mode_game";
-const GAME_RECEIVER: &str = "GameTimerReminderReceiver";
+const GAME_ACTION: &str = "com.ofairyo.gridtimer.action.GAME_TIMER_REMINDER";
 
 #[derive(Clone, Debug)]
 struct Node {
@@ -62,14 +66,7 @@ fn nodes(xml: &str) -> Vec<Node> {
 }
 
 fn dump() -> Result<String, String> {
-    for _ in 0..5 {
-        let _ = cmd(&["shell", "uiautomator", "dump", "/sdcard/game_mode.xml"]);
-        if let Ok(xml) = cmd(&["exec-out", "cat", "/sdcard/game_mode.xml"]) {
-            if xml.contains("<hierarchy") { return Ok(xml); }
-        }
-        sleep(Duration::from_millis(300));
-    }
-    Err("Android UI hierarchy could not be read".into())
+    android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/game_mode.xml", 5)
 }
 
 fn capture(root: &Path, name: &str) -> Result<String, String> {
@@ -96,7 +93,10 @@ fn find_node(xml: &str, selector: &str) -> Option<Node> {
 }
 
 fn find_any(xml: &str, labels: &[&str]) -> Option<Node> {
-    nodes(xml).into_iter().find(|node| {
+    // The resume badge and the resume button share a label. Only the
+    // action row is below the mode selector in the focus card.
+    let top = find_node(xml, MODE_GAME_ID)?.bounds[3];
+    nodes(xml).into_iter().filter(|node| node.bounds[1] >= top).find(|node| {
         labels.iter().any(|label| node.text == *label || node.description == *label)
     })
 }
@@ -133,12 +133,26 @@ fn alarm_snapshot() -> Result<String, String> {
     cmd(&["shell", "dumpsys", "alarm"])
 }
 
+fn game_alarm_pending(report: &str) -> Result<bool, String> {
+    // Historical delivery and cancellation entries survive a real cancel.
+    let (_, pending) = report.split_once("Pending alarm batches:")
+        .or_else(|| report.split_once("Pending alarms:"))
+        .ok_or("Missing active alarm section in dumpsys alarm")?;
+    Ok(pending.lines().skip(1).take_while(|line| {
+        line.trim().is_empty() || line.starts_with("    ") ||
+        line.trim_start().starts_with("Batch{") || line.contains("RTC_WAKEUP #") ||
+        line.contains("Alarm{")
+    }).any(|line| line.contains(GAME_ACTION)))
+}
+
 fn wait_alarm(expected: bool, root: &Path, phase: &str) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut last = String::new();
     while Instant::now() < deadline {
         last = alarm_snapshot()?;
-        let present = last.contains(GAME_RECEIVER) || last.contains("GAME_TIMER_REMINDER");
+        let present = game_alarm_pending(&last).inspect_err(|_| {
+            let _ = fs::write(root.join(format!("{phase}_unreadable.txt")), &last);
+        })?;
         if present == expected {
             fs::write(root.join(format!("{phase}_alarm.txt")), &last).map_err(|e| e.to_string())?;
             return Ok(());
@@ -147,7 +161,7 @@ fn wait_alarm(expected: bool, root: &Path, phase: &str) -> Result<(), String> {
     }
     fs::write(root.join(format!("{phase}_alarm_unexpected.txt")), &last).map_err(|e| e.to_string())?;
     Err(format!("{phase}: game alarm expected present={expected}, observed alarm receiver={}",
-        last.contains(GAME_RECEIVER) || last.contains("GAME_TIMER_REMINDER")))
+        game_alarm_pending(&last)?))
 }
 
 fn require_selected(xml: &str, resource_id: &str, selected_text: &str) -> Result<(), String> {
@@ -162,10 +176,7 @@ fn require_selected(xml: &str, resource_id: &str, selected_text: &str) -> Result
 fn run(root: &Path) -> Result<(), String> {
     cmd(&["wait-for-device"])?;
     let package = cmd(&["shell", "dumpsys", "package", PACKAGE])?;
-    if !package.contains(&format!("versionName={VERSION}")) ||
-       !package.contains("versionCode=30167") {
-        return Err("The installed package is not the exact signed 3.0.3.33 / 30167 candidate".into());
-    }
+    installed_version(&package)?;
     let sdk = cmd(&["shell", "getprop", "ro.build.version.sdk"])?;
     if sdk.trim() != "35" { return Err(format!("Expected Android API 35, observed {}", sdk.trim())); }
 
@@ -190,7 +201,7 @@ fn run(root: &Path) -> Result<(), String> {
     require_selected(&game, MODE_GAME_ID, "游戏模式，当前已选中")?;
     capture(root, "02_game_mode_selected")?;
 
-    tap_label(&["开始计时", "开始任务"])?;
+    tap_label(&["开始", "开始计时", "开始任务"])?;
     capture(root, "03_game_timer_started")?;
     wait_alarm(true, root, "04_game_alarm_scheduled")?;
 
@@ -201,11 +212,11 @@ fn run(root: &Path) -> Result<(), String> {
     require_selected(&home, MODE_GAME_ID, "游戏模式，当前已选中")?;
     wait_alarm(true, root, "06_game_alarm_rearmed_after_restart")?;
 
-    tap_label(&["继续计时", "暂停"])?;
+    tap_label(&["暂停", "暂停计时"])?;
     capture(root, "07_game_timer_paused")?;
     wait_alarm(false, root, "08_game_alarm_cancelled_while_paused")?;
 
-    tap_label(&["继续任务", "继续计时", "开始计时"])?;
+    tap_label(&["继续", "继续任务", "继续计时", "开始计时"])?;
     capture(root, "09_game_timer_resumed")?;
     wait_alarm(true, root, "10_game_alarm_rearmed_after_resume")?;
 

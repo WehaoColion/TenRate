@@ -1,3 +1,4 @@
+// v3.0.3.34 - Keep reminder delivery optional when notifications are disabled or revoked.
 // v3.0.3.33 - Check exact-alarm access before scheduling game reminders.
 // Re-arm game alarms from repository lifecycle and device-boot events.
 const SCREEN: &str = "com/ofairyo/gridtimer/ui/GridTimerScreen.kt";
@@ -547,6 +548,11 @@ internal object GameTimerReminderNotification {
 
     fun show(context: Context, slot: TimerSlot) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (!manager.areNotificationsEnabled()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
         val channel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel(
                 CHANNEL_ID,
@@ -577,10 +583,13 @@ internal object GameTimerReminderNotification {
             .addAction(R.drawable.ic_notification_pause, localizedUiText(context, "休息一下"), restIntent)
             .addAction(R.drawable.ic_notification_timer, localizedUiText(context, "继续游戏"), continueIntent)
             .build()
-        runCatching {
+        try {
             NotificationManagerCompat.from(context).notify(78_000 + slot.id, notification)
-        }.onFailure {
-            Log.w("GameTimerReminder", "Could not publish a game reminder notification.", it)
+        } catch (denied: SecurityException) {
+            // Permission may change after the check. Keep the next interval scheduled.
+            Log.w("GameTimerReminder", "Notification permission changed during delivery.", denied)
+        } catch (failure: RuntimeException) {
+            Log.w("GameTimerReminder", "Could not publish a game reminder notification.", failure)
         }
     }
 

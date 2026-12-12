@@ -1,3 +1,4 @@
+// v3.0.3.34 - Route plain hardware digits through the live field before IME dispatch.
 // v3.0.2.120 - Distinguish activity dispatch from body preview input without consuming any key.
 // v3.0.2.119 - Verify late draft projection in the actual release pipeline, not the early transform fixture.
 // v3.0.2.118 - One live draft snapshot for autosave and explicit document actions.
@@ -248,8 +249,8 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
         "    onFocused: () -> Unit,\n    onCompositionCommit: () -> Unit,\n")?;
     replace_once(source, "                                    } else if (textFieldState.composition != null) {\n                                        onTextChanged(textFieldState.copy(composition = null))\n                                    }",
         "                                    } else {\n                                        onCompositionCommit()\n                                    }")?;
-    // AndroidComposeView delivers this event before the soft keyboard; both
-    // this callback and the existing post-IME observer always delegate.
+    // Observe even the presses handled directly by the focused field. Keep
+    // the optional emulator counters independent of production key routing.
     replace_once(source, "import androidx.compose.ui.input.key.onPreviewKeyEvent",
         "import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard\nimport androidx.compose.ui.input.key.onPreviewKeyEvent")?;
     source.push_str(r#"
@@ -267,6 +268,31 @@ private fun Modifier.auditBodyBeforeIme(counts: LongArray?): Modifier {
         false
     }
 }
+
+// Only plain, printable number keys can be committed here. Let the IME own
+// candidate selection, composed text, remapped keys and all soft input.
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.bodyHardwareDigits(
+    read: () -> TextFieldValue,
+    change: (TextFieldValue) -> Unit
+): Modifier = onPreInterceptKeyBeforeSoftKeyboard { event ->
+    val key = event.nativeKeyEvent
+    if (key.action != android.view.KeyEvent.ACTION_DOWN || key.isCanceled ||
+        !key.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD) ||
+        key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0 ||
+        !key.hasNoModifiers() ||
+        key.keyCode !in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9
+    ) return@onPreInterceptKeyBeforeSoftKeyboard false
+    val digit = key.unicodeChar
+    if (digit !in '0'.code..'9'.code) return@onPreInterceptKeyBeforeSoftKeyboard false
+    val live = read()
+    if (live.composition != null) return@onPreInterceptKeyBeforeSoftKeyboard false
+    val from = live.selection.min
+    val to = live.selection.max
+    val next = live.text.replaceRange(from, to, digit.toChar().toString())
+    change(TextFieldValue(next, TextRange(from + 1)))
+    true
+}
 "#);
     // Observe the physical input boundary without consuming or replaying keys.
     replace_once(source, "                onFocused = { activeTextBlockId = block.id },",
@@ -277,6 +303,7 @@ private fun Modifier.auditBodyBeforeIme(counts: LongArray?): Modifier {
     replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
         "                                .onPreviewKeyEvent { event ->",
         r#"                                .auditBodyBeforeIme(preImeKeyCounts)
+                                .bodyHardwareDigits(readTextFieldState, onTextChanged)
                                 .onPreviewKeyEvent { event ->
                                     if (event.type == KeyEventType.KeyDown &&
                                         event.nativeKeyEvent.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {

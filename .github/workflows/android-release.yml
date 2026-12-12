@@ -1421,7 +1421,7 @@ jobs:
 
 
   game-work-mode-emulator:
-    name: Android 3.0.3.33 work/game timer mode acceptance on API 35
+    name: Android work/game timer mode acceptance on API 35
     needs: release
     runs-on: ubuntu-22.04
     timeout-minutes: 80
@@ -1440,8 +1440,10 @@ jobs:
         run: |
           set -euo pipefail
           cd game_mode_apk
-          test -f tenfold_v3.0.3.33.apk
-          tr -d '\r' < tenfold_v3.0.3.33.apk.sha256 | sha256sum -c -
+          shopt -s nullglob
+          packages=(tenfold_v*.apk)
+          test "${#packages[@]}" -eq 1
+          tr -d '\r' < "${packages[0]}.sha256" | sha256sum -c -
           cd ..
           rustc --edition=2021 -D warnings -O tools/android_game_timer_mode_probe.rs -o android_game_timer_mode_probe
       - name: Enable KVM acceleration
@@ -1464,7 +1466,7 @@ jobs:
           script: |
             set -eu
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "35"
-            adb install -r game_mode_apk/tenfold_v3.0.3.33.apk
+            adb install -r game_mode_apk/tenfold_v*.apk
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             ./android_game_timer_mode_probe game_mode_evidence
       - name: Publish actual mode and reminder result

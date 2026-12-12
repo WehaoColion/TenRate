@@ -209,6 +209,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.34",
+        updatedAt = "",
+        summary = "修正知识页快速输入和游戏提醒权限处理",
+        sections = listOf(AndroidUpdateSection("输入与提醒", listOf(
+            "在知识页连续输入数字时，按当前光标与选区写入正文。输入法组字和组合快捷键仍由系统处理。",
+            "关闭通知权限后，游戏计时仍然继续。恢复权限后，下一轮提醒可正常发送。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.33",
         updatedAt = "",
         summary = "修复游戏计时提醒的闹钟权限兼容",

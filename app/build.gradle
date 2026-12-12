@@ -1,3 +1,4 @@
+// v3.0.3.34 - Preserve rapid hardware digits and respect notification permission.
 // v3.0.3.33 - Guard game reminders when exact-alarm special access is unavailable.
 // v3.0.3.31 - Reverse nested knowledge-page transitions from explicit navigation history.
 // v3.0.3.30 - Replace the Android launcher identity with the finalized TenRate geometric mark.
@@ -263,8 +264,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 34
-        versionCode 30167
-        versionName '3.0.3.33'
+        versionCode 30168
+        versionName '3.0.3.34'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'
