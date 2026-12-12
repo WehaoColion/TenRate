@@ -12,6 +12,9 @@
 // Rust-owned Android source templates emitted into Gradle's generated Kotlin source set.
 // Edit behavior here, then let the source generator materialize the Android entry layer.
 
+#[path = "android_timer_index.rs"]
+mod android_timer_index;
+
 pub struct KotlinSource {
     pub path: &'static str,
     pub contents: &'static str,
@@ -50,14 +53,6 @@ internal sealed interface NativeNoteUpsertResult {
     data object Unavailable : NativeNoteUpsertResult
     data class ContractFailure(val detail: String) : NativeNoteUpsertResult
 }
-
-internal data class TimerSessionUiIndexStats(
-    val latestSessionIndex: Int?,
-    val peakSessionIndex: Int?,
-    val sessionCountBySlotId: Map<Int, Int>,
-    val latestSessionIndexBySlotId: Map<Int, Int>,
-    val archivedCountBySlotId: Map<Int, Int>
-)
 
 internal data class TimerSessionWindowSummary(
     val totalDurationMillis: Long,
@@ -162,8 +157,6 @@ internal object NativeOptimizerBridge {
     private const val FINANCE_MONTHLY_LEDGER_STATE_FIELD_COUNT = 6
     private const val HISTORY_SESSION_SUMMARY_PREFIX_FIELD_COUNT = 2
     private const val SMART_NOTE_DIGEST_FIELD_COUNT = 2
-    private const val TIMER_SESSION_UI_INDEX_HEADER_FIELD_COUNT = 2
-    private const val TIMER_SESSION_UI_INDEX_SLOT_FIELD_COUNT = 4
     private const val MICRO_BREAK_RESOLUTION_HEADER_FIELD_COUNT = 8
     private const val MICRO_BREAK_SESSION_FIELD_COUNT = 3
     private const val MICRO_BREAK_TRANSITION_FIELD_COUNT = 2
@@ -3722,38 +3715,14 @@ internal object NativeOptimizerBridge {
             ?.takeIf { indices -> indices.size == count && indices.all { it in 0 until count } }
     }
 
-    fun buildTimerSessionUiIndexStats(
-        sessionSlotIds: IntArray,
-        sessionEndedAtEpochMillis: LongArray,
-        sessionDurationMillis: LongArray,
-        archivedOriginalSlotIds: IntArray,
-        slotIds: IntArray
-    ): TimerSessionUiIndexStats? {
-        if (
-            sessionSlotIds.size != sessionEndedAtEpochMillis.size ||
-            sessionSlotIds.size != sessionDurationMillis.size
-        ) {
-            return null
-        }
-        if (!nativeAvailable) {
-            return null
-        }
+    fun projectTimerHistory(
+        ids: IntArray, ended: LongArray, durations: LongArray, archived: IntArray,
+        dayStart: Long, dayEnd: Long
+    ): LongArray? {
+        if (!nativeAvailable) return null
         return runCatching {
-            nativeBuildTimerSessionUiIndexStats(
-                sessionSlotIds = sessionSlotIds,
-                sessionEndedAtEpochMillis = sessionEndedAtEpochMillis,
-                sessionDurationMillis = sessionDurationMillis,
-                archivedOriginalSlotIds = archivedOriginalSlotIds,
-                slotIds = slotIds
-            )
+            nativeProjectTimerHistory(ids, ended, durations, archived, dayStart, dayEnd)
         }.getOrNull()
-            ?.let { values ->
-                parseTimerSessionUiIndexStats(
-                    values = values,
-                    sessionCount = sessionSlotIds.size,
-                    slotCount = slotIds.size
-                )
-            }
     }
 
     fun resolveTimerSlotDropTargetId(
@@ -4120,50 +4089,6 @@ internal object NativeOptimizerBridge {
             updatedAt = values[5].coerceAtLeast(0L),
             sessions = sessions,
             transitions = transitions
-        )
-    }
-
-    private fun parseTimerSessionUiIndexStats(
-        values: LongArray,
-        sessionCount: Int,
-        slotCount: Int
-    ): TimerSessionUiIndexStats? {
-        val expectedSize = TIMER_SESSION_UI_INDEX_HEADER_FIELD_COUNT +
-            slotCount * TIMER_SESSION_UI_INDEX_SLOT_FIELD_COUNT
-        if (values.size != expectedSize) {
-            return null
-        }
-
-        val latestSessionIndex = values[0].toValidSessionIndex(sessionCount)
-        val peakSessionIndex = values[1].toValidSessionIndex(sessionCount)
-        val sessionCountBySlotId = linkedMapOf<Int, Int>()
-        val latestSessionIndexBySlotId = linkedMapOf<Int, Int>()
-        val archivedCountBySlotId = linkedMapOf<Int, Int>()
-
-        var offset = TIMER_SESSION_UI_INDEX_HEADER_FIELD_COUNT
-        repeat(slotCount) {
-            val slotId = values[offset].toInt()
-            val sessionTotal = values[offset + 1].toInt().coerceAtLeast(0)
-            val latestIndex = values[offset + 2].toValidSessionIndex(sessionCount)
-            val archivedTotal = values[offset + 3].toInt().coerceAtLeast(0)
-            if (sessionTotal > 0) {
-                sessionCountBySlotId[slotId] = sessionTotal
-            }
-            if (latestIndex != null) {
-                latestSessionIndexBySlotId[slotId] = latestIndex
-            }
-            if (archivedTotal > 0) {
-                archivedCountBySlotId[slotId] = archivedTotal
-            }
-            offset += TIMER_SESSION_UI_INDEX_SLOT_FIELD_COUNT
-        }
-
-        return TimerSessionUiIndexStats(
-            latestSessionIndex = latestSessionIndex,
-            peakSessionIndex = peakSessionIndex,
-            sessionCountBySlotId = sessionCountBySlotId,
-            latestSessionIndexBySlotId = latestSessionIndexBySlotId,
-            archivedCountBySlotId = archivedCountBySlotId
         )
     }
 
@@ -5834,12 +5759,9 @@ internal object NativeOptimizerBridge {
     ): IntArray
 
     @JvmStatic
-    private external fun nativeBuildTimerSessionUiIndexStats(
-        sessionSlotIds: IntArray,
-        sessionEndedAtEpochMillis: LongArray,
-        sessionDurationMillis: LongArray,
-        archivedOriginalSlotIds: IntArray,
-        slotIds: IntArray
+    private external fun nativeProjectTimerHistory(
+        ids: IntArray, ended: LongArray, durations: LongArray, archived: IntArray,
+        dayStart: Long, dayEnd: Long
     ): LongArray
 
     @JvmStatic
@@ -33954,7 +33876,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ofairyo.gridtimer.BuildConfig
 import com.ofairyo.gridtimer.core.NativeOptimizerBridge
 import com.ofairyo.gridtimer.core.NoteTextAction
-import com.ofairyo.gridtimer.core.TimerSessionWindowSummary
 import com.ofairyo.gridtimer.data.ArchivedTask
 import com.ofairyo.gridtimer.data.AutomaticAccountSyncTrigger
 import com.ofairyo.gridtimer.data.AppData
@@ -34233,7 +34154,6 @@ fun GridTimerRoot(
     val density = LocalDensity.current
     val latestViewModel by rememberUpdatedState(viewModel)
     val latestOnPendingOpenSlotConsumed by rememberUpdatedState(onPendingOpenSlotConsumed)
-    val uiIndex = androidx.compose.runtime.key(activeWorkspaceKey) { rememberAppDataUiIndex(appData) }
     val systemIsDark = androidx.compose.foundation.isSystemInDarkTheme()
     val runningSlots = remember(appData.slots) {
         appData.slots.filter { it.runningSinceEpochMillis != null }
@@ -34270,6 +34190,16 @@ fun GridTimerRoot(
 
     TimerNotificationEffects(slots = appData.slots)
     val detailOverlayVisible = selectedSlotId != null || detailSlotSnapshot != null
+    val needsTimerHistory = selectedDestination == HomeNavigationDestination.BOARD ||
+        selectedDestination == HomeNavigationDestination.HISTORY || historyVisible ||
+        detailOverlayVisible || quickActionSlot != null
+    val dayClock = rememberNowState(tickMillis = 60_000L, enabled = needsTimerHistory)
+    val projectionDay by remember(dayClock) {
+        androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+            currentDayWindow(dayClock.longValue)
+        }
+    }
+    val uiIndex = rememberAppDataUiIndex(activeWorkspaceKey, appData, dayClock, projectionDay, needsTimerHistory)
     val overlayDepth = when {
         detailOverlayVisible -> 2
         historyVisible || quickActionSlot != null -> 1
@@ -34329,8 +34259,14 @@ fun GridTimerRoot(
         animationSpec = tween(220),
         label = "home-veil-alpha"
     )
-    val safeHomeCornerRadius = sanitizeAnimatedCornerRadius(homeCornerRadius)
-    val homeSurfaceShape = RoundedCornerShape(safeHomeCornerRadius)
+    // Observe animation values only during drawing. The root and its children
+    // need to know just when the last transform returns to its identity.
+    val transformingHome by remember {
+        androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+            homeScale != 1f || homeLift != 0f || homeAlpha != 1f ||
+                sanitizeAnimatedCornerRadius(homeCornerRadius) > 0.dp
+        }
+    }
 
     LaunchedEffect(selectedSlotId, selectedSlot) {
         if (selectedSlotId != null && selectedSlot == null) {
@@ -34453,7 +34389,7 @@ fun GridTimerRoot(
                         settled = navigation.currentState == HomeNavigationDestination.NOTEBOOK &&
                             navigation.targetState == HomeNavigationDestination.NOTEBOOK && !navigation.isRunning,
                         backgroundAlpha = background.alpha, scale = homeScale, pageAlpha = homeAlpha,
-                        lift = homeLift, cornerRadius = safeHomeCornerRadius
+                        lift = homeLift, cornerRadius = sanitizeAnimatedCornerRadius(homeCornerRadius)
                     )
                     if (selectedDestination == HomeNavigationDestination.BOARD) drawRect(background)
                     else if (!covered) drawRect(brush = backdrop)
@@ -34464,17 +34400,17 @@ fun GridTimerRoot(
                 AmbientBackdrop(hasRunningSlots = hasRunningSlots)
             }
 
+            val page = Modifier.fillMaxSize()
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = homeScale
-                        scaleY = homeScale
-                        translationY = homeLift
-                        alpha = homeAlpha
-                        shape = homeSurfaceShape
-                        clip = safeHomeCornerRadius > 0.dp
-                    }
+                modifier = if (!transformingHome) page else page.graphicsLayer {
+                    val radius = sanitizeAnimatedCornerRadius(homeCornerRadius)
+                    scaleX = homeScale
+                    scaleY = homeScale
+                    translationY = homeLift
+                    alpha = homeAlpha
+                    shape = RoundedCornerShape(radius)
+                    clip = radius > 0.dp
+                }
             ) {
                 navigation.AnimatedContent(
                     modifier = Modifier.fillMaxSize(),
@@ -34574,13 +34510,11 @@ fun GridTimerRoot(
                     }
                 }
 
-                if (homeVeilAlpha > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.scrimColor.copy(alpha = homeVeilAlpha))
-                    )
-                }
+                val veil = MaterialTheme.colorScheme.scrimColor
+                Spacer(Modifier.matchParentSize().drawBehind {
+                    val opacity = homeVeilAlpha
+                    if (opacity > 0f) drawRect(veil.copy(alpha = opacity))
+                })
             }
 
             AnimatedVisibility(
@@ -34667,7 +34601,8 @@ fun GridTimerRoot(
                         displayIndex = appData.orderedSlots().indexOfFirst { it.id == slot.id }
                             .takeIf { it >= 0 }?.plus(1) ?: slot.id,
                         categories = appData.categories,
-                        sessions = uiIndex.sessionsBySlotId[slot.id].orEmpty(),
+                        history = uiIndex.history[slot.id],
+                        summaryNow = uiIndex.clock.value,
                         onClose = viewModel::closeSlot,
                         onToggleSlot = {
                             viewModel.toggleSlotRunning(slot.id, slot.runningSinceEpochMillis != null)
@@ -34689,8 +34624,8 @@ fun GridTimerRoot(
                 SlotCommandSheet(
                     slot = slot,
                     category = uiIndex.categoryFor(slot.categoryId),
-                    sessionCount = uiIndex.sessionCountBySlotId[slot.id] ?: 0,
-                    archivedCount = uiIndex.archivedCountBySlotId[slot.id] ?: 0,
+                    sessionCount = uiIndex.history[slot.id].count,
+                    archivedCount = uiIndex.history[slot.id].archived,
                     onDismiss = { quickActionSlotId = null },
                     onOpenDetail = {
                         quickActionSlotId = null
@@ -35491,8 +35426,8 @@ private fun TimerHomeScreen(
     onThemeModeSelected: (ThemeMode) -> Unit,
     onPrepareDataExport: suspend () -> PreparedDataExport
 ) {
-    val summaryNow = rememberCurrentTimeMillis(tickMillis = 60_000L)
-    val currentDayWindow = remember(summaryNow) { currentDayWindow(summaryNow) }
+    val summaryNow = uiIndex.clock.value
+    val history = uiIndex.history
     val configuration = LocalConfiguration.current
     val tileMinWidth = when {
         configuration.screenWidthDp < 420 -> 156.dp
@@ -35504,30 +35439,9 @@ private fun TimerHomeScreen(
     }
     // Pass the clock itself through the grid. Only the visible readouts and hands subscribe.
     val boardClock = rememberNowState(tickMillis = 1_000L, enabled = tickEnabled && activeSlots.isNotEmpty())
-    val todaySummary = remember(appData.sessions, currentDayWindow) {
-        timerSessionWindowSummary(
-            sessions = appData.sessions,
-            windowStartEpochMillis = currentDayWindow.first,
-            windowEndEpochMillis = currentDayWindow.second
-        )
-    }
-    val todayTotal = todaySummary.totalDurationMillis
-    val todayDurationBySlotId = remember(appData.sessions, currentDayWindow) {
-        val (windowStart, windowEnd) = currentDayWindow
-        appData.sessions
-            .asSequence()
-            .filter { session ->
-                session.endedAtEpochMillis in windowStart until windowEnd
-            }
-            .groupBy(TimerSession::slotId)
-            .mapValues { (_, sessions) ->
-                sessions.fold(0L) { total, session ->
-                    com.ofairyo.gridtimer.data.saturatedDurationAdd(total, session.durationMillis)
-                }
-            }
-    }
-    val latestSession = uiIndex.latestSession
-    val peakSession = uiIndex.peakSession
+    val todayTotal = history.todayTotal
+    val latestSession = history.latest
+    val peakSession = history.peak
     val focusSuggestion = appData.homeFocusSuggestion()
     val focusSlot = appData.slots.firstOrNull { it.id == focusSuggestion.slotId }
     val focusCategory = uiIndex.categoryFor(focusSlot?.categoryId)
@@ -35561,9 +35475,9 @@ private fun TimerHomeScreen(
         previewSlotOrder = previewSlotOrder,
         draggedSlotId = draggedSlotId
     )
-    val busiestTodaySlotId = todaySummary.busiestSlotId
+    val busiestTodaySlotId = history.busiestSlotId
     val busiestTodaySlot = appData.slots.firstOrNull { it.id == busiestTodaySlotId }
-    val busiestTodayDuration = todaySummary.busiestSlotDurationMillis
+    val busiestTodayDuration = history.busiestDuration
 
     LaunchedEffect(committedSlotOrder, draggedSlotId, pendingCommittedSlotOrder) {
         if (pendingCommittedSlotOrder == committedSlotOrder) {
@@ -35777,7 +35691,7 @@ private fun TimerHomeScreen(
                     clock = boardClock,
                     activeCount = activeSlots.size,
                     todayTotal = todayTotal,
-                    todaySessionCount = todaySummary.sessionCount,
+                    todaySessionCount = history.todayCount,
                     runningSlots = activeSlots,
                     archivedTaskCount = appData.archivedTasks.size,
                     latestSession = latestSession,
@@ -35809,9 +35723,9 @@ private fun TimerHomeScreen(
                     summaryNow = summaryNow,
                     displayIndex = index + 1,
                     category = uiIndex.categoryFor(slot.categoryId),
-                    sessionCount = uiIndex.sessionCountBySlotId[slot.id] ?: 0,
-                    latestSession = uiIndex.latestSessionBySlotId[slot.id],
-                    todayDuration = todayDurationBySlotId[slot.id] ?: 0L,
+                    sessionCount = history[slot.id].count,
+                    latestSession = history[slot.id].latest,
+                    todayDuration = history[slot.id].todayDuration,
                     todayTotalDuration = todayTotal,
                     revealIndex = index + 1,
                     previewOffset = if (isDraggedPlaceholder) Offset.Zero else (previewDisplacements[slot.id] ?: Offset.Zero),
@@ -35876,9 +35790,9 @@ private fun TimerHomeScreen(
                 summaryNow = summaryNow,
                 displayIndex = draggedDisplayIndex,
                 category = uiIndex.categoryFor(draggedSlot.categoryId),
-                sessionCount = uiIndex.sessionCountBySlotId[draggedSlot.id] ?: 0,
-                latestSession = uiIndex.latestSessionBySlotId[draggedSlot.id],
-                todayDuration = todayDurationBySlotId[draggedSlot.id] ?: 0L,
+                sessionCount = history[draggedSlot.id].count,
+                latestSession = history[draggedSlot.id].latest,
+                todayDuration = history[draggedSlot.id].todayDuration,
                 todayTotalDuration = todayTotal,
                 revealIndex = 0,
                 isDragging = true,
@@ -38707,7 +38621,8 @@ private fun TimerDetailScreen(
     slot: TimerSlot,
     displayIndex: Int,
     categories: List<Category>,
-    sessions: List<TimerSession>,
+    history: TimerSlotHistory,
+    summaryNow: Long,
     onClose: () -> Unit,
     onToggleSlot: () -> Unit,
     onReset: () -> Unit,
@@ -38717,9 +38632,7 @@ private fun TimerDetailScreen(
     onCategoryChange: (String?) -> Unit,
     onAddCategory: (String) -> Unit
 ) {
-    val summaryNow = rememberCurrentTimeMillis(tickMillis = 60_000L)
     val clock = rememberNowState(tickMillis = 1_000L, enabled = slot.runningSinceEpochMillis != null)
-    val currentDayWindow = remember(summaryNow) { currentDayWindow(summaryNow) }
     val categoriesById = remember(categories) { categories.associateBy(Category::id) }
     val category = slot.categoryId?.let(categoriesById::get)
     val accent = accentFor(category?.accentSeed)
@@ -38730,20 +38643,11 @@ private fun TimerDetailScreen(
         androidx.compose.runtime.derivedStateOf { elapsedMillis.value / 60_000L }
     }
     val canArchive = !isRunning && slot.canArchiveTask()
-    val latestSession = remember(sessions) { sessions.maxByOrNull(TimerSession::endedAtEpochMillis) }
-    val longestSession = remember(sessions) { sessions.maxByOrNull(TimerSession::durationMillis) }
-    val todaySummary = remember(sessions, currentDayWindow) {
-        timerSessionWindowSummary(
-            sessions = sessions,
-            windowStartEpochMillis = currentDayWindow.first,
-            windowEndEpochMillis = currentDayWindow.second
-        )
-    }
-    val todayDuration = todaySummary.totalDurationMillis
-    val todaySessionCount = todaySummary.sessionCount
-    val recentSessions = remember(sessions) {
-        sessions.sortedByDescending(TimerSession::endedAtEpochMillis).take(20)
-    }
+    val latestSession = history.latest
+    val longestSession = history.longest
+    val todayDuration = history.todayDuration
+    val todaySessionCount = history.todayCount
+    val recentSessions = history.recent
     val configuration = LocalConfiguration.current
     val compactLayout = configuration.screenWidthDp < 400
     val focusManager = LocalFocusManager.current
@@ -38898,7 +38802,7 @@ private fun TimerDetailScreen(
                             longestSession = longestSession,
                             todayDuration = todayDuration,
                             todaySessionCount = todaySessionCount,
-                            sessionCount = sessions.size,
+                            sessionCount = history.count,
                             canArchive = canArchive,
                             compactLayout = compactLayout
                         )
@@ -39107,7 +39011,7 @@ private fun TimerDetailScreen(
                 item {
                     StaggeredReveal(index = 5, verticalOffset = 18.dp) {
                         SectionCard(title = "最近记录") {
-                            if (sessions.isEmpty()) {
+                            if (recentSessions.isEmpty()) {
                                 Text(
                                     text = "这个格子还没有完成记录。暂停一次计时后，记录就会出现在这里。",
                                     style = MaterialTheme.typography.bodyMedium.copy(
@@ -44127,23 +44031,6 @@ internal fun rememberCurrentTimeMillis(
     ).longValue
 }
 
-@Composable
-private fun rememberTodayTotal(sessions: List<TimerSession>): Long {
-    val summaryNow = rememberCurrentTimeMillis(tickMillis = 60_000L)
-    val dayWindow = remember(summaryNow) { currentDayWindow(summaryNow) }
-    return remember(sessions, dayWindow) {
-        NativeOptimizerBridge.sumTimerSessionDurationsInWindow(
-            endedAtEpochMillis = LongArray(sessions.size) { index -> sessions[index].endedAtEpochMillis },
-            durationMillis = LongArray(sessions.size) { index -> sessions[index].durationMillis },
-            windowStartEpochMillis = dayWindow.first,
-            windowEndEpochMillis = dayWindow.second
-        )?.let { return@remember it }
-        sessions
-            .filter { isSameDay(it.endedAtEpochMillis, summaryNow) }
-            .sumOf(TimerSession::durationMillis)
-    }
-}
-
 private fun calendarDayKey(now: Long): Long {
     val zoneId = ZoneId.systemDefault()
     return safeInstantOrNull(now)?.atZone(zoneId)?.toLocalDate()?.toEpochDay() ?: Long.MIN_VALUE
@@ -44491,55 +44378,6 @@ private fun currentDayWindow(now: Long): Pair<Long, Long> {
     }.getOrElse {
         now to now + 24L * 60L * 60L * 1_000L
     }
-}
-
-private fun timerSessionWindowSummary(
-    sessions: List<TimerSession>,
-    windowStartEpochMillis: Long,
-    windowEndEpochMillis: Long
-): TimerSessionWindowSummary {
-    NativeOptimizerBridge.summarizeTimerSessionsInWindow(
-        slotIds = IntArray(sessions.size) { index -> sessions[index].slotId },
-        endedAtEpochMillis = LongArray(sessions.size) { index -> sessions[index].endedAtEpochMillis },
-        durationMillis = LongArray(sessions.size) { index -> sessions[index].durationMillis },
-        windowStartEpochMillis = windowStartEpochMillis,
-        windowEndEpochMillis = windowEndEpochMillis
-    )?.let { return it }
-
-    var totalDuration = 0L
-    var sessionCount = 0
-    var latestSessionIndex: Int? = null
-    var latestEndedAt = Long.MIN_VALUE
-    var peakSessionIndex: Int? = null
-    var peakDuration = Long.MIN_VALUE
-    val durationBySlotId = linkedMapOf<Int, Long>()
-
-    sessions.forEachIndexed { index, session ->
-        if (session.endedAtEpochMillis !in windowStartEpochMillis until windowEndEpochMillis) {
-            return@forEachIndexed
-        }
-        totalDuration += session.durationMillis
-        sessionCount += 1
-        if (session.endedAtEpochMillis > latestEndedAt) {
-            latestEndedAt = session.endedAtEpochMillis
-            latestSessionIndex = index
-        }
-        if (session.durationMillis > peakDuration) {
-            peakDuration = session.durationMillis
-            peakSessionIndex = index
-        }
-        durationBySlotId[session.slotId] = (durationBySlotId[session.slotId] ?: 0L) + session.durationMillis
-    }
-
-    val busiestSlot = durationBySlotId.maxByOrNull { it.value }
-    return TimerSessionWindowSummary(
-        totalDurationMillis = totalDuration,
-        sessionCount = sessionCount,
-        busiestSlotId = busiestSlot?.key,
-        busiestSlotDurationMillis = busiestSlot?.value ?: 0L,
-        latestSessionIndex = latestSessionIndex,
-        peakSessionIndex = peakSessionIndex
-    )
 }
 
 internal fun matchesArchivedTaskHistorySearch(
@@ -61417,169 +61255,7 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
     },
     KotlinSource {
         path: "com/ofairyo/gridtimer/ui/UiIndexes.kt",
-        contents: r####"package com.ofairyo.gridtimer.ui
-
-import android.os.SystemClock
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import com.ofairyo.gridtimer.core.NativeOptimizerBridge
-import com.ofairyo.gridtimer.core.TimerSessionUiIndexStats
-import com.ofairyo.gridtimer.data.AppData
-import com.ofairyo.gridtimer.data.ArchivedTask
-import com.ofairyo.gridtimer.data.Category
-import com.ofairyo.gridtimer.data.TimerSession
-
-internal data class AppDataUiIndex(
-    val categoriesById: Map<String, Category>,
-    val sessionsBySlotId: Map<Int, List<TimerSession>>,
-    val latestSessionBySlotId: Map<Int, TimerSession>,
-    val sessionCountBySlotId: Map<Int, Int>,
-    val archivedCountBySlotId: Map<Int, Int>,
-    val latestSession: TimerSession?,
-    val peakSession: TimerSession?
-) {
-    fun categoryFor(categoryId: String?): Category? = categoryId?.let(categoriesById::get)
-}
-
-@Composable
-internal fun rememberAppDataUiIndex(appData: AppData): AppDataUiIndex {
-    return remember(appData) {
-        buildAppDataUiIndex(appData)
-    }
-}
-
-private fun buildAppDataUiIndex(appData: AppData): AppDataUiIndex {
-    val categoriesById = if (appData.categories.isEmpty()) {
-        emptyMap()
-    } else {
-        appData.categories.associateBy(Category::id)
-    }
-    val sessionsBySlotId = if (appData.sessions.isEmpty()) {
-        emptyMap()
-    } else {
-        appData.sessions.groupBy(TimerSession::slotId)
-    }
-    val nativeStartedAtNanos = SystemClock.elapsedRealtimeNanos()
-    val nativeStats = buildNativeTimerSessionUiIndexStats(appData)
-    val nativeElapsedNanos = if (nativeStats != null) {
-        SystemClock.elapsedRealtimeNanos() - nativeStartedAtNanos
-    } else {
-        null
-    }
-    if (nativeStats != null && nativeElapsedNanos != null && HomePerformanceTrace.shouldSampleUiIndexComparison()) {
-        val baselineStartedAtNanos = SystemClock.elapsedRealtimeNanos()
-        buildKotlinTimerSessionUiIndexStats(appData, sessionsBySlotId)
-        val baselineElapsedNanos = SystemClock.elapsedRealtimeNanos() - baselineStartedAtNanos
-        HomePerformanceTrace.recordUiIndexComparison(
-            nativeElapsedNanos = nativeElapsedNanos,
-            kotlinBaselineElapsedNanos = baselineElapsedNanos,
-            slotCount = appData.slots.size,
-            sessionCount = appData.sessions.size,
-            archivedTaskCount = appData.archivedTasks.size
-        )
-    }
-    val latestSessionBySlotId = nativeStats?.latestSessionIndexBySlotId
-        ?.toTimerSessionMap(appData.sessions)
-        ?: sessionsBySlotId.mapValues { (_, sessions) ->
-            sessions.maxByOrNull(TimerSession::endedAtEpochMillis) ?: sessions.first()
-        }
-    val sessionCountBySlotId = nativeStats?.sessionCountBySlotId
-        ?: sessionsBySlotId.mapValues { (_, sessions) -> sessions.size }
-    val archivedCountBySlotId = nativeStats?.archivedCountBySlotId
-        ?: if (appData.archivedTasks.isEmpty()) {
-            emptyMap()
-        } else {
-            appData.archivedTasks
-                .groupingBy(ArchivedTask::originalSlotId)
-                .eachCount()
-        }
-
-    return AppDataUiIndex(
-        categoriesById = categoriesById,
-        sessionsBySlotId = sessionsBySlotId,
-        latestSessionBySlotId = latestSessionBySlotId,
-        sessionCountBySlotId = sessionCountBySlotId,
-        archivedCountBySlotId = archivedCountBySlotId,
-        latestSession = nativeStats?.latestSessionIndex?.let(appData.sessions::getOrNull)
-            ?: appData.sessions.maxByOrNull(TimerSession::endedAtEpochMillis),
-        peakSession = nativeStats?.peakSessionIndex?.let(appData.sessions::getOrNull)
-            ?: appData.sessions.maxByOrNull(TimerSession::durationMillis)
-    )
-}
-
-private fun buildKotlinTimerSessionUiIndexStats(
-    appData: AppData,
-    sessionsBySlotId: Map<Int, List<TimerSession>>
-): TimerSessionUiIndexStats {
-    val latestSessionIndexBySlotId = linkedMapOf<Int, Int>()
-    val latestSessionEndedAtBySlotId = linkedMapOf<Int, Long>()
-    appData.sessions.forEachIndexed { index, session ->
-        val previousEndedAt = latestSessionEndedAtBySlotId[session.slotId]
-        if (previousEndedAt == null || session.endedAtEpochMillis > previousEndedAt) {
-            latestSessionEndedAtBySlotId[session.slotId] = session.endedAtEpochMillis
-            latestSessionIndexBySlotId[session.slotId] = index
-        }
-    }
-    val archivedCountBySlotId = if (appData.archivedTasks.isEmpty()) {
-        emptyMap()
-    } else {
-        appData.archivedTasks
-            .groupingBy(ArchivedTask::originalSlotId)
-            .eachCount()
-    }
-    return TimerSessionUiIndexStats(
-        latestSessionIndex = appData.sessions.withIndex()
-            .maxByOrNull { (_, session) -> session.endedAtEpochMillis }
-            ?.index,
-        peakSessionIndex = appData.sessions.withIndex()
-            .maxByOrNull { (_, session) -> session.durationMillis }
-            ?.index,
-        sessionCountBySlotId = sessionsBySlotId.mapValues { (_, sessions) -> sessions.size },
-        latestSessionIndexBySlotId = latestSessionIndexBySlotId,
-        archivedCountBySlotId = archivedCountBySlotId
-    )
-}
-
-private fun buildNativeTimerSessionUiIndexStats(appData: AppData): TimerSessionUiIndexStats? {
-    if (appData.sessions.isEmpty() && appData.archivedTasks.isEmpty()) {
-        return null
-    }
-    return NativeOptimizerBridge.buildTimerSessionUiIndexStats(
-        sessionSlotIds = IntArray(appData.sessions.size) { index -> appData.sessions[index].slotId },
-        sessionEndedAtEpochMillis = LongArray(appData.sessions.size) { index ->
-            appData.sessions[index].endedAtEpochMillis
-        },
-        sessionDurationMillis = LongArray(appData.sessions.size) { index ->
-            appData.sessions[index].durationMillis
-        },
-        archivedOriginalSlotIds = IntArray(appData.archivedTasks.size) { index ->
-            appData.archivedTasks[index].originalSlotId
-        },
-        slotIds = appDataUiIndexSlotIds(appData)
-    )
-}
-
-private fun appDataUiIndexSlotIds(appData: AppData): IntArray {
-    val slotIds = linkedSetOf<Int>()
-    appData.slots.forEach { slot -> slotIds += slot.id }
-    appData.sessions.forEach { session -> slotIds += session.slotId }
-    appData.archivedTasks.forEach { task -> slotIds += task.originalSlotId }
-    return slotIds.toIntArray()
-}
-
-private fun Map<Int, Int>.toTimerSessionMap(sessions: List<TimerSession>): Map<Int, TimerSession> {
-    if (isEmpty()) {
-        return emptyMap()
-    }
-    val result = linkedMapOf<Int, TimerSession>()
-    forEach { (slotId, index) ->
-        sessions.getOrNull(index)?.let { session ->
-            result[slotId] = session
-        }
-    }
-    return result
-}
-"####,
+        contents: android_timer_index::CONTENTS,
     },
 ];
 

@@ -39,10 +39,6 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     )?;
     replace_once(&mut source, "import androidx.compose.runtime.Composable\n",
         "import androidx.compose.runtime.Composable\nimport androidx.compose.runtime.produceState\n")?;
-    replace_section(&mut source, "    val todaySummary = remember(appData.sessions, currentDayWindow)",
-        "    val latestSession = uiIndex.latestSession",
-        "    val todayStats = rememberHomeDayStats(appData.sessions, currentDayWindow)\n    val todaySummary = todayStats.summary\n    val todayTotal = todaySummary.totalDurationMillis\n    val todayDurationBySlotId = todayStats.durationBySlotId\n")?;
-    source.push_str(HOME_DAY_STATS);
 
     // Keep elapsed time out of the cached face's parameters. A new drawWithCache
     // lambda capturing elapsedMillis would invalidate its cache every second.
@@ -54,43 +50,6 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     )?;
     Ok(source)
 }
-
-const HOME_DAY_STATS: &str = r####"
-
-private class HomeSessionsKey(private val sessions: List<TimerSession>) {
-    override fun equals(other: Any?): Boolean = other is HomeSessionsKey && sessions === other.sessions
-    override fun hashCode(): Int = System.identityHashCode(sessions)
-}
-
-private data class HomeDayStats(
-    val day: Any?,
-    val historySize: Int,
-    val summary: TimerSessionWindowSummary,
-    val durationBySlotId: Map<Int, Long>
-)
-
-private val EmptyHomeDayStats = HomeDayStats(null, 0, TimerSessionWindowSummary(0L, 0, null, 0L, null, null), emptyMap())
-
-@Composable
-private fun rememberHomeDayStats(sessions: List<TimerSession>, window: Pair<Long, Long>): HomeDayStats {
-    // TimerHomeScreen is keyed by workspace. A new local day also invalidates the last total.
-    val day = remember(window) { Any() }
-    val result = produceState(initialValue = EmptyHomeDayStats, key1 = HomeSessionsKey(sessions), key2 = day) {
-        value = withContext(Dispatchers.Default) {
-            val totals = mutableMapOf<Int, Long>()
-            for (session in sessions) {
-                if (session.endedAtEpochMillis in window.first until window.second) {
-                    totals[session.slotId] = com.ofairyo.gridtimer.data.saturatedDurationAdd(
-                        totals[session.slotId] ?: 0L, session.durationMillis
-                    )
-                }
-            }
-            HomeDayStats(day, sessions.size, timerSessionWindowSummary(sessions, window.first, window.second), totals)
-        }
-    }.value
-    return if (result.day === day && result.historySize <= sessions.size) result else EmptyHomeDayStats
-}
-"####;
 
 fn replace_once(source: &mut String, old: &str, new: &str) -> Result<(), String> {
     if source.matches(old).count() != 1 {
