@@ -209,6 +209,16 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.38",
+        updatedAt = "",
+        summary = "修复 Word 保存到原知识页后新版附件丢失的问题",
+        sections = listOf(AndroidUpdateSection("知识", listOf(
+            "保存 Word 时按文件标识、类型、文件名、大小和内容摘要核对新版附件，避免因更新时间变化而误删文件。"
+        )), AndroidUpdateSection("计时", listOf(
+            "切换工作或游戏模式时，按钮和读屏说明使用同一个标识，便于识别当前选项。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.37",
         updatedAt = "",
         summary = "恢复历史记录时，游戏提醒不再占用系统广播",

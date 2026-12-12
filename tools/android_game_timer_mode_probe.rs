@@ -13,6 +13,7 @@ const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
 #[path = "../native/gridtimer_native/src/android_release_identity.rs"]
 mod android_release_identity;
 mod android_fresh_hierarchy;
+mod android_launcher_overlay;
 use android_release_identity::{installed_version, ANDROID_APP_VERSION as VERSION};
 const MODE_WORK_ID: &str = "game_timer_mode_work";
 const MODE_GAME_ID: &str = "game_timer_mode_game";
@@ -47,8 +48,8 @@ fn attr(xml: &str, name: &str) -> String {
 }
 
 fn nodes(xml: &str) -> Vec<Node> {
-    xml.split("<node ").skip(1).filter_map(|entry| {
-        let head = entry.split('>').next()?;
+    xml.match_indices("<node ").filter_map(|(start, _)| {
+        let (head, body) = xml[start..].split_once('>')?;
         let raw = attr(head, "bounds");
         let numbers: Vec<i32> = raw
             .split(|ch: char| !ch.is_ascii_digit() && ch != '-')
@@ -59,9 +60,25 @@ fn nodes(xml: &str) -> Vec<Node> {
             || attr(head, "package") != PACKAGE || attr(head, "enabled") != "true" {
             return None;
         }
+        let resource_id = attr(head, "resource-id");
+        let mut description = attr(head, "content-desc");
+        if matches!(resource_id.rsplit('/').next(), Some(MODE_WORK_ID | MODE_GAME_ID)) {
+            if attr(head, "checkable") != "true" { return None; }
+            // Compose can expose the radio state on the tagged parent and
+            // its accessible name on a same-bounds immediate child. Never
+            // look past this subtree or take a name from the adjacent mode.
+            if description.is_empty() && !head.trim_end().ends_with('/') {
+                if let Some((child, _)) = body.trim_start().strip_prefix("<node ")?.split_once('>') {
+                    if attr(child, "package") == PACKAGE && attr(child, "bounds") == raw
+                        && attr(child, "resource-id").is_empty() {
+                        description = attr(child, "content-desc");
+                    }
+                }
+            }
+        }
         Some(Node {
-            description: attr(head, "content-desc"),
-            resource_id: attr(head, "resource-id"),
+            description,
+            resource_id,
             selected: attr(head, "selected") == "true" || attr(head, "checked") == "true",
             bounds: [numbers[0], numbers[1], numbers[2], numbers[3]],
         })
@@ -187,7 +204,9 @@ fn require_selected(xml: &str, expected: &str) -> Result<(), String> {
 
 fn capture_mode(root: &Path, name: &str, expected: &str) -> Result<(), String> {
     for _ in 0..12 {
-        if require_selected(&dump()?, expected).is_ok() { break; }
+        let xml = dump()?;
+        if android_launcher_overlay::wait_once(root, &xml, cmd)? { continue; }
+        if require_selected(&xml, expected).is_ok() { break; }
         sleep(Duration::from_millis(450));
     }
     require_selected(&capture(root, name)?, expected)
@@ -287,7 +306,7 @@ mod tests {
     #[test]
     fn mode_requires_exclusive_selection_independent_of_language() {
         let control = |id: &str, checked: bool, label: &str| format!(
-            r#"<node package="{PACKAGE}" resource-id="{id}" enabled="true" bounds="[0,1][128,130]" content-desc="{label}" checked="{checked}"/>"#);
+            r#"<node package="{PACKAGE}" resource-id="{id}" enabled="true" bounds="[0,1][128,130]" content-desc="{label}" checkable="true" checked="{checked}"/>"#);
         let work = control(MODE_WORK_ID, true, "Work mode selected");
         let game = control(MODE_GAME_ID, false, "Select game mode");
         let home = work.clone() + &game;
@@ -295,6 +314,14 @@ mod tests {
         assert!(require_selected(&home, MODE_GAME_ID).is_err());
         assert!(require_selected(&(work + &control(MODE_GAME_ID, true, "游戏模式")), MODE_WORK_ID).is_err());
         assert!(require_selected(&game, MODE_GAME_ID).is_err());
+    }
+    #[test]
+    fn radio_name_must_belong_to_the_same_control() {
+        let tree = format!(r#"<node package="{PACKAGE}" resource-id="{MODE_WORK_ID}" enabled="true" checkable="true" checked="true" bounds="[517,690][664,816]"><node package="{PACKAGE}" content-desc="工作" bounds="[517,690][664,816]" /></node>
+            <node package="{PACKAGE}" resource-id="{MODE_GAME_ID}" enabled="true" checkable="true" checked="false" bounds="[664,690][811,816]" content-desc="游戏"/>"#);
+        assert!(require_selected(&tree, MODE_WORK_ID).is_ok());
+        assert!(require_selected(&tree.replacen("517,690", "516,690", 1), MODE_WORK_ID).is_err());
+        assert!(require_selected(&tree.replace("checked=\"true\"", "checked=\"false\""), MODE_WORK_ID).is_err());
     }
 
     #[test]

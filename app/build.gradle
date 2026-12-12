@@ -1,3 +1,4 @@
+// v3.0.3.38 - Associate timer mode descriptions with the selected controls.
 // v3.0.3.37 - Decouple broadcast completion from historical workspace restore.
 // v3.0.3.36 - Bound timer controls and expose mutually exclusive mode selection.
 // v3.0.3.35 - Preserve PDF characters and retire stale game reminders.
@@ -267,8 +268,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 34
-        versionCode 30171
-        versionName '3.0.3.37'
+        versionCode 30172
+        versionName '3.0.3.38'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'

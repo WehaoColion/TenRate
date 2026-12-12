@@ -869,8 +869,11 @@ internal fun TimerSlot.pauseGameTimer(now: Long): TimerSlotPauseResolution {
 const FAN_SELECTOR: &str = r####"
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-private fun Modifier.timerControlTag(id: String): Modifier =
-    this.semantics { testTagsAsResourceId = true }.testTag(id)
+private fun Modifier.timerControlTag(id: String, accessibleName: String? = null): Modifier =
+    this.semantics {
+        testTagsAsResourceId = true
+        if (accessibleName != null) contentDescription = accessibleName
+    }.testTag(id)
 
 @Composable
 private fun GameTimerModeFanSelector(
@@ -937,10 +940,7 @@ private fun GameTimerModeFanSelector(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .timerControlTag("game_timer_mode_work")
-                    .semantics {
-                        contentDescription = workDescription
-                    }
+                    .timerControlTag("game_timer_mode_work", workDescription)
                     .selectable(selected = workSelected, enabled = enabled, role = Role.RadioButton) { onSelect(GameTimerMode.WORK) },
                 contentAlignment = Alignment.Center
             ) {
@@ -957,10 +957,7 @@ private fun GameTimerModeFanSelector(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .timerControlTag("game_timer_mode_game")
-                    .semantics {
-                        contentDescription = gameDescription
-                    }
+                    .timerControlTag("game_timer_mode_game", gameDescription)
                     .selectable(selected = !workSelected, enabled = enabled, role = Role.RadioButton) { onSelect(GameTimerMode.GAME) },
                 contentAlignment = Alignment.Center
             ) {

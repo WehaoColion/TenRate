@@ -59,6 +59,7 @@ fn elements(xml: &str) -> Vec<Node> {
     }).collect()
 }
 mod android_fresh_hierarchy;
+mod android_launcher_overlay;
 fn dump() -> Result<String, String> {
     android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/knowledge_appearance.xml", 6)
 }
@@ -102,20 +103,20 @@ fn swipe() -> Result<(), String> {
     sleep(Duration::from_millis(800));
     Ok(())
 }
-fn clear_system_dialog() -> Result<(), String> {
+fn clear_system_dialog(root: &Path) -> Result<(), String> {
     for _ in 0..3 {
         let ui = dump()?;
         if ui.contains("Allow tenfold to send you notifications") {
             if tap_any(&["Allow", "允许"])? { continue; }
         }
-        if ui.contains("Pixel Launcher") && tap_any(&["Close app"])? { continue; }
+        if android_launcher_overlay::wait_once(root, &ui, cmd)? {continue;}
         break;
     }
     Ok(())
 }
 fn directory(root: &Path) -> Result<(), String> {
     for step in 0..13 {
-        clear_system_dialog()?;
+        clear_system_dialog(root)?;
         let view = dump()?;
         if prove_directory(&view, None) {
             capture(root, "02_directory");

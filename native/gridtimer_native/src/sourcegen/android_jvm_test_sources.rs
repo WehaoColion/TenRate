@@ -166,6 +166,18 @@ class TenfoldEditingTest {
         assertEquals(note.resolvedDocument().blocks.map { if (it.attachmentId == original.id)
             it.copy(attachmentId = replacement.id) else it }, updated.resolvedDocument().blocks)
         assertEquals(updated, updated.applyPendingMediaImport(pending, 3L))
+        val stamped = replacement.copy(updatedAtEpochMillis = 19L)
+        val durable = updated.copy(attachments = listOf(stamped))
+        assertTrue(durable.hasPublishedWordReplacement(pending))
+        assertEquals(durable, durable.applyPendingMediaImport(pending, 20L))
+        assertFalse(note.hasPublishedWordReplacement(pending))
+        assertFalse(durable.hasPublishedWordReplacement(pending.copy(noteId = "other")))
+        assertFalse(updated.copy(attachments = listOf(original, stamped)).hasPublishedWordReplacement(pending))
+        for (invalid in listOf(stamped.copy(id = "different"), stamped.copy(fileName = original.fileName),
+            stamped.copy(sizeBytes = 101L), stamped.copy(sha256 = original.sha256),
+            stamped.copy(kind = NoteAttachmentKind.IMAGE))) {
+            assertFalse(updated.copy(attachments = listOf(invalid)).hasPublishedWordReplacement(pending))
+        }
         assertNull(note.applyPendingMediaImport(pending.copy(noteId = "other"), 2L))
         assertNull(note.applyPendingMediaImport(pending.copy(replacesWordAttachment = original.copy(sha256 = "3".repeat(64))), 2L))
         assertNull(note.copy(kind = NoteEntryKind.STICKY).applyPendingMediaImport(pending, 2L))

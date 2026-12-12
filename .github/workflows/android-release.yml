@@ -1329,10 +1329,15 @@ jobs:
           profile: pixel_6
           disable-animations: false
           emulator-boot-timeout: 600
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          # Use a supported software renderer. Keep the native Pixel 6 surface,
+          # all animation scales and the release frame budget unchanged.
+          emulator-options: -no-window -gpu lavapipe -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: |
             set -eu
             adb install -r motion_apk/tenfold_v*.apk
+            adb shell wm size
+            adb shell wm density
+            adb shell dumpsys SurfaceFlinger | sed -n '/GLES:/p'
             adb shell settings put global window_animation_scale 1.0
             adb shell settings put global transition_animation_scale 1.0
             adb shell settings put global animator_duration_scale 1.0

@@ -1,3 +1,4 @@
+[Android 3.0.3.38 修复 Word 新版附件丢失并完善计时读屏提示](android/release_notes_v3.0.3.38.md)。
 [Android 3.0.3.37 分离提醒恢复与历史数据加载](android/release_notes_v3.0.3.37.md)。
 [Android 3.0.3.36 修复双模式计时按钮换行与遮挡](android/release_notes_v3.0.3.36.md)。
 [Android 3.0.3.35 修复 PDF 汉字复制及游戏提醒残留](android/release_notes_v3.0.3.35.md)。

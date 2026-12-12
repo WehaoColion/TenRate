@@ -12483,6 +12483,19 @@ internal fun NoteEntry.withImportedImageAttachment(
     )
 }
 
+// A commit can advance the logical revision after the bytes were journaled.
+// Only immutable blob identity is shared by publication, replay and journal retirement.
+internal fun PendingNoteMediaImport.matchesBlob(stored: NoteAttachment): Boolean =
+    stored.id == attachment.id && stored.kind == attachment.kind &&
+        stored.fileName == attachment.fileName && stored.sizeBytes == attachment.sizeBytes &&
+        attachment.sha256.isNotBlank() && stored.sha256.equals(attachment.sha256, ignoreCase = true)
+
+internal fun NoteEntry.hasPublishedWordReplacement(pending: PendingNoteMediaImport): Boolean {
+    val original = pending.replacesWordAttachment ?: return false
+    if (id != pending.noteId || attachments.any { it.id == original.id }) return false
+    return pending.matchesBlob(attachments.singleOrNull { it.id == pending.attachment.id } ?: return false)
+}
+
 internal fun NoteEntry.applyPendingMediaImport(pending: PendingNoteMediaImport, now: Long): NoteEntry? {
     if (id != pending.noteId) return null
     val original = pending.replacesWordAttachment ?: return withImportedImageAttachment(pending.attachment, now)
@@ -12494,8 +12507,7 @@ internal fun NoteEntry.applyPendingMediaImport(pending: PendingNoteMediaImport, 
         !(original.displayName.endsWith(".docx", true) ||
             original.mimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) return null
     if (attachments.any { it.id == replacement.id }) {
-        return takeIf { attachments.singleOrNull { it.id == replacement.id } == replacement &&
-            attachments.none { it.id == original.id } }
+        return takeIf { hasPublishedWordReplacement(pending) }
     }
     if (attachments.singleOrNull { it.id == original.id } != original) return null
     val current = repairVersionStack(now)
@@ -13818,14 +13830,7 @@ internal object NoteMediaStore {
                 val pendingAttachment = pendingImport.attachment
                 val durableAttachment = durableById[pendingAttachment.id]
                 if (durableAttachment != null) {
-                    val metadataMatches =
-                        durableAttachment.fileName == pendingAttachment.fileName &&
-                            durableAttachment.sha256.equals(
-                                pendingAttachment.sha256,
-                                ignoreCase = true
-                            ) &&
-                            durableAttachment.sizeBytes == pendingAttachment.sizeBytes
-                    if (!metadataMatches) {
+                    if (!pendingImport.matchesBlob(durableAttachment)) {
                         return@runCatching
                     }
                     val target = attachmentFile(context, workspaceKey, pendingAttachment)
@@ -20369,16 +20374,15 @@ class TimerRepository(context: Context) {
             }
             if (!attempt.succeeded) return@withContext false
             val committed = attempt.snapshot ?: return@withContext false
-            val applied = committed.notes.singleOrNull { it.id == noteId }?.attachments?.contains(pending.attachment) == true
-            withContext(Dispatchers.IO) {
-                if (applied) {
-                    // Publication already passed its durable receipt; cleanup is retryable on startup.
-                    runCatching { NoteMediaStore.finalizeDurableImports(appContext, workspaceKey, committed) }
-                } else {
-                    NoteMediaStore.discardPendingImport(appContext, workspaceKey, pending.attachment)
-                }
+            // After durable publication an ambiguous receipt must never unlink the file.
+            // Retain the journal for recovery if the current page cannot confirm ownership.
+            if (committed.notes.singleOrNull { it.id == noteId }?.hasPublishedWordReplacement(pending) != true) {
+                return@withContext false
             }
-            applied
+            withContext(Dispatchers.IO) {
+                runCatching { NoteMediaStore.finalizeDurableImports(appContext, workspaceKey, committed) }
+            }
+            true
         }
     }
 
