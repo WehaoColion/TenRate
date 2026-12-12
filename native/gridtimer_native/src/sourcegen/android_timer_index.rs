@@ -13,6 +13,7 @@ import com.ofairyo.gridtimer.data.ArchivedTask
 import com.ofairyo.gridtimer.data.Category
 import com.ofairyo.gridtimer.data.TimerSession
 import com.ofairyo.gridtimer.data.saturatedDurationAdd
+import com.ofairyo.gridtimer.data.isTimerAppendTo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -48,6 +49,24 @@ internal class TimerHistory(
 
 private val emptyTimerHistory = TimerHistory()
 
+// Main-dispatcher only. This is scoped to one workspace, archive snapshot
+// and local day. Keep at most the last complete source until its successor
+// is published. Leaving the timer surface also releases that source.
+private class LastTimerProjection {
+    private var source: List<TimerSession>? = null
+    private var summary: TimerHistory? = null
+
+    fun publish(input: List<TimerSession>, result: TimerHistory) {
+        source = input
+        summary = result
+    }
+
+    fun preview(input: List<TimerSession>): TimerHistory? {
+        val old = source ?: return null
+        return if (input.isTimerAppendTo(old)) summary else null
+    }
+}
+
 internal class AppDataUiIndex(
     private val categories: Map<String, Category>,
     private val projection: State<TimerHistory?>,
@@ -66,6 +85,7 @@ internal fun rememberAppDataUiIndex(
     val categories = remember(TimerReferenceKey(appData.categories)) {
         appData.categories.associateBy(Category::id)
     }
+    val last = remember(TimerReferenceKey(archives), day, active) { LastTimerProjection() }
     // Replace the state holder itself when input changes. A late completion
     // belongs to the old holder, even for a same-length replacement or undo.
     val projection = key(TimerReferenceKey(sessions), TimerReferenceKey(archives), day) {
@@ -75,10 +95,16 @@ internal fun rememberAppDataUiIndex(
                     loadTimerHistory(sessions, archives, day, appData.slots.size)
                 }
             }
+            if (active) value?.let { last.publish(sessions, it) }
         }
     }
-    remember(TimerReferenceKey(categories), projection, clock) {
-        AppDataUiIndex(categories, projection, clock)
+    val visible = remember(projection, last) {
+        val previous = last.preview(sessions)
+        if (previous == null) projection
+        else androidx.compose.runtime.derivedStateOf { projection.value ?: previous }
+    }
+    remember(TimerReferenceKey(categories), visible, clock) {
+        AppDataUiIndex(categories, visible, clock)
     }
 }
 

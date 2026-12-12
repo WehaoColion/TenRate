@@ -1,4 +1,4 @@
-// v3.0.3.48 - Share the timer projection and limit work on directory navigation.
+// v3.0.3.49 - Retain verified timer additions and pace title updates on frame commits.
 // v3.0.3.44 - Draw visible timer readings together and reduce board overdraw.
 // v3.0.3.43 - Isolate live timer readings and keep timer cards stable.
 // v3.0.3.42 - Separate keyboard dismissal from document navigation.
@@ -274,8 +274,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 34
-        versionCode 30182
-        versionName '3.0.3.48'
+        versionCode 30183
+        versionName '3.0.3.49'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'

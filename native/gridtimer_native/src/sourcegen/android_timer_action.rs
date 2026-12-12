@@ -553,6 +553,21 @@ internal fun AppData.timerActionProjection(): AppData {
     )
 }
 
+// Only this producer can attach continuity to an immutable list. This
+// metadata is transient: persistence and sync still see ordinary List rows.
+// A weak predecessor cannot pin a chain of past workspaces or snapshots.
+private class TimerSessionAppend(
+    private val entries: List<TimerSession>, previous: List<TimerSession>
+) : AbstractList<TimerSession>(), java.util.RandomAccess {
+    private val predecessor = java.lang.ref.WeakReference(previous)
+    override val size: Int get() = entries.size
+    override fun get(index: Int): TimerSession = entries[index]
+    fun follows(source: List<TimerSession>): Boolean = predecessor.get() === source
+}
+
+internal fun List<TimerSession>.isTimerAppendTo(source: List<TimerSession>): Boolean =
+    this is TimerSessionAppend && follows(source)
+
 internal fun AppData.mergeTimerAction(projection: AppData, result: AppData): AppData {
     check(projection.slots === slots && projection.categories === categories && projection.slotOrder === slotOrder) {
         "Timer input changed before publication."
@@ -573,8 +588,13 @@ internal fun AppData.mergeTimerAction(projection: AppData, result: AppData): App
             .sortedByDescending(TimerSession::updatedAtEpochMillis)
             .let { if (it == sessions) sessions else it }
     }
-    return if (nextSlots === slots && nextSessions === sessions) this
-    else copy(slots = nextSlots, sessions = nextSessions)
+    if (nextSlots === slots && nextSessions === sessions) return this
+    // No old active-run record was projected, and the merge removed no row.
+    // A sync import, deletion, correction or replay cannot mint this wrapper.
+    val appendOnly = projection.sessions.isEmpty() && result.sessions.isNotEmpty() &&
+        nextSessions.size - sessions.size == result.sessions.size
+    val published = if (appendOnly) TimerSessionAppend(nextSessions, sessions) else nextSessions
+    return copy(slots = nextSlots, sessions = published)
 }
 "####;
 

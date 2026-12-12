@@ -209,6 +209,19 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.49",
+        updatedAt = "",
+        summary = "暂停计时保留读数，目录标题跟随绘制进度",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf(
+                "暂停只新增记录时，旧读数保留到本次统计完成，减少短暂归零。删除、替换、跨天或切换工作区时不沿用旧值。"
+            )),
+            AndroidUpdateSection("知识", listOf(
+                "切换目录时，标题会根据上一帧的实际提交进度更新。返回或再次切换目录会取消之前的动效。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.48",
         updatedAt = "",
         summary = "计时统计共用一次计算，深层知识目录按需显示路径",
