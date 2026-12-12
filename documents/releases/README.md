@@ -1,3 +1,5 @@
+[Android 3.0.3.41 修复游戏计时满十分钟只有通知没有休息铃声](android/release_notes_v3.0.3.41.md)。
+
 [Android 3.0.3.40 保留 Word 附件卡片并统一知识页菜单语言](android/release_notes_v3.0.3.40.md)。
 
 [Android 3.0.3.39 处理知识页快速输入偶发漏数字](android/release_notes_v3.0.3.39.md)。

@@ -209,6 +209,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.41",
+        updatedAt = "2026-12-12 11:23",
+        summary = "修复游戏计时满十分钟只有通知没有休息铃声的问题",
+        sections = listOf(AndroidUpdateSection("计时", listOf(
+            "游戏模式每累计 10 分钟响一次休息铃，计时继续。铃声跟随系统闹钟音量。",
+            "已在系统中静音或自选提示音的游戏休息提醒保留原设置。"
+        )))
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.40",
         updatedAt = "",
         summary = "保留换版后的 Word 附件卡片，统一知识页菜单语言",

@@ -1,3 +1,4 @@
+// v3.0.3.41 - Route a claimed game interval through the shared alarm-stream break bell.
 // v3.0.3.34 - Keep reminder delivery optional when notifications are disabled or revoked.
 // v3.0.3.33 - Check exact-alarm access before scheduling game reminders.
 // Re-arm game alarms from repository lifecycle and device-boot events.
@@ -46,6 +47,27 @@ fn insert_before_in_function(
 pub fn render(path: &str, base: &str) -> Result<String, String> {
     let mut source = base.to_owned();
     match path {
+        "com/ofairyo/gridtimer/core/NativeOptimizerBridge.kt" => {
+            replace(
+                &mut source,
+                "    fun verifySyncRendezvousSignature(",
+                r####"    @JvmStatic
+    private external fun nativeUseGameBreakBell(
+        api: Int, importance: Int, userSetSound: Boolean, defaultUri: Boolean
+    ): Boolean
+
+    fun useGameBreakBell(channel: android.app.NotificationChannel): Boolean =
+        nativeAvailable && runCatching {
+            nativeUseGameBreakBell(
+                android.os.Build.VERSION.SDK_INT, channel.importance,
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && channel.hasUserSetSound(),
+                channel.sound == android.provider.Settings.System.DEFAULT_NOTIFICATION_URI
+            )
+        }.getOrDefault(false)
+
+    fun verifySyncRendezvousSignature("####,
+            )?;
+        }
         SCREEN => {
             replace(
                 &mut source,
@@ -387,6 +409,8 @@ import com.ofairyo.gridtimer.GridTimerApplication
 import com.ofairyo.gridtimer.MainActivity
 import com.ofairyo.gridtimer.R
 import com.ofairyo.gridtimer.i18n.localizedUiText
+import com.ofairyo.gridtimer.notifications.TimerBellKind
+import com.ofairyo.gridtimer.notifications.TimerBellPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -455,7 +479,7 @@ internal object GameTimerModeStore {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             .getLong(BASELINE, 0L).coerceAtLeast(0L)
 
-    fun select(context: Context, mode: GameTimerMode, slot: TimerSlot, now: Long): Boolean {
+    @Synchronized fun select(context: Context, mode: GameTimerMode, slot: TimerSlot, now: Long): Boolean {
         install(context)
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val previousSlot = selectedSlotId(context)
@@ -478,9 +502,14 @@ internal object GameTimerModeStore {
         }
     }
 
-    fun setBaseline(context: Context, elapsedMillis: Long): Boolean =
+    @Synchronized fun setBaseline(context: Context, elapsedMillis: Long): Boolean =
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             .edit().putLong(BASELINE, elapsedMillis.coerceAtLeast(0L)).commit()
+
+    // Two alarm deliveries can race after a cold start. Check and advance once.
+    @Synchronized fun claimInterval(context: Context, slotId: Int, elapsed: Long): Boolean =
+        isGameSlot(slotId) && gameReminderDelayMillis(elapsed, baselineElapsedMillis(context)) == 0L &&
+            setBaseline(context, elapsed)
 }
 
 internal object GameTimerReminderScheduler {
@@ -574,7 +603,7 @@ internal object GameTimerReminderNotification {
         NotificationManagerCompat.from(context).cancel(78_000 + slotId)
     }
 
-    fun show(context: Context, slot: TimerSlot) {
+    suspend fun show(context: Context, slot: TimerSlot, isCurrent: () -> Boolean) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (!manager.areNotificationsEnabled()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -592,6 +621,10 @@ internal object GameTimerReminderNotification {
             }
         } else null
         if (channel != null) manager.createNotificationChannel(channel)
+        // Inspect the installed channel, including choices made before an upgrade.
+        // Keep explicit custom tones and silence under Android's control.
+        val installed = manager.getNotificationChannel(CHANNEL_ID) ?: return
+        val useBreakBell = com.ofairyo.gridtimer.core.NativeOptimizerBridge.useGameBreakBell(installed)
 
         val openIntent = PendingIntent.getActivity(
             context, 78_000 + slot.id,
@@ -602,6 +635,7 @@ internal object GameTimerReminderNotification {
         val continueIntent = actionIntent(context, slot.id, GameTimerReminderActionReceiver.ACTION_CONTINUE)
         val title = slot.title.ifBlank { localizedUiText(context, "格子") + " " + slot.id.toString().padStart(2, '0') }
         val notification: Notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSilent(useBreakBell)
             .setSmallIcon(R.drawable.ic_notification_timer)
             .setContentTitle(title + " " + localizedUiText(context, "已游戏 10 分钟"))
             .setContentText(localizedUiText(context, "建议休息一下。休息由你决定，计时不会被强制打断。"))
@@ -611,13 +645,19 @@ internal object GameTimerReminderNotification {
             .addAction(R.drawable.ic_notification_pause, localizedUiText(context, "休息一下"), restIntent)
             .addAction(R.drawable.ic_notification_timer, localizedUiText(context, "继续游戏"), continueIntent)
             .build()
+        if (!isCurrent()) return
         try {
             NotificationManagerCompat.from(context).notify(78_000 + slot.id, notification)
         } catch (denied: SecurityException) {
             // Permission may change after the check. Keep the next interval scheduled.
             Log.w("GameTimerReminder", "Notification permission changed during delivery.", denied)
+            return
         } catch (failure: RuntimeException) {
             Log.w("GameTimerReminder", "Could not publish a game reminder notification.", failure)
+        }
+        if (useBreakBell) {
+            // Keep the receiver alive through loading, playback and tone fallback.
+            TimerBellPlayer.playAndAwait(context, TimerBellKind.BREAK, slot.id, isCurrent)
         }
     }
 
@@ -719,6 +759,7 @@ internal class GameTimerReminderReceiver : BroadcastReceiver() {
                     GameTimerReminderScheduler.sync(appContext, repository.appData.value)
                     return@launch
                 }
+                val workspace = repository.currentWorkspaceKey()
                 val slot = repository.appData.value.slots.firstOrNull { it.id == slotId }
                 if (!GameTimerModeStore.isGameSlot(slotId) ||
                     slot == null || slot.runningSinceEpochMillis == null
@@ -727,15 +768,19 @@ internal class GameTimerReminderReceiver : BroadcastReceiver() {
                     return@launch
                 }
                 val elapsed = slot.activeElapsedAt(System.currentTimeMillis())
-                val baseline = GameTimerModeStore.baselineElapsedMillis(appContext)
-                if (gameReminderDelayMillis(elapsed, baseline) == 0L) {
-                    if (!GameTimerModeStore.setBaseline(appContext, elapsed)) {
-                        GameTimerReminderScheduler.cancel(appContext)
-                        return@launch
+                try {
+                    if (GameTimerModeStore.claimInterval(appContext, slotId, elapsed)) {
+                        GameTimerReminderNotification.show(appContext, slot) {
+                            val live = repository.appData.value.slots.firstOrNull { it.id == slotId }
+                            live != null && live.runningSinceEpochMillis == slot.runningSinceEpochMillis &&
+                                live.activeRunId == slot.activeRunId && repository.currentWorkspaceKey() == workspace &&
+                                GameTimerModeStore.isGameSlot(slotId) &&
+                                GameTimerModeStore.baselineElapsedMillis(appContext) == elapsed
+                        }
                     }
-                    GameTimerReminderNotification.show(appContext, slot)
+                } finally {
+                    GameTimerReminderScheduler.sync(appContext, repository.appData.value)
                 }
-                GameTimerReminderScheduler.sync(appContext, repository.appData.value)
             } catch (throwable: Throwable) {
                 Log.w("GameTimerReminder", "Game timer reminder delivery failed.", throwable)
             } finally {

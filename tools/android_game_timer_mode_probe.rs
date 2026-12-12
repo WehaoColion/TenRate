@@ -158,6 +158,38 @@ fn current_notification() -> Result<Option<String>, String> {
     Ok(game_notification_key(&keys)?.map(str::to_owned))
 }
 
+// A posted notification or an alarm scheduled for the next interval says
+// nothing about playback. Count only SoundPool's successful BREAK starts.
+fn one_break_stream(log: &str, observed_at: i64) -> Result<u32, String> {
+    let mut starts = log.lines().filter_map(|line| {
+        let epoch = line.split_whitespace().next()?.split('.').next()?.parse::<i64>().ok()?;
+        let (_, message) = line.split_once("TimerBell")?;
+        let (_, stream) = message.split_once(": started slot=1 kind=BREAK stream=")?;
+        let stream = stream.trim().parse::<u32>().ok()?;
+        (stream != 0 && (-3..=12).contains(&(observed_at - epoch))).then_some(stream)
+    });
+    let id = starts.next().ok_or("No successful break bell near notification 78001")?;
+    if starts.next().is_some() { return Err("Duplicate game break bell".into()); }
+    Ok(id)
+}
+
+fn verify_break_bell(root: &Path) -> Result<(), String> {
+    let observed = cmd(&["shell", "date", "+%s"])?.trim().parse::<i64>()
+        .map_err(|e| format!("Cannot read emulator clock: {e}"))?;
+    // The card can appear before the short asynchronous sample load completes.
+    sleep(Duration::from_millis(1500));
+    let pid = cmd(&["shell", "pidof", "-s", PACKAGE])?.trim().parse::<u32>()
+        .map_err(|e| format!("Cannot identify timer process: {e}"))?;
+    let log = cmd(&["logcat", "-d", "-v", "epoch", &format!("--pid={pid}"), "-s", "TimerBell:I"])?;
+    fs::write(root.join("10_game_bell.log"), format!("pid={pid} observed_at={observed}\n{log}"))
+        .map_err(|e| e.to_string())?;
+    let audio = cmd(&["shell", "dumpsys", "audio"])?;
+    fs::write(root.join("10_game_audio.txt"), audio).map_err(|e| e.to_string())?;
+    let stream = one_break_stream(&log, observed)?;
+    println!("One game BREAK bell started for slot 1, pid={pid}, SoundPool stream={stream}.");
+    Ok(())
+}
+
 fn observe_reminder(root: &Path, resumed: Instant) -> Result<(), String> {
     // The first few active seconds precede restart and pause. Allow for
     // emulator scheduling and the platform's inexact alarm fallback.
@@ -172,6 +204,7 @@ fn observe_reminder(root: &Path, resumed: Instant) -> Result<(), String> {
     fs::write(root.join("game_reminder_elapsed.txt"), format!("seconds_after_resume={seconds}\n"))
         .map_err(|e| e.to_string())?;
     if seconds < 480 { return Err(format!("Unexpected early reminder {seconds}s after resume")); }
+    verify_break_bell(root)?;
     cmd(&["shell", "cmd", "statusbar", "expand-notifications"])?;
     sleep(Duration::from_millis(900));
     // The system shade updates the elapsed time continuously, so UIAutomator
@@ -295,7 +328,9 @@ fn run(root: &Path) -> Result<(), String> {
     tap_id(root, "focus_timer_resume")?;
     capture(root, "09_game_timer_resumed")?;
     wait_alarm(true, root, "10_game_alarm_rearmed_after_resume")?;
+    cmd(&["shell", "input", "keyevent", "KEYCODE_HOME"])?;
     observe_reminder(root, resumed)?;
+    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
 
     tap_id(root, MODE_WORK_ID)?;
     capture_mode(root, "11_work_mode_restored", MODE_WORK_ID)?;
@@ -337,7 +372,8 @@ fn main() {
              PASS: signed candidate installed on API 35; work is the default; \
              game mode selection persisted across force-stop; the ten-minute alarm \
              was present while running, re-armed after restart and resume, cancelled \
-             on pause and work-mode switch; a real game notification arrived, the next \
+             on pause and work-mode switch; the background game notification coincided \
+             with one successful BREAK SoundPool stream (no physical speaker test), the next \
              interval was armed and switching to work cleared the notification; work mode survived restart. \
              Screenshots, accessibility hierarchies, alarm dumps and runtime logs are attached.\n"
         ),
@@ -355,6 +391,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notification_requires_one_fresh_successful_break_stream_for_the_same_slot() {
+        let start = "1797038601.111 9042 9088 I TimerBell: started slot=1 kind=BREAK stream=7";
+        assert_eq!(one_break_stream(start, 1797038606), Ok(7));
+        assert!(one_break_stream("", 1797038606).is_err());
+        assert!(one_break_stream(start, 1797039201).is_err());
+        for invalid in [start.replace("BREAK", "FOCUS"), start.replace("slot=1", "slot=2"),
+            start.replace("stream=7", "stream=0"), start.replace("started", "canceled"),
+            format!("{start}\n{start}")] {
+            assert!(one_break_stream(&invalid, 1797038606).is_err());
+        }
+    }
     #[test]
     fn only_a_live_game_notification_for_the_active_emulator_user_counts() {
         let key = format!("0|{PACKAGE}|78001|null|10281");
