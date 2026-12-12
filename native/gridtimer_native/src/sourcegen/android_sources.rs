@@ -287,6 +287,14 @@ pub const SOURCES: &[AndroidSource] = &[
 "####,
     },
     AndroidSource {
+        path: "res/values-zh-rCN/strings.xml",
+        contents: r####"
+<resources>
+    <string name="app_name">十倍率</string>
+</resources>
+"####,
+    },
+    AndroidSource {
         path: "res/values-zh-rCN/notification_strings.xml",
         contents: r####"
 <resources>

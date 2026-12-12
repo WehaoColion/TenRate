@@ -1,3 +1,4 @@
+[Android 3.0.3.36 修复双模式计时按钮换行与遮挡](android/release_notes_v3.0.3.36.md)。
 [Android 3.0.3.35 修复 PDF 汉字复制及游戏提醒残留](android/release_notes_v3.0.3.35.md)。
 [Android 3.0.3.34 知识正文快速输入与游戏提醒权限](android/release_notes_v3.0.3.34.md)。
 [Android 3.0.3.33 修复游戏计时提醒的闹钟权限兼容](android/release_notes_v3.0.3.33.md)。

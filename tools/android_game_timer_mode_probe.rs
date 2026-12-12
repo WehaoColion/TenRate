@@ -20,9 +20,9 @@ const GAME_ACTION: &str = "com.ofairyo.gridtimer.action.GAME_TIMER_REMINDER";
 
 #[derive(Clone, Debug)]
 struct Node {
-    text: String,
     description: String,
     resource_id: String,
+    selected: bool,
     bounds: [i32; 4],
 }
 
@@ -55,11 +55,14 @@ fn nodes(xml: &str) -> Vec<Node> {
             .filter(|part| !part.is_empty())
             .filter_map(|part| part.parse().ok())
             .collect();
-        if numbers.len() != 4 { return None; }
+        if numbers.len() != 4 || numbers[2] <= numbers[0] || numbers[3] <= numbers[1]
+            || attr(head, "package") != PACKAGE || attr(head, "enabled") != "true" {
+            return None;
+        }
         Some(Node {
-            text: attr(head, "text"),
             description: attr(head, "content-desc"),
             resource_id: attr(head, "resource-id"),
+            selected: attr(head, "selected") == "true" || attr(head, "checked") == "true",
             bounds: [numbers[0], numbers[1], numbers[2], numbers[3]],
         })
     }).collect()
@@ -81,24 +84,7 @@ fn capture(root: &Path, name: &str) -> Result<String, String> {
 }
 
 fn find_node(xml: &str, selector: &str) -> Option<Node> {
-    nodes(xml).into_iter().find(|node| {
-        node.resource_id.ends_with(selector) ||
-        node.text == selector ||
-        node.description == selector ||
-        (selector == MODE_WORK_ID &&
-            (node.description.contains("工作模式") || node.text == "工作")) ||
-        (selector == MODE_GAME_ID &&
-            (node.description.contains("游戏模式") || node.text == "游戏"))
-    })
-}
-
-fn find_any(xml: &str, labels: &[&str]) -> Option<Node> {
-    // The resume badge and the resume button share a label. Only the
-    // action row is below the mode selector in the focus card.
-    let top = find_node(xml, MODE_GAME_ID)?.bounds[3];
-    nodes(xml).into_iter().filter(|node| node.bounds[1] >= top).find(|node| {
-        labels.iter().any(|label| node.text == *label || node.description == *label)
-    })
+    nodes(xml).into_iter().find(|node| node.resource_id.rsplit('/').next() == Some(selector))
 }
 
 fn tap(node: &Node) -> Result<(), String> {
@@ -109,24 +95,13 @@ fn tap(node: &Node) -> Result<(), String> {
     Ok(())
 }
 
-fn tap_id(selector: &str) -> Result<String, String> {
-    let xml = dump()?;
-    let node = find_node(&xml, selector)
-        .ok_or_else(|| format!("Missing accessible selector control {selector}"))?;
-    tap(&node)?;
-    dump()
-}
-
-fn tap_label(labels: &[&str]) -> Result<(), String> {
+fn tap_id(selector: &str) -> Result<(), String> {
     for _ in 0..12 {
         let xml = dump()?;
-        if let Some(node) = find_any(&xml, labels) {
-            tap(&node)?;
-            return Ok(());
-        }
+        if let Some(node) = find_node(&xml, selector) { return tap(&node); }
         sleep(Duration::from_millis(450));
     }
-    Err(format!("None of the required controls were visible: {labels:?}"))
+    Err(format!("Missing enabled timer control {selector}"))
 }
 
 fn alarm_snapshot() -> Result<String, String> {
@@ -199,13 +174,23 @@ fn wait_alarm(expected: bool, root: &Path, phase: &str) -> Result<(), String> {
         game_alarm_pending(&last)?))
 }
 
-fn require_selected(xml: &str, resource_id: &str, selected_text: &str) -> Result<(), String> {
-    let node = find_node(xml, resource_id)
-        .ok_or_else(|| format!("Mode selector control {resource_id} is not visible"))?;
-    if !node.description.contains(selected_text) {
-        return Err(format!("Expected {resource_id} to announce selected mode {selected_text:?}, got {:?}", node.description));
+fn require_selected(xml: &str, expected: &str) -> Result<(), String> {
+    for id in [MODE_WORK_ID, MODE_GAME_ID] {
+        let node = find_node(xml, id)
+            .ok_or_else(|| format!("Mode selector {id} is not visible or enabled"))?;
+        if node.description.trim().is_empty() || node.selected != (id == expected) {
+            return Err(format!("Expected only {expected} selected, got {id}: {node:?}"));
+        }
     }
     Ok(())
+}
+
+fn capture_mode(root: &Path, name: &str, expected: &str) -> Result<(), String> {
+    for _ in 0..12 {
+        if require_selected(&dump()?, expected).is_ok() { break; }
+        sleep(Duration::from_millis(450));
+    }
+    require_selected(&capture(root, name)?, expected)
 }
 
 fn run(root: &Path) -> Result<(), String> {
@@ -217,49 +202,38 @@ fn run(root: &Path) -> Result<(), String> {
 
     cmd(&["shell", "pm", "clear", PACKAGE])?;
     cmd(&["shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS"])?;
-    let _ = cmd(&["shell", "cmd", "locale", "set-app-locales", PACKAGE, "--locales", "zh-CN"]);
     let _ = cmd(&["logcat", "-c"]);
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
+    cmd(&["shell", "cmd", "locale", "set-app-locales", PACKAGE, "--user", "0", "--locales", "zh-CN"])?;
+    let locale = cmd(&["shell", "cmd", "locale", "get-app-locales", PACKAGE, "--user", "0"])?;
+    fs::write(root.join("app_locales.txt"), locale).map_err(|e| e.to_string())?;
 
-    let mut home = capture(root, "01_home_default_work")?;
-    for _ in 0..15 {
-        if find_node(&home, MODE_WORK_ID).is_some() && find_node(&home, MODE_GAME_ID).is_some() { break; }
-        sleep(Duration::from_millis(500));
-        home = capture(root, "01_home_default_work")?;
-    }
-    require_selected(&home, MODE_WORK_ID, "工作模式，当前已选中")?;
-    if find_node(&home, MODE_GAME_ID).is_none() {
-        return Err("Game mode selector did not render on the suggested-action card".into());
-    }
+    capture_mode(root, "01_home_default_work", MODE_WORK_ID)?;
+    tap_id(MODE_GAME_ID)?;
+    capture_mode(root, "02_game_mode_selected", MODE_GAME_ID)?;
 
-    let game = tap_id(MODE_GAME_ID)?;
-    require_selected(&game, MODE_GAME_ID, "游戏模式，当前已选中")?;
-    capture(root, "02_game_mode_selected")?;
-
-    tap_label(&["开始", "开始计时", "开始任务"])?;
+    tap_id("focus_timer_start")?;
     capture(root, "03_game_timer_started")?;
     wait_alarm(true, root, "04_game_alarm_scheduled")?;
 
     cmd(&["shell", "am", "force-stop", PACKAGE])?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(2));
-    home = capture(root, "05_game_mode_after_restart")?;
-    require_selected(&home, MODE_GAME_ID, "游戏模式，当前已选中")?;
+    capture_mode(root, "05_game_mode_after_restart", MODE_GAME_ID)?;
     wait_alarm(true, root, "06_game_alarm_rearmed_after_restart")?;
 
-    tap_label(&["暂停", "暂停计时"])?;
+    tap_id("focus_timer_pause")?;
     capture(root, "07_game_timer_paused")?;
     wait_alarm(false, root, "08_game_alarm_cancelled_while_paused")?;
 
     let resumed = Instant::now();
-    tap_label(&["继续", "继续任务", "继续计时", "开始计时"])?;
+    tap_id("focus_timer_resume")?;
     capture(root, "09_game_timer_resumed")?;
     wait_alarm(true, root, "10_game_alarm_rearmed_after_resume")?;
     observe_reminder(root, resumed)?;
 
-    let work = tap_id(MODE_WORK_ID)?;
-    require_selected(&work, MODE_WORK_ID, "工作模式，当前已选中")?;
-    capture(root, "11_work_mode_restored")?;
+    tap_id(MODE_WORK_ID)?;
+    capture_mode(root, "11_work_mode_restored", MODE_WORK_ID)?;
     wait_alarm(false, root, "12_game_alarm_cancelled_on_work_switch")?;
     if active_game_notification()? {
         return Err("A stale game reminder remained after switching back to work".into());
@@ -268,8 +242,7 @@ fn run(root: &Path) -> Result<(), String> {
     cmd(&["shell", "am", "force-stop", PACKAGE])?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(2));
-    home = capture(root, "13_work_mode_after_restart")?;
-    require_selected(&home, MODE_WORK_ID, "工作模式，当前已选中")?;
+    capture_mode(root, "13_work_mode_after_restart", MODE_WORK_ID)?;
 
     let runtime = cmd(&["logcat", "-d", "-s", "AndroidRuntime:E"])?;
     fs::write(root.join("android_runtime.log"), &runtime).map_err(|e| e.to_string())?;
@@ -311,6 +284,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mode_requires_exclusive_selection_independent_of_language() {
+        let control = |id: &str, checked: bool, label: &str| format!(
+            r#"<node package="{PACKAGE}" resource-id="{id}" enabled="true" bounds="[0,1][128,130]" content-desc="{label}" checked="{checked}"/>"#);
+        let work = control(MODE_WORK_ID, true, "Work mode selected");
+        let game = control(MODE_GAME_ID, false, "Select game mode");
+        let home = work.clone() + &game;
+        assert!(require_selected(&home, MODE_WORK_ID).is_ok());
+        assert!(require_selected(&home, MODE_GAME_ID).is_err());
+        assert!(require_selected(&(work + &control(MODE_GAME_ID, true, "游戏模式")), MODE_WORK_ID).is_err());
+        assert!(require_selected(&game, MODE_GAME_ID).is_err());
+    }
+
     #[test]
     fn cancelled_alarm_history_cannot_stand_in_for_pending_delivery() {
         let tag = format!("tag=*walarm*:{GAME_ACTION}");

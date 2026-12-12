@@ -85,8 +85,16 @@ fn chat_visible(nodes:&[Item])->bool {
 }
 
 #[derive(Debug,PartialEq)]
-enum EntryAction { Ready, Notification, OpenChat, SelectNotebook, Scroll, Wait }
+enum EntryAction { Ready, Notification, WaitForLauncher, OpenChat, SelectNotebook, Scroll, Wait }
+fn launcher_wait(nodes:&[Item])->Option<&Item>{
+    // Only the emulator launcher's own system dialog may be acknowledged.
+    // A hang in the tested app must remain a failure.
+    if !nodes.iter().any(|n|n.package=="android" && n.id=="android:id/alertTitle"
+        && n.label=="Pixel Launcher isn't responding" && visible(n)) {return None;}
+    nodes.iter().find(|n| n.package=="android" && n.id=="android:id/aerr_wait" && n.enabled && visible(n))
+}
 fn entry_action(nodes:&[Item], selected:bool, opening:bool) -> EntryAction {
+    if launcher_wait(nodes).is_some() {return EntryAction::WaitForLauncher;}
     if chat_visible(nodes) {return EntryAction::Ready;}
     if nodes.iter().any(|n| matches!(n.package.as_str(),"com.google.android.permissioncontroller"|"com.android.permissioncontroller") &&
         n.id.ends_with("/permission_message") && (n.label.contains("notifications") || n.label.contains("通知"))) {
@@ -105,6 +113,7 @@ fn open_chat(dir:&Path)->Result<String,String>{
     let mut opening=false;
     let mut scrolls=0;
     let mut log=String::new();
+    let mut waited_for_launcher=false;
     for round in 0..32 {
         let xml=dump()?;
         let nodes=items(&xml);
@@ -117,6 +126,12 @@ fn open_chat(dir:&Path)->Result<String,String>{
         fs::write(dir.join("entry_navigation.txt"),&log).map_err(|e|e.to_string())?;
         match action {
             EntryAction::Ready => return Ok(xml),
+            EntryAction::WaitForLauncher => {
+                if waited_for_launcher {return Err("Pixel Launcher did not recover".into());}
+                fs::write(dir.join("launcher_overlay.xml"), &xml).map_err(|e|e.to_string())?;
+                tap_node(launcher_wait(&nodes).ok_or("No system Wait button")?)?;
+                waited_for_launcher=true;
+            }
             EntryAction::Notification => {
                 // Dismiss the first-launch overlay with system Back, preserving its permission state.
                 cmd(&["shell","input","keyevent","KEYCODE_BACK"])?;
@@ -205,6 +220,14 @@ mod navigation_tests {
     use super::*;
     fn xml_node(package:&str,label:&str,id:&str)->String {
         format!(r#"<node package="{package}" enabled="true" text="{label}" resource-id="{id}" bounds="[20,20][120,100]"/>"#)
+    }
+    #[test]
+    fn never_acknowledge_an_app_hang_as_a_launcher_prompt() {
+        let dialog=xml_node("android","Pixel Launcher isn't responding","android:id/alertTitle")
+            + &xml_node("android","Wait","android:id/aerr_wait");
+        assert_eq!(entry_action(&items(&dialog),false,false),EntryAction::WaitForLauncher);
+        assert_eq!(entry_action(&items(&dialog.replace("Pixel Launcher","TenRate")),false,false),EntryAction::Wait);
+        assert_eq!(entry_action(&items(&dialog.replace("android:id/aerr_wait","android:id/aerr_close")),false,false),EntryAction::Wait);
     }
     #[test]
     fn visible_dock_does_not_reset_a_notebook_that_needs_scrolling() {

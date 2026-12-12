@@ -50,7 +50,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             replace(
                 &mut source,
                 "package com.ofairyo.gridtimer.ui\n",
-                "package com.ofairyo.gridtimer.ui\n\nimport androidx.compose.foundation.layout.fillMaxHeight\nimport com.ofairyo.gridtimer.GridTimerApplication\nimport com.ofairyo.gridtimer.data.GameTimerMode\nimport com.ofairyo.gridtimer.data.GameTimerModeStore\n",
+                "package com.ofairyo.gridtimer.ui\n\nimport androidx.compose.foundation.layout.fillMaxHeight\nimport androidx.compose.foundation.selection.selectable\nimport androidx.compose.foundation.selection.selectableGroup\nimport androidx.compose.ui.semantics.testTagsAsResourceId\nimport com.ofairyo.gridtimer.GridTimerApplication\nimport com.ofairyo.gridtimer.data.GameTimerMode\nimport com.ofairyo.gridtimer.data.GameTimerModeStore\n",
             )?;
             replace(
                 &mut source,
@@ -82,7 +82,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 &mut source,
                 "                Spacer(modifier = Modifier.width(12.dp))\n                SlotBadge(id = slot.id)",
                 r####"                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     GameTimerModeFanSelector(
@@ -110,6 +110,17 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                     )
                     SlotBadge(id = slot.id)
                 }"####,
+            )?;
+            replace(
+                &mut source,
+                ",\n                    onClick = onPrimaryAction",
+                r####"
+                        .timerControlTag(when (suggestion.kind) {
+                            HomeFocusKind.START_FRESH -> "focus_timer_start"
+                            HomeFocusKind.RUNNING -> "focus_timer_pause"
+                            HomeFocusKind.RESUME -> "focus_timer_resume"
+                        }),
+                    onClick = onPrimaryAction"####,
             )?;
             source.push_str(FAN_SELECTOR);
         }
@@ -768,6 +779,10 @@ internal fun TimerSlot.pauseGameTimer(now: Long): TimerSlotPauseResolution {
 
 const FAN_SELECTOR: &str = r####"
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.timerControlTag(id: String): Modifier =
+    this.semantics { testTagsAsResourceId = true }.testTag(id)
+
 @Composable
 private fun GameTimerModeFanSelector(
     mode: GameTimerMode,
@@ -800,46 +815,50 @@ private fun GameTimerModeFanSelector(
         if (!workSelected) "游戏模式，当前已选中" else "选择游戏模式"
     )
     val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
-    Box(modifier = Modifier.size(width = 64.dp, height = 40.dp)) {
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.25f)
+    Box(modifier = Modifier.size(width = 112.dp * fontScale, height = 48.dp * fontScale)
+        .selectableGroup()) {
         Canvas(modifier = Modifier.matchParentSize()) {
-            val center = Offset(size.width / 2f, size.height * 1.28f)
-            val radius = size.width * 0.78f
-            val bounds = Rect(
-                left = center.x - radius,
-                top = center.y - radius,
-                right = center.x + radius,
-                bottom = center.y + radius
-            )
-            val workPath = androidx.compose.ui.graphics.Path().apply {
-                moveTo(center.x, center.y)
-                arcTo(bounds, 200f, 70f, false)
-                close()
+            // Keep both fans, including their outlines, inside their own hit regions.
+            val mid = size.width / 2f
+            val inset = 1.dp.toPx()
+            val height = size.height
+            val stroke = Stroke(width = 1.dp.toPx())
+            fun fan(left: Boolean): androidx.compose.ui.graphics.Path {
+                val outer = if (left) inset else size.width - inset
+                val inner = if (left) mid - inset else mid + inset
+                return androidx.compose.ui.graphics.Path().apply {
+                    moveTo(inner, inset)
+                    cubicTo(inner, inset, outer, inset, outer, height * 0.34f)
+                    lineTo(outer, height * 0.70f)
+                    cubicTo(outer, height * 0.83f, inner, height - inset, inner, height - inset)
+                    close()
+                }
             }
-            val gamePath = androidx.compose.ui.graphics.Path().apply {
-                moveTo(center.x, center.y)
-                arcTo(bounds, 270f, 70f, false)
-                close()
-            }
+            val workPath = fan(!rtl)
+            val gamePath = fan(rtl)
             drawPath(workPath, workColor)
             drawPath(gamePath, gameColor)
-            drawPath(workPath, outlineColor, style = Stroke(width = 1.dp.toPx()))
-            drawPath(gamePath, outlineColor, style = Stroke(width = 1.dp.toPx()))
+            drawPath(workPath, outlineColor, style = stroke)
+            drawPath(gamePath, outlineColor, style = stroke)
         }
         Row(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .testTag("game_timer_mode_work")
+                    .timerControlTag("game_timer_mode_work")
                     .semantics {
                         contentDescription = workDescription
                     }
-                    .clickable(enabled = enabled, role = Role.Button) { onSelect(GameTimerMode.WORK) },
+                    .selectable(selected = workSelected, enabled = enabled, role = Role.RadioButton) { onSelect(GameTimerMode.WORK) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "工作",
-                    style = MaterialTheme.typography.labelSmall.copy(
+                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium.copy(
                         color = if (workSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                         fontWeight = if (workSelected) FontWeight.Bold else FontWeight.Medium
                     )
@@ -849,15 +868,16 @@ private fun GameTimerModeFanSelector(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .testTag("game_timer_mode_game")
+                    .timerControlTag("game_timer_mode_game")
                     .semantics {
                         contentDescription = gameDescription
                     }
-                    .clickable(enabled = enabled, role = Role.Button) { onSelect(GameTimerMode.GAME) },
+                    .selectable(selected = !workSelected, enabled = enabled, role = Role.RadioButton) { onSelect(GameTimerMode.GAME) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "游戏",
+                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelMedium.copy(
                         color = if (!workSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
                         fontWeight = if (!workSelected) FontWeight.Bold else FontWeight.Medium
