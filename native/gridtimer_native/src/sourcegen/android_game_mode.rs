@@ -353,6 +353,11 @@ pub fn render_manifest(path: &str, base: &str) -> Result<String, String> {
         "        <receiver\n            android:name=\".notifications.TimerNotificationActionReceiver\"",
         "        <receiver android:name=\".data.GameTimerReminderReceiver\" android:exported=\"false\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.BOOT_COMPLETED\" />\n            </intent-filter>\n        </receiver>\n        <receiver android:name=\".data.GameTimerReminderActionReceiver\" android:exported=\"false\" />\n        <receiver\n            android:name=\".notifications.TimerNotificationActionReceiver\"",
     )?;
+    replace(
+        &mut source,
+        "        <receiver android:name=\".data.GameTimerReminderReceiver\"",
+        "        <service android:name=\".data.GameTimerRecoveryService\" android:permission=\"android.permission.BIND_JOB_SERVICE\" android:exported=\"true\" />\n        <receiver android:name=\".data.GameTimerReminderReceiver\"",
+    )?;
     Ok(source)
 }
 
@@ -365,10 +370,16 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PersistableBundle
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -378,8 +389,11 @@ import com.ofairyo.gridtimer.R
 import com.ofairyo.gridtimer.i18n.localizedUiText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal enum class GameTimerMode { WORK, GAME }
 
@@ -619,6 +633,70 @@ internal object GameTimerReminderNotification {
     }
 }
 
+// Leaving the stopped state can deliver BOOT_COMPLETED while the foreground
+// process is still rebuilding a legacy database. A broadcast must never join
+// that initialization job. Only an actual game slot needs background recovery.
+class GameTimerRecoveryService : JobService() {
+    private val running = mutableMapOf<Int, Job>()
+
+    override fun onStartJob(params: JobParameters): Boolean {
+        running[params.jobId] = CoroutineScope(Dispatchers.Main).launch {
+            val retry = try {
+                withContext(Dispatchers.IO) {
+                    val context = applicationContext
+                    val id = params.extras.getInt("slot", -1)
+                    if (id <= 0 || !GameTimerModeStore.isGameSlot(id)) return@withContext
+                    val repository = GridTimerApplication.timerRepository(context)
+                    repository.awaitInitialized()
+                    val action = params.extras.getString("action")
+                    if (action == null) {
+                        // A due reminder is re-armed by sync using the saved baseline.
+                        GameTimerReminderScheduler.sync(context, repository.appData.value)
+                    } else if (GameTimerModeStore.baselineElapsedMillis(context) == params.extras.getLong("baseline", -1L)) {
+                        applyGameAction(context, repository, id, action)
+                    }
+                }
+                false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("GameTimerReminder", "Game timer recovery deferred.", error)
+                true
+            }
+            running.remove(params.jobId)
+            jobFinished(params, retry)
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean {
+        running.remove(params.jobId)?.cancel()
+        return true
+    }
+
+    companion object {
+        // A boot sync cannot replace a pending user action.
+        private const val RESTORE = 0x47544D52
+        private const val ACTION = 0x47544D41
+
+        internal fun enqueue(context: Context, id: Int, action: String? = null) {
+            val data = PersistableBundle().apply {
+                putInt("slot", id)
+                if (action != null) {
+                    putString("action", action)
+                    putLong("baseline", GameTimerModeStore.baselineElapsedMillis(context))
+                }
+            }
+            val job = JobInfo.Builder(if (action == null) RESTORE else ACTION,
+                ComponentName(context, GameTimerRecoveryService::class.java))
+                .setExtras(data).setMinimumLatency(1L).setOverrideDeadline(5_000L).build()
+            check(context.getSystemService(JobScheduler::class.java)?.schedule(job) == JobScheduler.RESULT_SUCCESS) {
+                "Could not enqueue game timer recovery"
+            }
+        }
+    }
+}
+
 internal class GameTimerReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val bootCompleted = intent?.action == Intent.ACTION_BOOT_COMPLETED
@@ -627,15 +705,22 @@ internal class GameTimerReminderReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                val slotId = GameTimerModeStore.selectedSlotId(appContext)
+                if (slotId == null || !GameTimerModeStore.isGameSlot(slotId)) {
+                    Log.i("GameTimerReminder", "No game timer to restore")
+                    return@launch
+                }
                 val repository = GridTimerApplication.timerRepository(appContext)
-                repository.awaitInitialized()
+                if (!repository.isInitialized.value) {
+                    GameTimerRecoveryService.enqueue(appContext, slotId)
+                    return@launch
+                }
                 if (bootCompleted) {
                     GameTimerReminderScheduler.sync(appContext, repository.appData.value)
                     return@launch
                 }
-                val slotId = GameTimerModeStore.selectedSlotId(appContext)
-                val slot = slotId?.let { id -> repository.appData.value.slots.firstOrNull { it.id == id } }
-                if (GameTimerModeStore.read(appContext) != GameTimerMode.GAME ||
+                val slot = repository.appData.value.slots.firstOrNull { it.id == slotId }
+                if (!GameTimerModeStore.isGameSlot(slotId) ||
                     slot == null || slot.runningSinceEpochMillis == null
                 ) {
                     GameTimerReminderScheduler.cancel(appContext)
@@ -660,6 +745,18 @@ internal class GameTimerReminderReceiver : BroadcastReceiver() {
     }
 }
 
+private suspend fun applyGameAction(context: Context, repository: TimerRepository, slotId: Int, action: String) {
+    if (!GameTimerModeStore.isGameSlot(slotId)) return
+    val slot = repository.appData.value.slots.firstOrNull { it.id == slotId } ?: return
+    if (action == GameTimerReminderActionReceiver.ACTION_REST) {
+        repository.pauseSlot(slotId)
+    } else if (action == GameTimerReminderActionReceiver.ACTION_CONTINUE && slot.runningSinceEpochMillis != null) {
+        if (!GameTimerModeStore.setBaseline(context, slot.activeElapsedAt(System.currentTimeMillis()))) return
+        GameTimerReminderScheduler.sync(context, repository.appData.value)
+    }
+    GameTimerReminderNotification.cancel(context, slotId)
+}
+
 internal class GameTimerReminderActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
@@ -669,21 +766,13 @@ internal class GameTimerReminderActionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                if (!GameTimerModeStore.isGameSlot(slotId)) return@launch
                 val repository = GridTimerApplication.timerRepository(appContext)
-                repository.awaitInitialized()
-                if (GameTimerModeStore.read(appContext) != GameTimerMode.GAME ||
-                    GameTimerModeStore.selectedSlotId(appContext) != slotId
-                ) return@launch
-                val slot = repository.appData.value.slots.firstOrNull { it.id == slotId } ?: return@launch
-                if (action == ACTION_REST) {
-                    repository.pauseSlot(slotId)
-                } else if (slot.runningSinceEpochMillis != null) {
-                    if (!GameTimerModeStore.setBaseline(appContext, slot.activeElapsedAt(System.currentTimeMillis()))) {
-                        return@launch
-                    }
-                    GameTimerReminderScheduler.sync(appContext, repository.appData.value)
+                if (!repository.isInitialized.value) {
+                    GameTimerRecoveryService.enqueue(appContext, slotId, action)
+                } else {
+                    applyGameAction(appContext, repository, slotId, action)
                 }
-                GameTimerReminderNotification.cancel(appContext, slotId)
             } catch (throwable: Throwable) {
                 Log.w("GameTimerReminder", "Game reminder action failed.", throwable)
             } finally {

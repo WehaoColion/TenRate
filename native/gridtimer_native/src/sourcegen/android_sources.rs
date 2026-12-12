@@ -290,7 +290,7 @@ pub const SOURCES: &[AndroidSource] = &[
         path: "res/values-zh-rCN/strings.xml",
         contents: r####"
 <resources>
-    <string name="app_name">十倍率</string>
+    <string name="app_name">tenfold</string>
 </resources>
 "####,
     },

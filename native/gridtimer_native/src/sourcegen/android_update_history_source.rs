@@ -209,13 +209,27 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.37",
+        updatedAt = "",
+        summary = "恢复历史记录时，游戏提醒不再占用系统广播",
+        sections = listOf(
+            AndroidUpdateSection("启动", listOf(
+                "工作模式跳过游戏提醒恢复。游戏模式在数据准备好后重新核对格子和计时状态。",
+                "恢复界面为系统状态栏留出空间，避免应用名称与时间重叠。"
+            )),
+            AndroidUpdateSection("知识", listOf(
+                "编辑正文时，直接输入的连续英数和空格按当前选区依次写入，保留输入法组字处理。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.36",
         updatedAt = "",
         summary = "修复计时模式文字换行和扇形边缘遮挡",
         sections = listOf(AndroidUpdateSection("计时", listOf(
             "增大工作和游戏的点击区域，两个扇形各自留在按钮边界内，避开右侧格子编号。",
             "读屏时可识别当前选中的计时模式。开始、暂停和继续有各自独立的操作标识。",
-            "补全简体中文应用名称，桌面图标下显示“十倍率”。"
+            "补齐简体中文环境下的应用名资源，桌面名称沿用 tenfold。"
         )))
     ),
     AndroidUpdateEntry(

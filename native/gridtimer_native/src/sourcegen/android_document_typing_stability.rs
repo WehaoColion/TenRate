@@ -269,27 +269,32 @@ private fun Modifier.auditBodyBeforeIme(counts: LongArray?): Modifier {
     }
 }
 
-// Only plain, printable number keys can be committed here. Let the IME own
-// candidate selection, composed text, remapped keys and all soft input.
+// A direct text event stream can contain letters, spaces and digits in the
+// same burst. Sending one half through the IME and committing the other half
+// here can reorder callbacks and overwrite the latest selection. Soft input,
+// physical keyboard composition, dead keys and shortcuts remain IME-owned.
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-private fun Modifier.bodyHardwareDigits(
+private fun Modifier.bodyDirectKeys(
     read: () -> TextFieldValue,
     change: (TextFieldValue) -> Unit
 ): Modifier = onPreInterceptKeyBeforeSoftKeyboard { event ->
     val key = event.nativeKeyEvent
     if (key.action != android.view.KeyEvent.ACTION_DOWN || key.isCanceled ||
         !key.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD) ||
-        key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0 ||
-        !key.hasNoModifiers() ||
-        key.keyCode !in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9
+        key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0
     ) return@onPreInterceptKeyBeforeSoftKeyboard false
-    val digit = key.unicodeChar
-    if (digit !in '0'.code..'9'.code) return@onPreInterceptKeyBeforeSoftKeyboard false
+    val value = key.unicodeChar
+    val directText = key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD &&
+        (key.hasNoModifiers() || key.hasModifiers(android.view.KeyEvent.META_SHIFT_ON)) &&
+        value in ' '.code..'~'.code
+    val number = key.hasNoModifiers() && value in '0'.code..'9'.code &&
+        key.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9
+    if (!directText && !number) return@onPreInterceptKeyBeforeSoftKeyboard false
     val live = read()
     if (live.composition != null) return@onPreInterceptKeyBeforeSoftKeyboard false
     val from = live.selection.min
     val to = live.selection.max
-    val next = live.text.replaceRange(from, to, digit.toChar().toString())
+    val next = live.text.replaceRange(from, to, value.toChar().toString())
     change(TextFieldValue(next, TextRange(from + 1)))
     true
 }
@@ -303,7 +308,7 @@ private fun Modifier.bodyHardwareDigits(
     replace_between(source, "private fun DocumentCanvasBlock(", "private fun DocumentInlineField(",
         "                                .onPreviewKeyEvent { event ->",
         r#"                                .auditBodyBeforeIme(preImeKeyCounts)
-                                .bodyHardwareDigits(readTextFieldState, onTextChanged)
+                                .bodyDirectKeys(readTextFieldState, onTextChanged)
                                 .onPreviewKeyEvent { event ->
                                     if (event.type == KeyEventType.KeyDown &&
                                         event.nativeKeyEvent.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {

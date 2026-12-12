@@ -240,7 +240,8 @@ fn wait_for_workspace_restore() -> Result<(), String> {
     let started = std::time::Instant::now();
     loop {
         let xml = dump()?;
-        if !xml.contains("正在恢复本机数据") && !xml.contains("数据准备完成后自动进入工作台") {
+        if !["正在恢复本机数据", "数据准备完成后自动进入工作台", "Restoring local data",
+             "The workspace will open when your data is ready"].iter().any(|label| xml.contains(label)) {
             return Ok(());
         }
         if started.elapsed() >= Duration::from_secs(RECOVERY_BUDGET_SECONDS) {
@@ -1378,9 +1379,15 @@ fn run(root: &Path) -> Result<String, String> {
     println!("{HISTORY_ROWS} historical rows fixture preparation plus startup navigation: {elapsed} ms; ready={}", ready.is_ok());
     fs::write(root.join("history_startup_elapsed_ms.txt"), format!("{elapsed}\n"))
         .map_err(|e| e.to_string())?;
-    let log = cmd(&["logcat", "-d", "-s", "StartupLatency:I", "SQLiteLog:W", "AndroidRuntime:E"])?;
+    let log = cmd(&["logcat", "-d", "-s", "StartupLatency:I", "GameTimerReminder:I", "SQLiteLog:W", "AndroidRuntime:E"])?;
     fs::write(root.join("history_startup_logcat.txt"), &log).map_err(|e| e.to_string())?;
     println!("{log}");
+    let events = cmd(&["logcat", "-d", "-b", "events", "-s", "am_anr:I"])?;
+    let anrs = app_anrs(&events);
+    fs::write(root.join("history_startup_anr.txt"), anrs.join("\n")).map_err(|e| e.to_string())?;
+    if let Some(reason) = anrs.first() {
+        return Err(format!("Android reported an application ANR during history recovery: {reason}"));
+    }
     ready?;
     cmd(&["logcat", "-c"])?;
     let mut unchecked_history = None;
@@ -1563,6 +1570,25 @@ fn wait_storage_body(expected: &str, started: std::time::Instant) -> Result<u128
         sleep(Duration::from_millis(120));
     }
     Err(format!("Fixed-length edit did not achieve exact UI and SQLite receipt within {EDIT_BUDGET_MS}ms"))
+}
+
+fn app_anrs(events: &str) -> Vec<&str> {
+    events.lines().filter(|line| {
+        line.split_once("am_anr").and_then(|(_, entry)| entry.split_once('['))
+            .and_then(|(_, fields)| fields.split(',').nth(2))
+            .is_some_and(|process| process.trim().split(':').next() == Some(PACKAGE))
+    }).collect()
+}
+
+#[cfg(test)]
+mod startup_events {
+    #[test]
+    fn launcher_hangs_cannot_hide_an_application_broadcast_timeout() {
+        let launcher = "I am_anr  : [0,83,com.google.android.apps.nexuslauncher,1,other]";
+        let timer = "I am_anr  : [0,47,com.ofairyo.gridtimer,1,Broadcast of Intent { act=android.intent.action.BOOT_COMPLETED }]";
+        let events = format!("{launcher}\n{timer}");
+        assert_eq!(super::app_anrs(&events), vec![timer]);
+    }
 }
 
 fn storage_growth(root: &Path) -> Result<String, String> {
