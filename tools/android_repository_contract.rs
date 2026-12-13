@@ -195,48 +195,49 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     if contents.contains("private class DirectoryCommitClock(")
         || contents.contains("private class DirectoryCommitPipelineClock(")
         || contents.contains("private class DirectoryLatestFramePresenter(")
+        || contents.contains("private class DirectoryLatestVsyncPresenter(")
         || contents.contains("java.util.ArrayDeque<Ticket>")
         || contents.contains("registerFrameCommitCallback(")
+        || contents.contains("kotlinx.coroutines.channels.Channel<Float>")
         || contents.contains("withTimeoutOrNull(34L)")
         || contents.contains("withTimeoutOrNull(48L)") {
-        return Err("Keep spring simulation independent from GPU commit callbacks; commit-paced presentation forces 30 Hz while queued tickets flood the render queue".into());
+        return Err("Move directory identity motion to its dedicated platform RenderNode; Compose frame queues and GPU commit pacing both miss the frame budget".into());
     }
     for required in [
-        "private class DirectoryLatestVsyncPresenter(",
-        "kotlinx.coroutines.channels.ReceiveChannel<Float>",
-        "kotlinx.coroutines.channels.Channel.CONFLATED",
-        "animateTitle { positions.trySend(it) }",
-        "positions.close()",
-        "positions.receiveCatching().getOrNull()",
-        "positions.tryReceive()",
-        "presentedPosition.floatValue = latest",
+        "private class KnowledgeIdentityHost(",
+        "private fun knowledgeIdentityComposeView(",
+        "androidx.dynamicanimation.animation.SpringAnimation(",
+        "androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_X",
+        "DAMPING_RATIO_NO_BOUNCY",
+        "STIFFNESS_MEDIUM",
+        "KnowledgeAnimatedIdentityRow(",
+        "motion.bind(view, active)",
     ] {
         if !contents.contains(required) {
-            return Err(format!("Directory motion must conflate stale spring samples into one latest value per vsync; missing {required}"));
+            return Err(format!("Directory motion must stay on the identity View RenderNode with the original spring; missing {required}"));
         }
     }
     let motion = contents.split_once("private class KnowledgeDirectoryMotion(")
-        .and_then(|(_, tail)| tail.split_once("suspend fun settle("))
+        .and_then(|(_, tail)| tail.split_once("private data class KnowledgeIdentityModel("))
         .map(|(drawing, _)| drawing)
         .ok_or("Keep the knowledge title drawing in KnowledgeDirectoryMotion")?;
-    if !motion.contains("val titleLayer: Modifier = Modifier.graphicsLayer")
-        || !motion.contains("compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto")
-        || motion.contains("CompositingStrategy.Offscreen")
-        || motion.contains("drawWithContent") {
-        return Err("Use the retained title layer in KnowledgeDirectoryMotion.titleLayer and avoid per-frame draw recording".into());
+    if motion.contains("Modifier.graphicsLayer")
+        || motion.contains("MutableFloatState")
+        || motion.contains("Animatable(") {
+        return Err("Do not drive directory motion through Compose snapshots or a Compose graphicsLayer; bind the platform spring directly to the identity View".into());
     }
     for required in [
-        "size.width * presentedPosition.floatValue",
-        "translation.animateTo(0f, spring(",
-        "titleMotion = motion.titleLayer",
-        "Row(modifier = titleMotion.fillMaxWidth(),",
+        r#"KnowledgeDirectoryMotion("$workspace:$parentId", initialOffset)"#,
+        "titleMotion = motion",
+        "motion = titleMotion",
+        "modifier = Modifier.fillMaxWidth(),",
     ] {
         if !contents.contains(required) {
-            return Err(format!("Knowledge directory motion contract missing {required}; draw the spring offset only on the archive identity row"));
+            return Err(format!("Knowledge directory motion contract missing {required}; animate only the archive identity View"));
         }
     }
-    if contents.matches("modifier = titleMotion").count() != 1 {
-        return Err("Apply titleMotion only to the archive identity row; keep card chrome and action buttons stationary".into());
+    if contents.matches("motion = titleMotion").count() != 1 {
+        return Err("Apply titleMotion only to the archive identity View; keep card chrome and action buttons stationary".into());
     }
     for required in [
         "Box(modifier = Modifier.fillMaxWidth())",
@@ -704,25 +705,15 @@ mod tests {
     fn historical_directory_redraw_and_whole_card_motion_are_rejected_before_signing() {
         // The 3.0.2.121 API 35 comparison measured 87 slow draw submissions
         // in 95 frames, with the title's offset sampled during drawing.
-        let start = HIERARCHY_UI_SOURCE.find("    val titleLayer:").unwrap();
-        let end = start + HIERARCHY_UI_SOURCE[start..].find("    suspend fun settle(").unwrap();
-        let mut historical = HIERARCHY_UI_SOURCE.to_owned();
-        historical.replace_range(start..end, r#"    val titleDraw: Modifier = Modifier.drawWithContent {
-        val offset = size.width * translation.value
-        if (offset == 0f) {
-            drawContent()
-        } else {
-            clipRect { translate(left = offset) { this@drawWithContent.drawContent() } }
-        }
-    }
-
-"#);
+        let historical = HIERARCHY_UI_SOURCE.replace(
+            "private class KnowledgeDirectoryMotion(",
+            "private class DirectoryLatestVsyncPresenter(\nprivate class KnowledgeDirectoryMotion(");
         let error = require_knowledge_motion_architecture(&historical).unwrap_err();
-        assert!(error.contains("Use the retained title layer"));
-        let mut retained_texture = HIERARCHY_UI_SOURCE.to_owned();
-        retained_texture.replace_range(start..end, &HIERARCHY_UI_SOURCE[start..end]
-            .replace("CompositingStrategy.Auto", "CompositingStrategy.Offscreen"));
-        assert!(require_knowledge_motion_architecture(&retained_texture).is_err());
+        assert!(error.contains("platform RenderNode"));
+        let compose_animation = HIERARCHY_UI_SOURCE.replace(
+            "androidx.dynamicanimation.animation.SpringAnimation(",
+            "Animatable(");
+        assert!(require_knowledge_motion_architecture(&compose_animation).is_err());
         let remount = HIERARCHY_UI_SOURCE.replace(
             "        KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,",
             "        key(workspace, parentId) { KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,");
@@ -734,21 +725,19 @@ mod tests {
             "    val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }\n    // Empty and singleton directories have exactly one possible visible order.");
         assert!(require_knowledge_motion_architecture(&stale_lifetime).unwrap_err().contains("permanently loading"));
         let unbounded = HIERARCHY_UI_SOURCE.replace(
-            "kotlinx.coroutines.channels.Channel.CONFLATED",
-            "kotlinx.coroutines.channels.Channel.UNLIMITED");
-        assert!(require_knowledge_motion_architecture(&unbounded).unwrap_err().contains("conflate stale spring samples"));
+            "private class KnowledgeDirectoryMotion(",
+            "private val stale = kotlinx.coroutines.channels.Channel<Float>(kotlinx.coroutines.channels.Channel.UNLIMITED)\nprivate class KnowledgeDirectoryMotion(");
+        assert!(require_knowledge_motion_architecture(&unbounded).unwrap_err().contains("platform RenderNode"));
         let direct_render = HIERARCHY_UI_SOURCE.replace(
-            "size.width * presentedPosition.floatValue",
-            "size.width * translation.value");
+            "private var animation: androidx.dynamicanimation.animation.SpringAnimation? = null",
+            "private val animation = Animatable(0f)");
         assert!(require_knowledge_motion_architecture(&direct_render).is_err());
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(
-            "Row(modifier = titleMotion.fillMaxWidth(),",
-            "Row(modifier = Modifier.fillMaxWidth(),")
-            .replace("modifier = Modifier.fillMaxWidth().drawWithCache {",
-                "modifier = titleMotion.fillMaxWidth().drawWithCache {");
-        assert!(require_knowledge_motion_architecture(&whole_card).unwrap_err().contains("identity row"));
+            "motion = titleMotion,",
+            "motion = KnowledgeDirectoryMotion(\"whole-card\", 0f),");
+        assert!(require_knowledge_motion_architecture(&whole_card).unwrap_err().contains("identity View"));
     }
 
     #[test]

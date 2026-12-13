@@ -1779,75 +1779,154 @@ private data class KnowledgeDirectoryDragVisual(
     val heightPx: Int
 )
 
-// The spring simulation keeps real elapsed time, while this presenter exposes
-// at most one latest position per display frame. Draining the conflated mailbox
-// inside that frame drops stale samples without serializing UI production on a
-// GPU frame-commit callback, whose delayed receipt can itself force 30 Hz.
-private class DirectoryLatestVsyncPresenter(
-    private val presentedPosition: androidx.compose.runtime.MutableFloatState
+// Keep the original spring on a dedicated platform RenderNode. Updating
+// Compose snapshot state once per sample submits the whole owner surface
+// faster than SwiftShader can consume it. SpringAnimation changes only the
+// identity View translation property, leaving directory layout stationary.
+private class KnowledgeDirectoryMotion(
+    private val routeKey: String,
+    private val initialOffset: Float
 ) {
-    suspend fun consume(positions: kotlinx.coroutines.channels.ReceiveChannel<Float>) {
-        while (true) {
-            var latest = positions.receiveCatching().getOrNull() ?: break
-            withFrameNanos {
-                while (true) {
-                    val pending = positions.tryReceive()
-                    if (!pending.isSuccess) break
-                    latest = pending.getOrThrow()
+    private var boundView: android.view.View? = null
+    private var boundActive = false
+    private var animation: androidx.dynamicanimation.animation.SpringAnimation? = null
+
+    fun bind(view: android.view.View, active: Boolean) {
+        if (boundView === view && boundActive == active) return
+        animation?.cancel()
+        boundView = view
+        boundActive = active
+        if (!active || initialOffset == 0f) {
+            view.translationX = 0f
+            return
+        }
+        val start = {
+            if (boundView === view) {
+                view.translationX = kotlin.math.round(view.width * initialOffset)
+                animation = androidx.dynamicanimation.animation.SpringAnimation(
+                    view,
+                    androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_X,
+                    0f
+                ).apply {
+                    spring = androidx.dynamicanimation.animation.SpringForce(0f).apply {
+                        dampingRatio = androidx.dynamicanimation.animation.SpringForce.DAMPING_RATIO_NO_BOUNCY
+                        stiffness = androidx.dynamicanimation.animation.SpringForce.STIFFNESS_MEDIUM
+                    }
+                    addEndListener { _, _, _, _ -> if (boundView === view) view.translationX = 0f }
+                    start()
                 }
-                presentedPosition.floatValue = latest
+            }
+        }
+        if (view.isLaidOut && view.width > 0) start()
+        else view.addOnLayoutChangeListener(object : android.view.View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                changed: android.view.View, left: Int, top: Int, right: Int, bottom: Int,
+                oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
+            ) {
+                changed.removeOnLayoutChangeListener(this)
+                start()
+            }
+        })
+    }
+
+    fun release(view: android.view.View) {
+        if (boundView === view) {
+            animation?.cancel()
+            animation = null
+            boundView = null
+            boundActive = false
+            view.translationX = 0f
+        }
+    }
+
+    override fun toString(): String = routeKey
+}
+
+private data class KnowledgeIdentityModel(
+    val routeKey: String,
+    val folder: Boolean,
+    val title: String,
+    val itemCount: String,
+    val archive: KnowledgeArchivePalette,
+    val colors: androidx.compose.material3.ColorScheme,
+    val typography: androidx.compose.material3.Typography,
+    val shapes: androidx.compose.material3.Shapes
+)
+
+private class KnowledgeIdentityHost(initial: KnowledgeIdentityModel) {
+    val model = androidx.compose.runtime.mutableStateOf(initial)
+    var motion: KnowledgeDirectoryMotion? = null
+}
+
+private fun knowledgeIdentityComposeView(
+    context: android.content.Context,
+    initial: KnowledgeIdentityModel
+): androidx.compose.ui.platform.ComposeView {
+    val host = KnowledgeIdentityHost(initial)
+    return androidx.compose.ui.platform.ComposeView(context).apply {
+        tag = host
+        setViewCompositionStrategy(
+            androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+        )
+        setContent {
+            val current = host.model.value
+            MaterialTheme(
+                colorScheme = current.colors,
+                typography = current.typography,
+                shapes = current.shapes
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    KnowledgeObjectGlyph(current.folder, Modifier.size(46.dp))
+                    Column(Modifier.weight(1f)) {
+                        MaterialText(current.title,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.SemiBold, color = current.archive.ink))
+                        Text(current.itemCount,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = current.archive.ink.copy(alpha = 0.70f))
+                    }
+                }
             }
         }
     }
 }
 
-private class KnowledgeDirectoryMotion(initialOffset: Float) {
-    private val translation = Animatable(initialOffset)
-    private val presentedPosition = androidx.compose.runtime.mutableFloatStateOf(initialOffset)
-
-    // Move the cached title display list by a layer property. A draw modifier
-    // re-recorded the surrounding content on the API 35 simulator.
-    val titleLayer: Modifier = Modifier.graphicsLayer {
-        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
-        // Avoid resampling text at fractional positions on every spring frame.
-        translationX = kotlin.math.round(size.width * presentedPosition.floatValue)
-    }
-
-    suspend fun settle(active: Boolean, view: android.view.View) {
-        if (!active) {
-            translation.snapTo(0f)
-            presentedPosition.floatValue = 0f
+@Composable
+private fun KnowledgeAnimatedIdentityRow(
+    motion: KnowledgeDirectoryMotion,
+    routeKey: String,
+    folder: Boolean,
+    title: String,
+    itemCount: String,
+    archive: KnowledgeArchivePalette,
+    active: Boolean
+) {
+    val model = KnowledgeIdentityModel(
+        routeKey, folder, title, itemCount, archive,
+        MaterialTheme.colorScheme, MaterialTheme.typography, MaterialTheme.shapes
+    )
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = Modifier.fillMaxWidth(),
+        factory = { context -> knowledgeIdentityComposeView(context, model) },
+        update = { view ->
+            val host = view.tag as KnowledgeIdentityHost
+            if (host.model.value != model) host.model.value = model
+            if (host.motion !== motion) {
+                host.motion?.release(view)
+                host.motion = motion
+            }
+            motion.bind(view, active)
+        },
+        onRelease = { view ->
+            (view.tag as KnowledgeIdentityHost).motion?.release(view)
         }
-        else if (translation.value != 0f) {
-            // Wait for the incoming directory's first layout before moving its title.
-            withFrameNanos { }
-            if (view.isHardwareAccelerated) {
-                val positions = kotlinx.coroutines.channels.Channel<Float>(
-                    capacity = kotlinx.coroutines.channels.Channel.CONFLATED
-                )
-                kotlinx.coroutines.coroutineScope {
-                    val simulation = launch {
-                        try {
-                            animateTitle { positions.trySend(it) }
-                        } finally {
-                            positions.close()
-                        }
-                    }
-                    DirectoryLatestVsyncPresenter(presentedPosition).consume(positions)
-                    simulation.join()
-                }
-            } else animateTitle { presentedPosition.floatValue = it }
-        }
-    }
-
-    private suspend fun animateTitle(publish: (Float) -> Unit) {
-        translation.animateTo(0f, spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium,
-            visibilityThreshold = 0.001f
-        )) { publish(value) }
-        publish(0f)
-    }
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1876,14 +1955,14 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
         }
     }
     SideEffect { previous.set(route) }
-    val motion = remember(workspace, parentId, initialOffset) { KnowledgeDirectoryMotion(initialOffset) }
-    val view = androidx.compose.ui.platform.LocalView.current
-    LaunchedEffect(motion, active, view) { motion.settle(active, view) }
+    val motion = remember(workspace, parentId, initialOffset) {
+        KnowledgeDirectoryMotion("$workspace:$parentId", initialOffset)
+    }
     // The document transition frame owns the opaque window background.
     val viewport = Modifier.fillMaxSize().clipToBounds()
     Box(if (active) viewport else viewport.clearAndSetSemantics {}) {
         KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,
-            route = route, titleMotion = motion.titleLayer,
+            route = route, titleMotion = motion,
             onBack = onBack, onBrowse = onBrowse, onOpen = onOpen, onRequest = onRequest)
         if (!active) DocumentEditorInputBarrier()
     }
@@ -1893,7 +1972,7 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
 @Composable
 private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: String?, busy: Boolean,
     message: String, currentScope: () -> KnowledgeDirectoryOrderScope?,
-    route: DirectoryRoute, titleMotion: Modifier,
+    route: DirectoryRoute, titleMotion: KnowledgeDirectoryMotion,
     onBack: () -> Unit, onBrowse: (String?) -> Unit,
     onOpen: (KnowledgeHierarchyNode) -> Unit, onRequest: (KnowledgeHierarchyRequest) -> Unit) {
     val workspace = LocalNoteMediaWorkspaceKey.current
@@ -2214,22 +2293,16 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                     })
                     Column(Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(modifier = titleMotion.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            KnowledgeObjectGlyph(node?.isFolder != false, Modifier.size(46.dp))
-                            Column(Modifier.weight(1f)) {
-                                val title = node?.title?.takeIf { it.isNotBlank() }
-                                    ?: localizedUiText(if (node == null) "全部资料" else "无标题")
-                                MaterialText(title,
-                                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = FontWeight.SemiBold, color = archive.ink))
-                                Text(hierarchyItemCount(displayedIds.size),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = archive.ink.copy(alpha = 0.70f))
-                            }
-                        }
+                        KnowledgeAnimatedIdentityRow(
+                            motion = titleMotion,
+                            routeKey = route.id.orEmpty(),
+                            folder = node?.isFolder != false,
+                            title = node?.title?.takeIf { it.isNotBlank() }
+                                ?: localizedUiText(if (node == null) "全部资料" else "无标题"),
+                            itemCount = hierarchyItemCount(displayedIds.size),
+                            archive = archive,
+                            active = navigationEnabled
+                        )
                         HorizontalDivider(color = archive.edge.copy(alpha = 0.85f))
                         KnowledgeHierarchyActions(index, parentId, !navigationEnabled,
                             onRequest = { request -> navigation { onRequest(request) } },

@@ -1,3 +1,4 @@
+// v3.0.3.64 - Move knowledge motion to a platform RenderNode and retain the timer glow.
 // v3.0.3.63 - Present only the latest knowledge spring position at each display frame.
 // v3.0.3.33 - Guard game reminders when exact-alarm access is unavailable.
 // v3.0.3.32 - Add independent work/game timer modes and a ten-minute game rest reminder.
@@ -209,6 +210,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.64",
+        updatedAt = "",
+        summary = "目录动效独立渲染并缓存计时环境光",
+        sections = listOf(AndroidUpdateSection("渲染性能", listOf(
+            "知识目录标题使用独立平台视图的 RenderNode 执行与原参数相同的无回弹中等刚度弹簧，不再通过 Compose 快照逐帧提交整个宿主表面。",
+            "计时工作台运行环境光改为缓存绘制内容，仅通过图层透明度和缩放保持原脉动视觉，避免滑动时每帧重建全屏径向渐变；16.7毫秒预算不变，仍需同提交签名模拟器复验。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.63",
         updatedAt = "",
