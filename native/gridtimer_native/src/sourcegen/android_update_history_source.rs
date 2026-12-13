@@ -209,6 +209,21 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.62",
+        updatedAt = "",
+        summary = "合并过期目录动效帧并保持弹簧按真实时间推进",
+        sections = listOf(
+            AndroidUpdateSection("知识动效", listOf(
+                "弹簧计算继续按真实时间推进，显示端仅提交当前最新位置，不再让旧位置在渲染队列中排队。",
+                "前一可见帧提交后才发布下一最新位置；模拟器或设备变慢时自动合并已过期的中间状态。",
+                "保留原弹簧、方向、位移、标题局部图层和完整帧 16.7 毫秒验收标准。"
+            )),
+            AndroidUpdateSection("可靠性", listOf(
+                "页面遮挡或生命周期切换时使用有界等待并注销未完成回调，避免后台任务和回调泄漏。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.61",
         updatedAt = "",
         summary = "限制目录动画提交队列并移除工作台重复离屏纹理",

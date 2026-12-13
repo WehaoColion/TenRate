@@ -1779,101 +1779,97 @@ private data class KnowledgeDirectoryDragVisual(
     val heightPx: Int
 )
 
-// Keep at most two submitted title positions in flight. A one-frame fence
-// misses the next vsync when its commit callback resumes just after dispatch;
-// an unbounded Compose clock outruns SwiftShader and queues stale positions.
-// Two tickets preserve the graphics pipeline without allowing backlog growth.
+// The spring simulation keeps real elapsed time, while this presenter exposes
+// only the latest position after the previous visible frame has committed.
+// A conflated mailbox therefore drops stale intermediate positions instead of
+// either pausing the spring or allowing Compose to flood the render queue.
 @androidx.annotation.RequiresApi(29)
-private class DirectoryCommitPipelineClock(
+private class DirectoryLatestFramePresenter(
     private val view: android.view.View,
-    private val upstream: MonotonicFrameClock,
-    private val position: () -> Float
-) : MonotonicFrameClock {
-    private data class Ticket(
-        val observer: android.view.ViewTreeObserver,
-        val callback: Runnable,
-        val committed: kotlinx.coroutines.CompletableDeferred<Unit>
-    )
-
-    private val pending = java.util.ArrayDeque<Ticket>(2)
-
-    private fun retire(ticket: Ticket) {
-        if (ticket.observer.isAlive && !ticket.committed.isCompleted) {
-            ticket.observer.unregisterFrameCommitCallback(ticket.callback)
+    private val presentedPosition: androidx.compose.runtime.MutableFloatState
+) {
+    private suspend fun present(position: Float) {
+        if (!view.isAttachedToWindow || !view.isHardwareAccelerated) {
+            withFrameNanos { presentedPosition.floatValue = position }
+            return
         }
-        pending.remove(ticket)
-    }
-
-    private suspend fun acquireSlot() {
-        while (pending.firstOrNull()?.committed?.isCompleted == true) {
-            retire(pending.first())
-        }
-        if (pending.size < 2) return
-        val oldest = pending.first()
-        // A visible changed hardware layer normally commits before this. If the
-        // window becomes occluded, cancellation or this bounded wait releases it.
-        kotlinx.coroutines.withTimeoutOrNull(34L) { oldest.committed.await() }
-        retire(oldest)
-    }
-
-    override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
-        acquireSlot()
-        return upstream.withFrameNanos { time ->
-            val before = position()
-            val sample = onFrame(time)
-            val after = position()
-            if (after != before && after != 0f && view.isAttachedToWindow && view.isHardwareAccelerated) {
-                val observer = view.viewTreeObserver
-                if (observer.isAlive) {
-                    val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
-                    val callback = Runnable { committed.complete(Unit) }
-                    observer.registerFrameCommitCallback(callback)
-                    pending.addLast(Ticket(observer, callback, committed))
-                }
+        val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var observer: android.view.ViewTreeObserver? = null
+        var callback: Runnable? = null
+        try {
+            withFrameNanos {
+                presentedPosition.floatValue = position
+                val candidate = view.viewTreeObserver
+                if (candidate.isAlive) {
+                    val registered = Runnable { committed.complete(Unit) }
+                    candidate.registerFrameCommitCallback(registered)
+                    observer = candidate
+                    callback = registered
+                } else committed.complete(Unit)
             }
-            sample
+            // Occlusion and lifecycle transitions must not hold the latest
+            // position forever. The next receive always supersedes this value.
+            kotlinx.coroutines.withTimeoutOrNull(34L) { committed.await() }
+        } finally {
+            val registeredObserver = observer
+            val registeredCallback = callback
+            if (registeredObserver?.isAlive == true && registeredCallback != null && !committed.isCompleted) {
+                registeredObserver.unregisterFrameCommitCallback(registeredCallback)
+            }
         }
     }
 
-    fun close() {
-        pending.toList().forEach(::retire)
+    suspend fun consume(positions: kotlinx.coroutines.channels.ReceiveChannel<Float>) {
+        for (position in positions) present(position)
     }
 }
 
 private class KnowledgeDirectoryMotion(initialOffset: Float) {
     private val translation = Animatable(initialOffset)
+    private val presentedPosition = androidx.compose.runtime.mutableFloatStateOf(initialOffset)
 
     // Move the cached title display list by a layer property. A draw modifier
     // re-recorded the surrounding content on the API 35 simulator.
     val titleLayer: Modifier = Modifier.graphicsLayer {
         compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
         // Avoid resampling text at fractional positions on every spring frame.
-        translationX = kotlin.math.round(size.width * translation.value)
+        translationX = kotlin.math.round(size.width * presentedPosition.floatValue)
     }
 
     suspend fun settle(active: Boolean, view: android.view.View) {
-        if (!active) translation.snapTo(0f)
+        if (!active) {
+            translation.snapTo(0f)
+            presentedPosition.floatValue = 0f
+        }
         else if (translation.value != 0f) {
             // Wait for the incoming directory's first layout before moving its title.
             withFrameNanos { }
-            val parent = kotlin.coroutines.coroutineContext[MonotonicFrameClock]
-            if (android.os.Build.VERSION.SDK_INT >= 29 && parent != null && view.isHardwareAccelerated) {
-                val clock = DirectoryCommitPipelineClock(view, parent) { translation.value }
-                try {
-                    kotlinx.coroutines.withContext(clock) { animateTitle() }
-                } finally {
-                    clock.close()
+            if (android.os.Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated) {
+                val positions = kotlinx.coroutines.channels.Channel<Float>(
+                    capacity = kotlinx.coroutines.channels.Channel.CONFLATED
+                )
+                kotlinx.coroutines.coroutineScope {
+                    val simulation = launch {
+                        try {
+                            animateTitle { positions.trySend(it) }
+                        } finally {
+                            positions.close()
+                        }
+                    }
+                    DirectoryLatestFramePresenter(view, presentedPosition).consume(positions)
+                    simulation.join()
                 }
-            } else animateTitle()
+            } else animateTitle { presentedPosition.floatValue = it }
         }
     }
 
-    private suspend fun animateTitle() {
+    private suspend fun animateTitle(publish: (Float) -> Unit) {
         translation.animateTo(0f, spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium,
             visibilityThreshold = 0.001f
-        ))
+        )) { publish(value) }
+        publish(0f)
     }
 }
 
