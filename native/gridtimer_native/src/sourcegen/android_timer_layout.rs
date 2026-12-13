@@ -34,7 +34,11 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     replace(
         &mut source,
         "modifier = Modifier.animateItemPlacement(animationSpec = timerTilePlacementAnimation),",
-        "// Placement motion belongs to an explicit reorder, not a timer state update.\n                    modifier = if (dragSession != null || pendingCommittedSlotOrder != null) {\n                        Modifier.animateItemPlacement(animationSpec = timerTilePlacementAnimation)\n                    } else {\n                        Modifier\n                    },",
+        "// Placement motion belongs to an explicit reorder, not a timer state update.\n                    modifier = if (dragSession != null || pendingCommittedSlotOrder != null) {\n                        Modifier.animateItem(
+                            fadeInSpec = null,
+                            placementSpec = timerTilePlacementAnimation,
+                            fadeOutSpec = null
+                        )\n                    } else {\n                        Modifier\n                    },",
     )?;
     section(
         &mut source,

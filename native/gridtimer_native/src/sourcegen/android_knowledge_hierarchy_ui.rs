@@ -2245,7 +2245,11 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                     val handleSlot = directoryScope.canReorder && displayedIds.size > 1 && id in draggableIds
                     val draggable = canSort && handleSlot
                     DisposableEffect(id, handleBounds, draggable) { onDispose { handleBounds.remove(id) } }
-                    var rowModifier = if (dragging != null || pendingIds != null) Modifier.animateItemPlacement(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) else Modifier
+                    var rowModifier: Modifier = if (dragging != null || pendingIds != null) Modifier.animateItem(
+                        fadeInSpec = null,
+                        placementSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                        fadeOutSpec = null
+                    ) else Modifier
                     if (placeholder) rowModifier = rowModifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { }
                     else if (draggable) rowModifier = rowModifier.semantics {
                         customActions = buildList {
