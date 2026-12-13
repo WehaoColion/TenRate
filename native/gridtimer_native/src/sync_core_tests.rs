@@ -15,6 +15,25 @@ include!("sync_preschema_privacy_tests.rs");
 use std::collections::VecDeque;
 
 #[test]
+fn merging_a_different_tombstone_must_not_revive_a_deleted_note() {
+    let account = serde_json::json!({
+        "schemaVersion": 15,
+        "tombstones":[{"entityType":"note","entityId":"archive\nx","deletedAtEpochMillis":120}]
+    });
+    let incoming = serde_json::json!({
+        "schemaVersion":15,
+        "notes":[{"id":"archive\nx","content":"older","updatedAtEpochMillis":110,"createdAtEpochMillis":100}],
+        "tombstones":[{"entityType":"note\narchive","entityId":"x","deletedAtEpochMillis":130}]
+    });
+    for (left, right) in [(&account, &incoming), (&incoming, &account)] {
+        let raw = merge_sync_app_data_json(&left.to_string(), &right.to_string(), 200).unwrap();
+        let saved: Value = serde_json::from_str(&raw).unwrap();
+        assert!(saved["notes"].as_array().unwrap().is_empty());
+        assert_eq!(saved["tombstones"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
 fn snapshot_quota_failure_reports_reconciled_breakdown_without_committing() {
     let breakdown = crate::server_store::SnapshotHistorySpaceBreakdown {
         snapshot_json_bytes: 512,

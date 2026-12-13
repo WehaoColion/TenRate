@@ -1127,6 +1127,10 @@ fn inspect_app_data_schema(raw: &str) -> AppDataSchemaStatus {
     let Ok(Value::Object(root)) = serde_json::from_str::<Value>(raw) else {
         return AppDataSchemaStatus::Invalid;
     };
+    inspect_root_schema(&root)
+}
+
+fn inspect_root_schema(root: &serde_json::Map<String, Value>) -> AppDataSchemaStatus {
     let Some(version) = root.get("schemaVersion") else {
         return AppDataSchemaStatus::Supported;
     };
@@ -1157,6 +1161,18 @@ pub fn sanitize_sync_app_data(raw: &str, now: i64) -> Option<String> {
     app_data::sanitize_app_data_json(raw, now)
 }
 
+fn supported_merge_input(raw: &str) -> Option<Value> {
+    let input: Value = serde_json::from_str(raw).ok()?;
+    (inspect_root_schema(input.as_object()?) == AppDataSchemaStatus::Supported).then_some(input)
+}
+
+fn finish_merge(mut merged: Value, now: i64) -> Option<String> {
+    crate::knowledge::resolve_parent_cycles(&mut merged);
+    let raw = serde_json::to_string(&merged).ok()?;
+    drop(merged);
+    app_data::sanitize_app_data_json(&raw, now)
+}
+
 pub fn merge_sync_app_data_json(account_json: &str, local_json: &str, now: i64) -> Option<String> {
     #[cfg(not(target_os = "android"))]
     {
@@ -1172,17 +1188,12 @@ pub fn merge_sync_app_data_json(account_json: &str, local_json: &str, now: i64) 
     }
     #[cfg(target_os = "android")]
     {
-        if inspect_app_data_schema(account_json) != AppDataSchemaStatus::Supported
-            || inspect_app_data_schema(local_json) != AppDataSchemaStatus::Supported
-        {
-            return None;
-        }
-        let mut account_value = serde_json::from_str::<Value>(account_json).ok()?;
-        let mut local_value = serde_json::from_str::<Value>(local_json).ok()?;
+        let mut account_value = supported_merge_input(account_json)?;
+        let mut local_value = supported_merge_input(local_json)?;
         crate::finance_precision_guard::reconcile_peer(&account_value, &mut local_value).ok()?;
         merge_app_data_values(&mut account_value, &local_value);
-        crate::knowledge::resolve_parent_cycles(&mut account_value);
-        app_data::sanitize_app_data_json(&account_value.to_string(), now)
+        drop(local_value);
+        finish_merge(account_value, now)
     }
 }
 
@@ -1207,20 +1218,16 @@ pub(crate) fn merge_sync_app_data_json_with_media_intents(
         infer_snapshot_detachments, infer_transition_detachments, merge_detachments,
         normalize_legacy_media_tombstones, project_current_detachments,
     };
-    if inspect_app_data_schema(account_json) != AppDataSchemaStatus::Supported
-        || inspect_app_data_schema(local_raw_json) != AppDataSchemaStatus::Supported
-    {
-        return Err("media intent merge requires a supported app data schema".into());
-    }
+    const UNSUPPORTED: &str = "media intent merge requires a supported app data schema";
+    let empty;
     let account_json = if account_json.trim().is_empty() {
-        app_data::default_app_data_json(0)
+        empty = app_data::default_app_data_json(0);
+        empty.as_str()
     } else {
-        account_json.to_owned()
+        account_json
     };
-    let before: Value =
-        serde_json::from_str(&account_json).map_err(|_| "invalid account app data")?;
-    let mut local: Value =
-        serde_json::from_str(local_raw_json).map_err(|_| "invalid incoming app data")?;
+    let before = supported_merge_input(account_json).ok_or(UNSUPPORTED)?;
+    let mut local = supported_merge_input(local_raw_json).ok_or(UNSUPPORTED)?;
     crate::finance_precision_guard::reconcile_peer(&before, &mut local)?;
     let mut detachments = durable_detachments.clone();
     merge_detachments(&mut detachments, &infer_snapshot_detachments(&before)?)?;
@@ -1234,11 +1241,12 @@ pub(crate) fn merge_sync_app_data_json_with_media_intents(
         &mut detachments,
         &infer_transition_detachments(&local, &before)?,
     )?;
-    let mut merged = before.clone();
+    let prior = crate::note_media_intent::PriorDeletions::capture(&before);
+    let mut merged = before;
     merge_app_data_values(&mut merged, &local);
     project_current_detachments(&mut merged, &detachments)?;
     let normalization = normalize_legacy_media_tombstones(
-        &before,
+        prior,
         &local,
         &mut merged,
         &detachments,
@@ -1249,8 +1257,8 @@ pub(crate) fn merge_sync_app_data_json_with_media_intents(
             "attachment deletion intent is ambiguous; original references require recovery".into(),
         );
     }
-    crate::knowledge::resolve_parent_cycles(&mut merged);
-    let app_data_json = app_data::sanitize_app_data_json(&merged.to_string(), now)
+    drop(local);
+    let app_data_json = finish_merge(merged, now)
         .ok_or("app data could not be projected safely")?;
     Ok(NoteMediaMergePlan {
         app_data_json,
@@ -7385,16 +7393,21 @@ fn merge_app_data_values(account_value: &mut Value, local_value: &Value) {
     merge_theme_preference(account_root, local_root);
 }
 
+// Only the in-memory merge candidate is mutable. Reuse the owned account
+// rows and leave the peer snapshot borrowed until a new row must be inserted.
+fn take_merge_rows(root: &mut serde_json::Map<String, Value>, name: &str) -> Vec<Value> {
+    root.get_mut(name)
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .unwrap_or_default()
+}
+
 fn merge_tombstones(
     account_root: &mut serde_json::Map<String, Value>,
     local_root: &serde_json::Map<String, Value>,
 ) {
-    let mut merged = account_root
-        .get("tombstones")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut positions = HashMap::<String, usize>::new();
+    let mut merged = take_merge_rows(account_root, "tombstones");
+    let mut positions = HashMap::with_capacity(merged.len());
     for (index, value) in merged.iter().enumerate() {
         if let Some(key) = tombstone_identity_key(value) {
             positions.entry(key).or_insert(index);
@@ -7415,14 +7428,14 @@ fn merge_tombstones(
     account_root.insert("tombstones".to_string(), Value::Array(merged));
 }
 
-fn tombstone_identity_key(value: &Value) -> Option<String> {
+fn tombstone_identity_key(value: &Value) -> Option<(String, String)> {
     let object = value.as_object()?;
     let entity_type = object.get("entityType")?.as_str()?.trim();
     let entity_id = object.get("entityId")?.as_str()?.trim();
     if entity_type.is_empty() || entity_id.is_empty() {
         None
     } else {
-        Some(format!("{entity_type}\n{entity_id}"))
+        Some((entity_type.to_owned(), entity_id.to_owned()))
     }
 }
 
@@ -7432,12 +7445,8 @@ fn merge_array_by_identity(
     field_name: &str,
     choose_value: fn(&Value, &Value) -> Value,
 ) {
-    let mut merged = account_root
-        .get(field_name)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut positions = HashMap::new();
+    let mut merged = take_merge_rows(account_root, field_name);
+    let mut positions = HashMap::with_capacity(merged.len());
     for (index, value) in merged.iter().enumerate() {
         if let Some(key) = identity_key(value) {
             positions.entry(key).or_insert(index);
@@ -7470,12 +7479,8 @@ fn merge_array_by_identity_with_conflicts(
     choose_value: fn(&Value, &Value) -> Value,
     revision_value: fn(&Value) -> i64,
 ) {
-    let mut merged = account_root
-        .get(field_name)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut positions = HashMap::new();
+    let mut merged = take_merge_rows(account_root, field_name);
+    let mut positions = HashMap::with_capacity(merged.len());
     for (index, value) in merged.iter().enumerate() {
         if let Some(key) = identity_key(value) {
             positions.entry(key).or_insert(index);
@@ -7659,29 +7664,30 @@ fn merge_notes(
     account_root: &mut serde_json::Map<String, Value>,
     local_root: &serde_json::Map<String, Value>,
 ) {
-    let account_notes = account_root
-        .get("notes")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    use std::borrow::Cow;
+    let account_notes = take_merge_rows(account_root, "notes");
     let local_notes = local_root
         .get("notes")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut merged = Vec::<Value>::new();
-    let mut positions = HashMap::<String, usize>::new();
+        .map_or(&[][..], Vec::as_slice);
+    let capacity = account_notes.len().max(local_notes.len());
+    let mut merged = Vec::<Value>::with_capacity(capacity);
+    let mut positions = HashMap::<String, usize>::with_capacity(capacity);
 
-    for note in account_notes.iter().chain(local_notes.iter()) {
-        if let Some(key) = identity_key(note) {
+    for note in account_notes
+        .into_iter()
+        .map(Cow::Owned)
+        .chain(local_notes.iter().map(Cow::Borrowed))
+    {
+        if let Some(key) = identity_key(&note) {
             if let Some(index) = positions.get(&key).copied() {
-                merged[index] = merge_note_value(&merged[index], note);
+                merged[index] = merge_note_value(&merged[index], &note);
             } else {
                 positions.insert(key, merged.len());
-                merged.push(note.clone());
+                merged.push(note.into_owned());
             }
-        } else if !merged.contains(note) {
-            merged.push(note.clone());
+        } else if !merged.contains(&note) {
+            merged.push(note.into_owned());
         }
     }
 

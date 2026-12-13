@@ -3009,38 +3009,27 @@ pub(crate) fn remove_current_note_attachment_references(
                     if block.get("type").and_then(serde_json::Value::as_str) != Some("TEXT") {
                         continue;
                     }
-                    if let Some(text) = block
+                    if let Some(projected) = block
                         .get("text")
                         .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
+                        .and_then(|text| {
+                            without_deleted_images(text, |id| attachment_ids.contains(id))
+                        })
                     {
-                        let mut projected = text.clone();
-                        for id in attachment_ids {
-                            projected =
-                                remove_rich_text_attachment_reference_for_app_data(&projected, id);
-                        }
-                        if projected != text {
-                            block["text"] = serde_json::Value::String(projected);
-                            changed = true;
-                        }
+                        block["text"] = serde_json::Value::String(projected);
+                        changed = true;
                     }
                 }
             }
         }
     }
-    if let Some(content) = note
+    if let Some(projected) = note
         .get("content")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
+        .and_then(|text| without_deleted_images(text, |id| attachment_ids.contains(id)))
     {
-        let mut projected = content.clone();
-        for id in attachment_ids {
-            projected = remove_rich_text_attachment_reference_for_app_data(&projected, id);
-        }
-        if projected != content {
-            note["content"] = serde_json::Value::String(projected);
-            changed = true;
-        }
+        note["content"] = serde_json::Value::String(projected);
+        changed = true;
     }
     Ok(changed)
 }
@@ -3263,8 +3252,9 @@ impl AppData {
         if !knowledge_hierarchy_valid(&notes) {
             return None;
         }
+        let deletions = AttachmentDeletions::new(&tombstone_index);
         for note in &mut notes {
-            apply_current_attachment_tombstones(note, &tombstone_index, now);
+            apply_current_attachment_tombstones(note, &deletions, now);
             note.repair_version_stack(now);
         }
         notes.retain(|note| {
@@ -5224,24 +5214,36 @@ fn looks_like_center_markdown_line(value: &str) -> bool {
 }
 
 fn remove_rich_text_attachment_reference_for_app_data(html: &str, attachment_id: &str) -> String {
-    if html.trim().is_empty() || attachment_id.trim().is_empty() {
-        return html.to_string();
+    without_deleted_images(html, |id| id == attachment_id).unwrap_or_else(|| html.to_owned())
+}
+
+// Match references encountered in the document. Even an orphaned HTML tag
+// has to respect a deletion, independently of the attachment metadata.
+fn without_deleted_images(html: &str, deleted: impl Fn(&str) -> bool) -> Option<String> {
+    if !html.contains('<') {
+        return None;
     }
+    let matches = |id: &str| !id.is_empty() && deleted(id);
     let without_attachment = remove_matching_image_tags_for_app_data(
-        &remove_matching_figure_blocks_for_app_data(html, attachment_id),
-        attachment_id,
+        &remove_matching_figure_blocks_for_app_data(html, &matches),
+        &matches,
     );
     // Global deletion markers visit every note. Unrelated text, including its
     // leading spaces and intentional blank paragraphs, must remain unchanged.
     if without_attachment == html {
-        return without_attachment;
+        return None;
     }
-    collapse_repeated_blank_paragraphs_for_app_data(&without_attachment)
-        .trim()
-        .to_string()
+    Some(
+        collapse_repeated_blank_paragraphs_for_app_data(&without_attachment)
+            .trim()
+            .to_string(),
+    )
 }
 
-fn remove_matching_figure_blocks_for_app_data(html: &str, attachment_id: &str) -> String {
+fn remove_matching_figure_blocks_for_app_data(
+    html: &str,
+    deleted: &impl Fn(&str) -> bool,
+) -> String {
     let lower = html.to_ascii_lowercase();
     let mut output = String::with_capacity(html.len());
     let mut cursor = 0usize;
@@ -5256,7 +5258,7 @@ fn remove_matching_figure_blocks_for_app_data(html: &str, attachment_id: &str) -
         let opening_tag = &html[figure_start..open_end];
         let matches_attachment =
             first_quoted_attribute_value_for_app_data(opening_tag, "data-note-image")
-                .map(|value| value.trim() == attachment_id)
+                .map(|value| deleted(value.trim()))
                 .unwrap_or(false);
         if matches_attachment {
             let close_search_start = open_end;
@@ -5274,7 +5276,7 @@ fn remove_matching_figure_blocks_for_app_data(html: &str, attachment_id: &str) -
     output
 }
 
-fn remove_matching_image_tags_for_app_data(html: &str, attachment_id: &str) -> String {
+fn remove_matching_image_tags_for_app_data(html: &str, deleted: &impl Fn(&str) -> bool) -> String {
     let lower = html.to_ascii_lowercase();
     let mut output = String::with_capacity(html.len());
     let mut cursor = 0usize;
@@ -5288,9 +5290,11 @@ fn remove_matching_image_tags_for_app_data(html: &str, attachment_id: &str) -> S
         };
         let image_tag = &html[image_start..tag_end];
         let matches_attachment = first_quoted_attribute_value_for_app_data(image_tag, "src")
-            .and_then(|value| value.strip_prefix("note-image://").map(str::to_string))
-            .map(|id| id.trim() == attachment_id)
-            .unwrap_or(false);
+            .is_some_and(|value| {
+                value
+                    .strip_prefix("note-image://")
+                    .is_some_and(|id| deleted(id.trim()))
+            });
         if matches_attachment {
             output.push_str(&html[cursor..image_start]);
             cursor = skip_ascii_whitespace_for_app_data(html, tag_end);
@@ -5686,12 +5690,37 @@ fn notes_reference_attachment(notes: &[NoteEntry], attachment_id: &str) -> bool 
     })
 }
 
+// Scoped to one immutable normalization input. A detach affects only the
+// current version. A media deletion also applies to old revisions and versions.
+struct AttachmentDeletions<'a> {
+    current: HashMap<&'a str, i64>,
+    media: Option<&'a HashMap<String, i64>>,
+}
+
+impl<'a> AttachmentDeletions<'a> {
+    fn new(index: &'a HashMap<String, HashMap<String, i64>>) -> Self {
+        let media = index.get(TOMBSTONE_ENTITY_NOTE_MEDIA);
+        let detach = index.get(TOMBSTONE_ENTITY_NOTE_ATTACHMENT);
+        let mut current = HashMap::<&str, i64>::new();
+        for (id, &revision) in media.into_iter().chain(detach).flatten() {
+            current
+                .entry(id.as_str())
+                .and_modify(|existing| *existing = (*existing).max(revision))
+                .or_insert(revision);
+        }
+        Self { current, media }
+    }
+}
+
 fn apply_current_attachment_tombstones(
     note: &mut NoteEntry,
-    tombstone_index: &HashMap<String, HashMap<String, i64>>,
+    deletions: &AttachmentDeletions<'_>,
     now: i64,
 ) {
-    if let Some(media_tombstones) = tombstone_index.get(TOMBSTONE_ENTITY_NOTE_MEDIA) {
+    if deletions.current.is_empty() {
+        return;
+    }
+    if let Some(media_tombstones) = deletions.media {
         for revision in &mut note.revisions {
             suppress_tombstoned_media_references(
                 &mut revision.content,
@@ -5720,71 +5749,54 @@ fn apply_current_attachment_tombstones(
         }
     }
 
-    let mut deleted_attachments = HashMap::<String, i64>::new();
-    for entity_type in [
-        TOMBSTONE_ENTITY_NOTE_ATTACHMENT,
-        TOMBSTONE_ENTITY_NOTE_MEDIA,
-    ] {
-        if let Some(tombstones) = tombstone_index.get(entity_type) {
-            for (attachment_id, deleted_at) in tombstones {
-                deleted_attachments
-                    .entry(attachment_id.clone())
-                    .and_modify(|existing| *existing = (*existing).max(*deleted_at))
-                    .or_insert(*deleted_at);
+    // An attachment with a strictly newer generation wins, even if there
+    // are other copies of its ID. Borrow keys from the index, never the rows
+    // being filtered. No per-document traversal of unrelated deletions.
+    let mut restored = HashSet::new();
+    for attachment in &note.attachments {
+        if let Some((&key, &cutoff)) = deletions.current.get_key_value(attachment.id.as_str()) {
+            if attachment.updated_at_epoch_millis > cutoff {
+                restored.insert(key);
             }
         }
     }
-    if deleted_attachments.is_empty() {
+    if restored.len() == deletions.current.len() {
         return;
     }
-    let suppressed = deleted_attachments
-        .iter()
-        .filter_map(|(attachment_id, deleted_at)| {
-            let active_revision = note
-                .attachments
-                .iter()
-                .filter(|attachment| attachment.id == *attachment_id)
-                .map(|attachment| attachment.updated_at_epoch_millis)
-                .max();
-            (active_revision.unwrap_or(i64::MIN) <= *deleted_at).then_some(attachment_id.clone())
-        })
-        .collect::<HashSet<_>>();
-    if suppressed.is_empty() {
-        return;
-    }
-
+    let deleted = |id: &str| deletions.current.contains_key(id) && !restored.contains(id);
     note.attachments
-        .retain(|attachment| !suppressed.contains(&attachment.id));
-    let mut document = note.resolved_document();
-    let rich_text_enabled = document.rich_text_enabled;
-    document.blocks = document
-        .blocks
-        .into_iter()
-        .filter_map(|mut block| {
-            if matches!(block.block_type, NoteBlockType::Image)
-                && block
-                    .attachment_id
-                    .as_ref()
-                    .is_some_and(|id| suppressed.contains(id))
-            {
-                return None;
+        .retain(|attachment| !deleted(&attachment.id));
+    // Preserve legacy document materialization after filtering attachments.
+    let mut document = if note.document.blocks.is_empty() && note.document.knowledge.is_none() {
+        legacy_note_document(&note.content, &note.attachments)
+    } else {
+        std::mem::take(&mut note.document)
+    };
+    filter_deleted_images(&mut note.content, &mut document, deleted);
+    note.document = document.sanitized(&note.attachment_ids(), now);
+}
+
+fn filter_deleted_images(
+    content: &mut String,
+    document: &mut NoteDocument,
+    deleted: impl Fn(&str) -> bool,
+) {
+    let rich = document.rich_text_enabled;
+    document.blocks.retain_mut(|block| {
+        if matches!(block.block_type, NoteBlockType::Image)
+            && block.attachment_id.as_deref().is_some_and(&deleted)
+        {
+            return false;
+        }
+        if rich && matches!(block.block_type, NoteBlockType::Text) {
+            if let Some(clean) = without_deleted_images(&block.text, &deleted) {
+                block.text = clean;
             }
-            if matches!(block.block_type, NoteBlockType::Text) && rich_text_enabled {
-                for attachment_id in &suppressed {
-                    block.text = remove_rich_text_attachment_reference_for_app_data(
-                        &block.text,
-                        attachment_id,
-                    );
-                }
-            }
-            Some(block)
-        })
-        .collect();
-    let valid_attachment_ids = note.attachment_ids();
-    note.document = document.sanitized(&valid_attachment_ids, now);
-    for attachment_id in &suppressed {
-        note.content =
-            remove_rich_text_attachment_reference_for_app_data(&note.content, attachment_id);
+        }
+        true
+    });
+    if let Some(clean) = without_deleted_images(content, deleted) {
+        *content = clean;
     }
 }
 
@@ -5801,57 +5813,40 @@ fn suppress_tombstoned_media_references(
         return;
     }
 
-    let referenced_ids = attachments
-        .iter()
-        .map(|attachment| attachment.id.clone())
-        .chain(attachment_ids.iter().cloned())
-        .chain(document.blocks.iter().filter_map(|block| {
-            matches!(block.block_type, NoteBlockType::Image)
-                .then(|| block.attachment_id.clone())
-                .flatten()
-        }))
-        .collect::<HashSet<_>>();
-    let suppressed = referenced_ids
+    // A reference with no attachment metadata uses its snapshot clock. Do
+    // not let the snapshot clock supersede a known attachment generation.
+    let mut versions = HashMap::<&str, i64>::new();
+    for row in attachments.iter() {
+        versions
+            .entry(&row.id)
+            .and_modify(|revision| *revision = (*revision).max(row.updated_at_epoch_millis))
+            .or_insert(row.updated_at_epoch_millis);
+    }
+    let references =
+        attachment_ids
+            .iter()
+            .map(String::as_str)
+            .chain(document.blocks.iter().filter_map(|block| {
+                matches!(block.block_type, NoteBlockType::Image)
+                    .then_some(block.attachment_id.as_deref())
+                    .flatten()
+            }));
+    for id in references {
+        versions.entry(id).or_insert(snapshot_revision_epoch_millis);
+    }
+    let suppressed: HashSet<&str> = versions
         .into_iter()
-        .filter(|attachment_id| {
-            let reference_revision = attachments
-                .iter()
-                .filter(|attachment| attachment.id == *attachment_id)
-                .map(|attachment| attachment.updated_at_epoch_millis)
-                .max()
-                .unwrap_or(snapshot_revision_epoch_millis);
-            media_tombstones
-                .get(attachment_id)
-                .is_some_and(|deleted_at| reference_revision <= *deleted_at)
+        .filter_map(|(id, version)| {
+            let (key, &cutoff) = media_tombstones.get_key_value(id)?;
+            (version <= cutoff).then_some(key.as_str())
         })
-        .collect::<HashSet<_>>();
+        .collect();
     if suppressed.is_empty() {
         return;
     }
-
-    attachments.retain(|attachment| !suppressed.contains(&attachment.id));
-    attachment_ids.retain(|attachment_id| !suppressed.contains(attachment_id));
-    let rich_text_enabled = document.rich_text_enabled;
-    document.blocks.retain_mut(|block| {
-        if matches!(block.block_type, NoteBlockType::Image)
-            && block
-                .attachment_id
-                .as_ref()
-                .is_some_and(|id| suppressed.contains(id))
-        {
-            return false;
-        }
-        if matches!(block.block_type, NoteBlockType::Text) && rich_text_enabled {
-            for attachment_id in &suppressed {
-                block.text =
-                    remove_rich_text_attachment_reference_for_app_data(&block.text, attachment_id);
-            }
-        }
-        true
-    });
-    for attachment_id in &suppressed {
-        *content = remove_rich_text_attachment_reference_for_app_data(content, attachment_id);
-    }
+    attachments.retain(|row| !suppressed.contains(row.id.as_str()));
+    attachment_ids.retain(|id| !suppressed.contains(id.as_str()));
+    filter_deleted_images(content, document, |id| suppressed.contains(id));
 
     let valid_attachment_ids = attachments
         .iter()
@@ -8450,6 +8445,49 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("note-image://image"));
+    }
+
+    #[test]
+    fn deleted_image_lookup_covers_orphan_tags_and_preserves_restores_and_history() {
+        let dirty = "  <p>原文</p><FIGURE data-note-image='orphan'>图注</FIGURE> <img SRC=\"note-image://detached\"><img src='note-image://restored'><p>结尾</p> ";
+        let raw = json!({
+            "schemaVersion": 15,
+            "notes": [{
+                "id": "document",
+                "content": dirty,
+                "attachments": [
+                    {"id":"detached","updatedAtEpochMillis":200},
+                    {"id":"restored","updatedAtEpochMillis":201}
+                ],
+                "revisions": [{
+                    "id":"history",
+                    "content":"<img src='note-image://detached'>",
+                    "attachmentIds":["detached"],
+                    "updatedAtEpochMillis":100
+                }]
+            }],
+            "tombstones": [
+                {"entityType":"noteAttachment","entityId":"detached","deletedAtEpochMillis":200},
+                {"entityType":"noteMedia","entityId":"orphan","deletedAtEpochMillis":200},
+                {"entityType":"noteMedia","entityId":"restored","deletedAtEpochMillis":200}
+            ]
+        });
+        let encoded = sanitize_app_data_json(&raw.to_string(), 500).unwrap();
+        let output: Value = serde_json::from_str(&encoded).unwrap();
+        let note = &output["notes"][0];
+        assert_eq!(
+            note["content"],
+            "<p>原文</p><img src='note-image://restored'><p>结尾</p>"
+        );
+        assert_eq!(note["attachments"].as_array().unwrap().len(), 1);
+        assert_eq!(note["attachments"][0]["id"], "restored");
+        assert_eq!(note["revisions"][0]["attachmentIds"], json!(["detached"]));
+        assert_eq!(
+            note["revisions"][0]["content"],
+            "<img src='note-image://detached'>"
+        );
+        assert_eq!(output["tombstones"].as_array().unwrap().len(), 3);
+        assert_eq!(sanitize_app_data_json(&encoded, 500).unwrap(), encoded);
     }
 
     #[test]

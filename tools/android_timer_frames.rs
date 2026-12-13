@@ -19,7 +19,7 @@ fn reading(xml: &str, action: &str) -> Result<(u32, [i32; 4]), String> {
     Err(format!("No visible elapsed time above {action}"))
 }
 
-fn metrics(root: &Path, name: &str) -> Result<u32, String> {
+fn metrics(root: &Path, name: &str) -> Result<(u32, super::android_frame_timings::Samples), String> {
     let raw = cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "framestats"])?;
     fs::write(root.join(format!("{name}_frames.txt")), &raw).map_err(|e| e.to_string())?;
     let metric = |prefix: &str| raw.lines().find_map(|line| {
@@ -29,14 +29,18 @@ fn metrics(root: &Path, name: &str) -> Result<u32, String> {
     let janky = metric("Janky frames:")?;
     let p90 = metric("90th percentile:")?;
     println!("{name}: rendered={frames}, janky={janky}, p90={p90}ms");
-    Ok(frames)
+    let samples = super::android_frame_timings::Samples::parse(&raw);
+    let report = samples.report();
+    fs::write(root.join(format!("{name}_durations.txt")), &report).map_err(|e| e.to_string())?;
+    println!("{name}: {report}");
+    Ok((frames, samples))
 }
 
 pub fn running(root: &Path, started: &str) -> Result<(), String> {
     let (before, button) = reading(started, "focus_timer_pause")?;
     cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "reset"])?;
     sleep(Duration::from_secs(10));
-    let frames = metrics(root, "timer_live")?;
+    let (frames, _) = metrics(root, "timer_live")?;
     let ticked = capture(root, "03_timer_ticked")?;
     let (after, current) = reading(&ticked, "focus_timer_pause")?;
     println!("Running: {before}s -> {after}s, pause control {button:?} -> {current:?}");
@@ -78,10 +82,10 @@ pub fn scroll(root: &Path) -> Result<(), String> {
         return Err("The timer grid never scrolled past the focus controls".into());
     }
     for _ in 0..3 { swipe(&top, &bottom)?; }
-    metrics(root, "timer_scroll")?;
+    let (_, samples) = metrics(root, "timer_scroll")?;
     let restored = capture(root, "16_after_scroll")?;
     let (after, _) = reading(&restored, "focus_timer_pause")?;
     if after <= before { return Err("Work timer stalled across grid scroll".into()); }
     println!("Work timer across grid scroll: {before}s -> {after}s");
-    Ok(())
+    samples.scroll_budget()
 }
