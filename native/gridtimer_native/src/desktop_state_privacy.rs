@@ -689,14 +689,40 @@ pub(super) fn prepare_privacy_transition<'transaction>(
     owner: &str,
     incoming: &str,
 ) -> DesktopStateStoreResult<PreparedPrivacyTransition<'transaction>> {
-    let document = analyze_app_data_json_with_value(incoming, 0)?;
+    let document = NotePrivacyInput::from_checked(analyze_app_data_json_with_value(incoming, 0)?);
     prepare_analyzed_transition(connection, owner, document).map(|(transition, _)| transition)
+}
+
+/// A temporary view for note barriers only. The writer can consume only the
+/// original bytes and their complete verification, never the reduced view.
+pub(super) struct NotePrivacyInput<'a> {
+    snapshot: AnalyzedSnapshot<'a>,
+    notes_and_fences: Value,
+}
+
+impl<'a> NotePrivacyInput<'a> {
+    pub(super) fn from_checked(document: AnalyzedDocument<'a>) -> Self {
+        let AnalyzedDocument {
+            snapshot,
+            mut value,
+        } = document;
+        // Sessions have already participated in compatibility, revision, counts
+        // and both hashes. Free that tree before reserving the writer. Keep
+        // every other field, including note conflicts, versions and tombstones.
+        if let Some(root) = value.as_object_mut() {
+            root.remove("sessions");
+        }
+        Self {
+            snapshot,
+            notes_and_fences: value,
+        }
+    }
 }
 
 pub(super) fn prepare_analyzed_transition<'transaction, 'input>(
     connection: &'transaction Connection,
     owner: &str,
-    document: AnalyzedDocument<'input>,
+    document: NotePrivacyInput<'input>,
 ) -> DesktopStateStoreResult<(
     PreparedPrivacyTransition<'transaction>,
     AnalyzedSnapshot<'input>,
@@ -705,9 +731,9 @@ pub(super) fn prepare_analyzed_transition<'transaction, 'input>(
     let mut policy = previous.clone();
     // Both fences must observe the current transaction's policy. Only the
     // strictly decoded input can be prepared before the writer reservation.
-    let AnalyzedDocument {
+    let NotePrivacyInput {
         snapshot,
-        mut value,
+        notes_and_fences: mut value,
     } = document;
     policy.observe_document(&value)?;
     let behind_note_barrier = policy.redact_document(&mut value)?;

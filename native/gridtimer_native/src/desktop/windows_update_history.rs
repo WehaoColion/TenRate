@@ -6,8 +6,9 @@
 // v1.1.0.5 Windows - Preserve exact finance amounts during editing and sync.
 // v1.1.0.4 Windows - Repair automatic desktop entry maintenance.
 // v1.1.0.15 Windows - Keep the new release first and retain 1.1.0.14 in history.
-const WINDOWS_UPDATE_HISTORY_CURRENT_VERSION: &str = "1.1.0.19";
-const WINDOWS_UPDATE_HISTORY_CURRENT_TEXT: &str = "版本 1.1.0.19\n更新时间：2026-12-13（Windows 预览候选）\n\n普通保存核对数据库和历史时，其他窗口仍可写入。如果核对期间有更新，本次停止写入并提示重新确认，已提交的数据继续保留。";
+const WINDOWS_UPDATE_HISTORY_CURRENT_VERSION: &str = "1.1.0.20";
+const WINDOWS_UPDATE_HISTORY_CURRENT_TEXT: &str = "版本 1.1.0.20\n更新时间：2026-12-13（Windows 预览候选）\n\n保存时分段计算数据摘要，在申请写入权限前释放计时记录的临时副本。保留原有历史、图片引用及隐私检查。";
+const WINDOWS_UPDATE_HISTORY_V11019_TEXT: &str = "版本 1.1.0.19\n更新时间：2026-12-13（Windows 预览候选）\n\n普通保存核对数据库和历史时，其他窗口仍可写入。如果核对期间有更新，本次停止写入并提示重新确认，已提交的数据继续保留。";
 const WINDOWS_UPDATE_HISTORY_V11018_TEXT: &str = "版本 1.1.0.18\n更新时间：2026-12-13（Windows 预览候选）\n\n减少打开和保存文档时重复查找已删除图片的次数。单独移除当前图片时，历史版本仍可保留原图引用。";
 const WINDOWS_UPDATE_HISTORY_V11017_TEXT: &str = "版本 1.1.0.17\n更新时间：2026-12-13（Windows 预览候选）\n\n保存时先检查待写入内容，再申请数据库写锁。准备期间如有其他写入完成，保留新内容，阻止旧请求覆盖。";
 const WINDOWS_UPDATE_HISTORY_V11016_TEXT: &str = "版本 1.1.0.16\n更新时间：2026-12-13（Windows 预览候选）\n\n启动或暂停计时前，检查风控数据中的元与分是否一致。发现冲突时保留原数据。\n\n减少旧版便签和知识页面历史的重复查找。";
@@ -39,7 +40,7 @@ impl TimerWindowsClient {
             egui::CollapsingHeader::new(format!("更新记录 · v{}", WINDOWS_CLIENT_VERSION))
                 .default_open(false)
                 .show(ui, |ui| {
-                    egui::CollapsingHeader::new("1.1.0.19 · 减少保存等待")
+                    egui::CollapsingHeader::new("1.1.0.20 · 大量计时记录下的保存")
                         .default_open(true)
                         .show(ui, |ui| {
                             if ui.button("复制本版完整更新说明").clicked() { ui.output_mut(|output| output.copied_text = WINDOWS_UPDATE_HISTORY_CURRENT_TEXT.to_owned()); }
@@ -48,6 +49,12 @@ impl TimerWindowsClient {
                     egui::CollapsingHeader::new("历史版本")
                         .default_open(false)
                         .show(ui, |ui| {
+                    egui::CollapsingHeader::new("1.1.0.19 · 减少保存等待")
+                        .default_open(false).show(ui, |ui| {
+                            for paragraph in WINDOWS_UPDATE_HISTORY_V11019_TEXT.split("\n\n") {
+                                windows_update_note(ui, paragraph);
+                            }
+                        });
                     egui::CollapsingHeader::new("1.1.0.18 · 附件引用核对")
                         .default_open(false).show(ui, |ui| {
                             for paragraph in WINDOWS_UPDATE_HISTORY_V11018_TEXT.split("\n\n") {

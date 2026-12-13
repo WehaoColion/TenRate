@@ -183,6 +183,7 @@ impl DesktopStateStore {
         }
         let incoming = observer.measure(DesktopSavePhase::IncomingAnalysis, || {
             analyze_app_data_json_with_value(app_data_json, 0)
+                .map(privacy::NotePrivacyInput::from_checked)
         })?;
         let transaction = observer.measure(DesktopSavePhase::OpenAndFullIntegrity, || {
             connection.transaction_with_behavior(TransactionBehavior::Deferred)
