@@ -32,7 +32,6 @@ mod android_ai_probe_text;
 #[cfg(test)]
 #[path = "android_locale_probe_text.rs"]
 mod android_locale_probe_text;
-#[cfg(test)]
 const AI_PROBE_SOURCE: &str = include_str!("android_ai_conversation_probe.rs");
 #[cfg(test)]
 const LOCALE_PROBE_SOURCE: &str = include_str!("android_locale_probe.rs");
