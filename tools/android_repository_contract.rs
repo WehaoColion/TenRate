@@ -383,8 +383,25 @@ fn require_pdf_semantics_opt_in(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn require_ai_launcher_readiness(source: &str) -> Result<(), String> {
+    let module = source
+        .find("mod android_launcher_ready;")
+        .ok_or("AI acceptance must reuse the bounded launcher readiness check")?;
+    let ready = source
+        .find("android_launcher_ready::await_home(dir)?;")
+        .ok_or("AI acceptance must await a stable launcher before starting the app")?;
+    let launch = source
+        .find(r#"cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;"#)
+        .ok_or("AI acceptance launch command is missing")?;
+    if !(module < ready && ready < launch) {
+        return Err("AI launcher readiness must run before the tested app starts".into());
+    }
+    Ok(())
+}
+
 fn check_repository() -> Result<(), String> {
     require_pdf_semantics_opt_in(PDF_MEDIA_SOURCE)?;
+    require_ai_launcher_readiness(AI_PROBE_SOURCE)?;
     require_history_reclaim_gate(WORKFLOW, HISTORY_MIGRATION_SOURCE)?;
     require_device_history_readback(WORKFLOW, SAVE_PROBE)?;
     ANDROID_RELEASE.require_history_head(HISTORY)?;
@@ -820,5 +837,17 @@ mod tests {
         assert!(!prove_directory(&editor, Some(title)));
         assert!(prove_directory(&folder, Some(title)));
         assert!(!prove_directory(&folder.replace("[0,0][100,50]", "[0,0][0,0]"), Some(title)));
+    }
+
+    #[test]
+    fn ai_acceptance_cannot_start_before_launcher_readiness() {
+        assert!(require_ai_launcher_readiness(AI_PROBE_SOURCE).is_ok());
+        let missing = AI_PROBE_SOURCE.replace(
+            "android_launcher_ready::await_home(dir)?;",
+            "let _ = dir;",
+        );
+        assert!(require_ai_launcher_readiness(&missing)
+            .unwrap_err()
+            .contains("stable launcher"));
     }
 }

@@ -23,6 +23,7 @@ fn cmd(args: &[&str]) -> Result<String, String> {
 }
 mod android_fresh_hierarchy;
 mod android_launcher_overlay;
+mod android_launcher_ready;
 mod android_ai_probe_text;
 use android_ai_probe_text::{composer_visible, image_action_visible, COMPOSER_LABELS};
 fn dump() -> Result<String, String> {
@@ -160,6 +161,7 @@ fn run(dir: &Path) -> Result<String, String> {
     let metadata = cmd(&["shell", "dumpsys", "package", PACKAGE])?;
     let version = installed_version(&metadata)?;
     println!("Verifying installed Android {version}");
+    android_launcher_ready::await_home(dir)?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(7));
     capture(dir, "01_app_started");
