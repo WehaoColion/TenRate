@@ -730,6 +730,14 @@ internal object NativeOptimizerBridge {
             )
     }
 
+    @JvmStatic
+    private external fun nativeStickyEnterCursor(action: Int, key: Int, flags: Int,
+        unmodified: Boolean, composing: Boolean, start: Int, end: Int, length: Int): Int
+
+    fun stickyEnterCursor(event: android.view.KeyEvent, composing: Boolean, start: Int, end: Int, length: Int): Int =
+        if (!nativeAvailable) -1 else nativeStickyEnterCursor(event.action, event.keyCode, event.flags,
+            event.hasNoModifiers(), composing, start, end, length)
+
     fun transformNoteContent(
         action: NoteTextAction,
         content: String,
@@ -37846,10 +37854,10 @@ private fun TimerTile(
         .fillMaxWidth()
         .heightIn(min = 300.dp)
         .graphicsLayer {
-            // Read scroll state in the layer, never on each grid offset in composition.
-            // The floating drag copy has no grid owner and keeps its exterior shadow.
-            compositingStrategy = if (!isDragging && !isHiddenPlaceholder &&
-                (!isRunning || gridState?.isScrollInProgress == true))
+            // Keep a small static tile's layer across consecutive gestures.
+            // Never toggle every tile's texture at scroll start and stop.
+            compositingStrategy = if (gridState != null && !isRunning && !isDragging &&
+                !isHiddenPlaceholder && size.width * size.height <= 524_288f)
                 androidx.compose.ui.graphics.CompositingStrategy.Offscreen
             else androidx.compose.ui.graphics.CompositingStrategy.Auto
             alpha = visualAlpha
@@ -55723,6 +55731,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -57315,9 +57324,7 @@ internal fun SmartisanNoteEditorContent(
                                         onClick = { bodyFocusRequester.requestFocus() }
                                     )
                             ) {
-                                BasicTextField(
-                            value = bodyFieldValue,
-                            onValueChange = { updated ->
+                            val acceptBodyEdit: (TextFieldValue) -> Unit = { updated ->
                                 val previous = bodyFieldValue
                                 val safeText = updated.text
                                 val safeValue = updated.copy(
@@ -57342,17 +57349,16 @@ internal fun SmartisanNoteEditorContent(
                                     }
                                     requestModelRewrite(cleaned.text)
                                 } else {
-                                    if (safeValue.text != previous.text) {
-                                        pushUndoSnapshot()
-                                        journalLatestDraft(plainBodyOverride = safeValue.text)
-                                    }
+                                    val textChanged = safeValue.text != previous.text
+                                    if (textChanged) pushUndoSnapshot()
                                     bodyFieldValue = safeValue
+                                    if (textChanged) journalLatestDraft(plainBodyOverride = safeValue.text)
                                 }
-                                requestEditorBodyVisible(
-                                    throttleMillis = 160L,
-                                    keyboardAware = imeBottomPx > 0
-                                )
-                            },
+                            }
+                            BasicTextField(
+                            value = bodyFieldValue,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),
+                            onValueChange = acceptBodyEdit,
                             onTextLayout = { markdownBodyLayoutResult = it },
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -57363,6 +57369,18 @@ internal fun SmartisanNoteEditorContent(
                                 .fillMaxWidth()
                                 .focusRequester(bodyFocusRequester)
                                 .bringIntoViewRequester(editorBodyBringIntoViewRequester)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.keyCode != android.view.KeyEvent.KEYCODE_ENTER)
+                                        return@onPreviewKeyEvent false
+                                    val live = bodyFieldState.value
+                                    val cursor = NativeOptimizerBridge.stickyEnterCursor(event.nativeKeyEvent,
+                                        live.composition != null, live.selection.start, live.selection.end, live.text.length)
+                                    if (cursor < 0) return@onPreviewKeyEvent false
+                                    acceptBodyEdit(TextFieldValue(
+                                        live.text.replaceRange(live.selection.min, live.selection.max, "\n"),
+                                        TextRange(cursor)))
+                                    true
+                                }
                                 .onFocusChanged {
                                     bodyFieldFocused = it.isFocused
                                     if (it.isFocused) {

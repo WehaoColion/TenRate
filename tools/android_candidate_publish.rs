@@ -43,6 +43,47 @@ fn only_apk(folder: &Path) -> Result<PathBuf, String> {
     Ok(files.remove(0))
 }
 
+fn api(path: &str, fields: &str) -> Result<String, String> {
+    let output = Command::new("gh").args(["api", path, "--jq", fields])
+        .output().map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!("Cannot verify {path}: {}", String::from_utf8_lossy(&output.stderr)));
+    }
+    String::from_utf8(output.stdout).map_err(|e| e.to_string())
+}
+
+// The Android workflow runs on push. Windows runs independently on the PR.
+// Only the latest execution for this exact head can authorize publication.
+fn windows_run(commit: &str, record: &str) -> Result<u64, String> {
+    let fields: Vec<_> = record.trim().split('\t').collect();
+    match fields.as_slice() {
+        [id, sha, "completed", "success"] if *sha == commit =>
+            id.parse().map_err(|_| "Invalid Windows run id".into()),
+        _ => Err(format!("No successful Windows PR run for {commit}. Check Windows parity before retrying publication.")),
+    }
+}
+
+fn require_windows(repo: &str, commit: &str) -> Result<(), String> {
+    let root = format!("repos/{repo}/actions");
+    let run = windows_run(commit, &api(
+        &format!("{root}/workflows/windows-parity.yml/runs?event=pull_request&head_sha={commit}&per_page=1"),
+        ".workflow_runs[] | [.id, .head_sha, .status, .conclusion] | @tsv",
+    )?)?;
+    let steps = api(&format!("{root}/runs/{run}/jobs?filter=latest&per_page=100"),
+        r#".jobs[] | select(.name == "Desktop build and regression" and .conclusion == "success") | .steps[] | select(.conclusion == "success") | .name"#)?;
+    for step in ["Launch real Windows GUI and inspect captures", "Upload native Windows GUI screenshots",
+        "Test Windows client", "Test shared core"] {
+        if !steps.lines().any(|line| line == step) {
+            return Err(format!("Windows run {run} lacks successful step {step}"));
+        }
+    }
+    let artifact = api(&format!("{root}/runs/{run}/artifacts?per_page=100"),
+        r#".artifacts[] | select(.name == "TenRate-Windows-native-visual" and .expired == false and .size_in_bytes > 0) | .id"#)?;
+    artifact.trim().parse::<u64>().map_err(|_| format!("Missing or ambiguous Windows captures for run {run}"))?;
+    println!("Verified Windows native checks for {commit} at https://github.com/{repo}/actions/runs/{run}");
+    Ok(())
+}
+
 fn publish() -> Result<(), String> {
     let repo = env::var("GITHUB_REPOSITORY").map_err(|e| e.to_string())?;
     let commit = env::var("GITHUB_SHA").map_err(|e| e.to_string())?;
@@ -66,6 +107,7 @@ fn publish() -> Result<(), String> {
     let expected = checksum_text.split_whitespace().collect::<Vec<_>>();
     if expected != [digest, filename] { return Err("APK checksum mismatch".into()); }
 
+    require_windows(&repo, &commit)?;
     let tag = ANDROID_RELEASE.candidate_tag(&commit)?;
     let old = gh(&repo, &["release", "view", &tag, "--json", "tagName"])?;
     if old.status.success() {
@@ -96,12 +138,22 @@ fn publish() -> Result<(), String> {
     // The API endpoint itself identifies the repository. Do not reuse the
     // release CLI wrapper, whose --repo option is not an option of gh api.
     let reference = format!("repos/{repo}/git/ref/tags/{tag}");
-    let output = Command::new("gh").args(["api", &reference, "--jq", ".object.sha"])
-        .output().map_err(|error| error.to_string())?;
-    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != commit {
+    if api(&reference, ".object.sha")?.trim() != commit {
         return Err(format!("Candidate tag {tag} does not resolve to the exact build commit; never reuse or overwrite it"));
     }
     Ok(())
+}
+
+#[test]
+fn previous_green_run_and_unfinished_windows_checks_never_authorize_a_candidate() {
+    let previous = "e03618b1469b065ef5518a978d78fa432f5f3fc4";
+    let green = format!("49129782349\t{previous}\tcompleted\tsuccess\n");
+    assert_eq!(windows_run(previous, &green), Ok(49129782349));
+    assert!(windows_run("bc9a15231079188f2fd5d5804ab7b3eaab9f2204", &green).is_err());
+    for result in ["in_progress\t", "completed\tfailure", "completed\tskipped"] {
+        assert!(windows_run(previous, &format!("49129782349\t{previous}\t{result}")).is_err());
+    }
+    assert!(windows_run(previous, "").is_err());
 }
 
 fn main() {
