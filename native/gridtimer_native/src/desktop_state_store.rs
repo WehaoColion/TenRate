@@ -176,6 +176,7 @@ pub enum DesktopStateStoreError {
     Sqlite(rusqlite::Error),
     Json(serde_json::Error),
     Integrity(String),
+    ConcurrentJournalChange,
     InitializedOwnerWithoutValidSnapshot,
     SuspiciousItemDrop {
         previous_items: i64,
@@ -189,6 +190,10 @@ impl fmt::Display for DesktopStateStoreError {
             Self::Io(error) => write!(formatter, "desktop state journal I/O failed: {error}"),
             Self::Sqlite(error) => write!(formatter, "desktop state journal SQLite failed: {error}"),
             Self::Json(error) => write!(formatter, "desktop state JSON failed: {error}"),
+            Self::ConcurrentJournalChange => write!(
+                formatter,
+                "准备保存期间本地数据已更新，请保留草稿并重新核对后保存"
+            ),
             Self::Integrity(message) => {
                 write!(formatter, "desktop state journal integrity failure: {message}")
             }
@@ -214,6 +219,7 @@ impl Error for DesktopStateStoreError {
             Self::Sqlite(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::Integrity(_)
+            | Self::ConcurrentJournalChange
             | Self::InitializedOwnerWithoutValidSnapshot
             | Self::SuspiciousItemDrop { .. } => None,
         }
@@ -1858,12 +1864,25 @@ fn analyze_app_data_json_with_raw_digest(
     })
 }
 
+/// Proof for this input only. Neither journal state nor privacy authority
+/// can be carried across the SQLite writer reservation by this type.
+struct AnalyzedDocument<'a> {
+    snapshot: AnalyzedSnapshot<'a>,
+    value: Value,
+}
+
+struct AnalyzedSnapshot<'a> {
+    raw: &'a str,
+    analysis: AppDataAnalysis,
+    raw_sha256: String,
+}
+
 fn analyze_app_data_json_with_value(
     raw: &str,
     compatibility_now: i64,
-) -> DesktopStateStoreResult<(AppDataAnalysis, Value)> {
+) -> DesktopStateStoreResult<AnalyzedDocument<'_>> {
     let mut parsed_value = None;
-    let (analysis, _) = cached_app_data_analysis(raw, || {
+    let (analysis, raw_sha256) = cached_app_data_analysis(raw, || {
         let (analysis, value) = analyze_app_data_json_uncached_with_value(raw, compatibility_now)?;
         parsed_value = Some(value);
         Ok(analysis)
@@ -1875,7 +1894,14 @@ fn analyze_app_data_json_with_value(
         Some(value) => value,
         None => serde_json::from_str(raw)?,
     };
-    Ok((analysis, value))
+    Ok(AnalyzedDocument {
+        snapshot: AnalyzedSnapshot {
+            raw,
+            analysis,
+            raw_sha256,
+        },
+        value,
+    })
 }
 
 fn cached_app_data_analysis(
