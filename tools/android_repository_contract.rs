@@ -23,6 +23,7 @@ const HISTORY: &str = include_str!("../native/gridtimer_native/src/sourcegen/and
 const RELEASE_INDEX: &str = include_str!("../documents/releases/README.md");
 const CANDIDATE_PUBLISHER: &str = include_str!("android_candidate_publish.rs");
 const HIERARCHY_UI_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_knowledge_hierarchy_ui.rs");
+const KOTLIN_SOURCES_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/kotlin_sources.rs");
 const DOCUMENT_TRANSITION_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_document_transition.rs");
 const PERFORMANCE_OVERRIDE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_performance_override.rs");
 const SNAPSHOT_WRITE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_timer_latency.rs");
@@ -191,11 +192,20 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         .map(|index| start + index)
         .ok_or("Knowledge hierarchy CONTENTS terminator is missing")?;
     let contents = &source[start..end];
-    if contents.contains("DirectoryCommitClock")
-        || contents.contains("registerFrameCommitCallback")
-        || contents.contains("withTimeoutOrNull(48L)")
-    {
-        return Err("Use Compose's conflated frame clock directly; a second platform commit wait makes directory motion miss the next vsync".into());
+    if contents.contains("private class DirectoryCommitClock(")
+        || contents.contains("withTimeoutOrNull(48L)") {
+        return Err("Use the bounded two-ticket directory commit pipeline; a one-ticket fence misses vsync and an unbounded producer floods the render queue".into());
+    }
+    for required in [
+        "private class DirectoryCommitPipelineClock(",
+        "java.util.ArrayDeque<Ticket>(2)",
+        "if (pending.size < 2) return",
+        "kotlinx.coroutines.withTimeoutOrNull(34L)",
+        "clock.close()",
+    ] {
+        if !contents.contains(required) {
+            return Err(format!("Directory motion must keep exactly two bounded commit tickets; missing {required}"));
+        }
     }
     let motion = contents.split_once("private class KnowledgeDirectoryMotion(")
         .and_then(|(_, tail)| tail.split_once("suspend fun settle("))
@@ -219,6 +229,15 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     }
     if contents.matches("modifier = titleMotion").count() != 1 {
         return Err("Apply titleMotion only to the archive identity row; keep card chrome and action buttons stationary".into());
+    }
+    for required in [
+        "Box(modifier = Modifier.fillMaxWidth())",
+        "modifier = Modifier.matchParentSize().graphicsLayer",
+        "parent display list. Title updates therefore submit one",
+    ] {
+        if !contents.contains(required) {
+            return Err(format!("Keep archive chrome in a stationary sibling layer; missing {required}"));
+        }
     }
     let browser = contents.split_once("internal fun KnowledgeHierarchyBrowser(")
         .and_then(|(_, tail)| tail.split_once("private fun KnowledgeHierarchyBrowserFrame("))
@@ -255,6 +274,28 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     let viewport_clips = contents.matches(".clipToBounds()").count();
     if viewport_clips != 1 {
         return Err(format!("Knowledge directory must retain exactly one outer viewport clip, found {viewport_clips}; remove the redundant inner full-screen clip"));
+    }
+    Ok(())
+}
+
+fn require_timer_scroll_render_pipeline(source: &str) -> Result<(), String> {
+    let header = source.split_once("private fun HeaderBlock(")
+        .and_then(|(_, tail)| tail.split_once("private fun HeaderCardFrame("))
+        .map(|(body, _)| body)
+        .ok_or("Missing timer header source")?;
+    if header.contains("gridState: LazyGridState")
+        || header.contains("CompositingStrategy.Offscreen")
+        || !header.contains("modifier = Modifier.fillMaxWidth(),") {
+        return Err("Let LazyGrid retain the header RenderNode; do not allocate a second full-width offscreen texture while scrolling".into());
+    }
+    let tile = source.split_once("private fun TimerTile(")
+        .and_then(|(_, tail)| tail.split_once("private fun LazyGridState.findVisibleSlotItemInfo("))
+        .map(|(body, _)| body)
+        .ok_or("Missing timer tile source")?;
+    if tile.contains("gridState: LazyGridState?")
+        || tile.contains("CompositingStrategy.Offscreen")
+        || !tile.contains("compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto") {
+        return Err("Keep transforms on each LazyGrid tile RenderNode; per-tile offscreen textures overload render queue, draw and swap during scroll".into());
     }
     Ok(())
 }
@@ -438,6 +479,7 @@ fn check_repository() -> Result<(), String> {
     #[cfg(unix)]
     require_emulator_command_syntax(WORKFLOW)?;
     require_knowledge_motion_architecture(HIERARCHY_UI_SOURCE)?;
+    require_timer_scroll_render_pipeline(KOTLIN_SOURCES_SOURCE)?;
     require_explicit_knowledge_transition_direction(HIERARCHY_UI_SOURCE, DOCUMENT_TRANSITION_SOURCE)?;
     require_single_archive_row_surface(HIERARCHY_UI_SOURCE)?;
     require_knowledge_render_profile(PERFORMANCE_OVERRIDE_SOURCE)?;
@@ -683,10 +725,14 @@ mod tests {
             "    // Empty and singleton directories have exactly one possible visible order.",
             "    val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }\n    // Empty and singleton directories have exactly one possible visible order.");
         assert!(require_knowledge_motion_architecture(&stale_lifetime).unwrap_err().contains("permanently loading"));
-        let second_commit_clock = HIERARCHY_UI_SOURCE.replace(
-            "private class KnowledgeDirectoryMotion(initialOffset: Float)",
-            "private class DirectoryCommitClock { fun registerFrameCommitCallback() = Unit }\n\nprivate class KnowledgeDirectoryMotion(initialOffset: Float)");
-        assert!(require_knowledge_motion_architecture(&second_commit_clock).unwrap_err().contains("second platform commit"));
+        let one_ticket = HIERARCHY_UI_SOURCE.replace(
+            "java.util.ArrayDeque<Ticket>(2)",
+            "java.util.ArrayDeque<Ticket>(1)");
+        assert!(require_knowledge_motion_architecture(&one_ticket).unwrap_err().contains("two bounded commit tickets"));
+        let unbounded = HIERARCHY_UI_SOURCE.replace(
+            "if (pending.size < 2) return",
+            "return");
+        assert!(require_knowledge_motion_architecture(&unbounded).unwrap_err().contains("two bounded commit tickets"));
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(
@@ -695,6 +741,21 @@ mod tests {
             .replace("modifier = Modifier.fillMaxWidth().drawWithCache {",
                 "modifier = titleMotion.fillMaxWidth().drawWithCache {");
         assert!(require_knowledge_motion_architecture(&whole_card).unwrap_err().contains("identity row"));
+    }
+
+    #[test]
+    fn timer_scroll_does_not_allocate_per_item_offscreen_textures() {
+        assert!(require_timer_scroll_render_pipeline(KOTLIN_SOURCES_SOURCE).is_ok());
+        let tile_start = KOTLIN_SOURCES_SOURCE.find("private fun TimerTile(").unwrap();
+        let tile_end = tile_start + KOTLIN_SOURCES_SOURCE[tile_start..]
+            .find("private fun LazyGridState.findVisibleSlotItemInfo(").unwrap();
+        let mut historical = KOTLIN_SOURCES_SOURCE.to_owned();
+        let tile = historical[tile_start..tile_end]
+            .replace("CompositingStrategy.Auto", "CompositingStrategy.Offscreen");
+        historical.replace_range(tile_start..tile_end, &tile);
+        assert!(require_timer_scroll_render_pipeline(&historical).unwrap_err().contains("per-tile offscreen"));
+        let styled = KOTLIN_SOURCES_SOURCE.replace("RoundedCornerShape(26.dp)", "RoundedCornerShape(27.dp)");
+        assert!(require_timer_scroll_render_pipeline(&styled).is_ok());
     }
 
     #[test]

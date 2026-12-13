@@ -35696,7 +35696,6 @@ private fun TimerHomeScreen(
         ) {
             item(contentType = "timer-header", span = { GridItemSpan(maxLineSpan) }) {
                 HeaderBlock(
-                    gridState = gridState,
                     clock = boardClock,
                     activeCount = activeSlots.size,
                     todayTotal = todayTotal,
@@ -35728,7 +35727,6 @@ private fun TimerHomeScreen(
                 TimerTile(
                     modifier = Modifier.animateItemPlacement(animationSpec = timerTilePlacementAnimation),
                     slot = slot,
-                    gridState = gridState,
                     clock = boardClock,
                     summaryNow = summaryNow,
                     displayIndex = index + 1,
@@ -36289,7 +36287,6 @@ private fun DockNavigationButton(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HeaderBlock(
-    gridState: LazyGridState,
     clock: State<Long>,
     activeCount: Int,
     todayTotal: Long,
@@ -36318,14 +36315,9 @@ private fun HeaderBlock(
     // Lazy grid re-entry should never restart a fade on the controls.
     Box(modifier = Modifier.fillMaxWidth()) {
         HeaderCardFrame(
-            modifier = Modifier.fillMaxWidth().graphicsLayer {
-                // A moving header can reuse its pixels between ticks. Do not
-                // allocate a long overview texture or retain it while idle.
-                compositingStrategy = if (!overviewExpanded && gridState.isScrollInProgress &&
-                    size.width * size.height <= 2_097_152f)
-                    androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                else androidx.compose.ui.graphics.CompositingStrategy.Auto
-            },
+            // LazyGrid already retains the header's RenderNode display list.
+            // A second offscreen texture adds a full-width GPU copy per scroll.
+            modifier = Modifier.fillMaxWidth(),
             compactLayout = compactLayout
         ) {
             HeaderPanelContent(
@@ -37712,7 +37704,6 @@ private fun SummaryCard(
 private fun TimerTile(
     modifier: Modifier = Modifier,
     slot: TimerSlot,
-    gridState: LazyGridState? = null,
     clock: State<Long>,
     summaryNow: Long,
     displayIndex: Int = slot.id,
@@ -37854,12 +37845,9 @@ private fun TimerTile(
         .fillMaxWidth()
         .heightIn(min = 300.dp)
         .graphicsLayer {
-            // Keep a small static tile's layer across consecutive gestures.
-            // Never toggle every tile's texture at scroll start and stop.
-            compositingStrategy = if (gridState != null && !isRunning && !isDragging &&
-                !isHiddenPlaceholder && size.width * size.height <= 524_288f)
-                androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-            else androidx.compose.ui.graphics.CompositingStrategy.Auto
+            // LazyGrid owns each tile's retained RenderNode. Keep transforms on
+            // that node instead of allocating a second texture for every tile.
+            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
             alpha = visualAlpha
             translationY = tileLift
             scaleX = tileScale

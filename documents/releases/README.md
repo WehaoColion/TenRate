@@ -1,3 +1,5 @@
+[Android 3.0.3.61 有界渲染提交与工作台纹理收敛](android/release_notes_v3.0.3.61.md)。
+
 [Android 3.0.3.60 合并目录动效帧时钟](android/release_notes_v3.0.3.60.md)。
 
 [Android 3.0.3.59 目录重返生命周期与连续输入证据](android/release_notes_v3.0.3.59.md)。

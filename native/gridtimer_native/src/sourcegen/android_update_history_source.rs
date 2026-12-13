@@ -209,6 +209,21 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.61",
+        updatedAt = "",
+        summary = "限制目录动画提交队列并移除工作台重复离屏纹理",
+        sections = listOf(
+            AndroidUpdateSection("知识动效", listOf(
+                "目录标题最多保留两个待提交位置，在不漏掉下一次垂直同步的同时阻止渲染队列无限积压。",
+                "资料卡纸张与移动标题改为相邻图层，标题移动不会重新记录静止纸张和操作区。"
+            )),
+            AndroidUpdateSection("计时工作台", listOf(
+                "工作台标题和计时卡片复用 LazyGrid 自有 RenderNode，不再为每个可见卡片额外分配离屏纹理。",
+                "保留固定 14 格、拟物卡片、阴影、计时读数和全部拖动变换。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.60",
         updatedAt = "",
         summary = "让知识目录动效直接使用 Compose 合并帧时钟",
