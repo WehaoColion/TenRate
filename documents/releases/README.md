@@ -1,3 +1,5 @@
+[Android 3.0.3.50 减少按时间先后导入计时历史时的重复搬移](android/release_notes_v3.0.3.50.md)。
+
 [Android 3.0.3.49 暂停计时保留读数，目录标题跟随绘制进度](android/release_notes_v3.0.3.49.md)。
 
 [Android 3.0.3.48 计时统计共用一次计算，深层知识目录按需显示路径](android/release_notes_v3.0.3.48.md)。

@@ -1,6 +1,6 @@
 //! One read-only projection for the timer dashboard, tile menu and details.
 //! Indices are relative to the immutable input snapshot. Never store them on disk.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 const RECENT_LIMIT: usize = 20;
@@ -13,7 +13,10 @@ struct Slot {
     today_millis: i64,
     today_count: usize,
     first_today: Option<usize>,
-    recent: Vec<usize>,
+    recent: VecDeque<usize>,
+    // Inclusive, valid only while recent is full. This avoids dereferencing
+    // a per-slot buffer and the history array for every older record.
+    cutoff: i64,
 }
 
 impl Slot {
@@ -26,13 +29,26 @@ impl Slot {
         // Ties must keep input order, including at the cutoff. Histories are
         // usually newest first, so most rows take just the tail comparison.
         if self.recent.len() == RECENT_LIMIT {
-            if ended[self.recent[RECENT_LIMIT - 1]] >= ended[index] {
+            if self.cutoff >= ended[index] {
                 return;
             }
-            self.recent.pop();
+            self.recent.pop_back();
         }
-        let at = self.recent.partition_point(|&old| ended[old] >= ended[index]);
-        self.recent.insert(at, index);
+        // Oldest-first imports would shift the whole top 20 on every row.
+        // Push strictly newer rows at the front without moving other entries.
+        if self
+            .recent
+            .front()
+            .is_none_or(|&first| ended[index] > ended[first])
+        {
+            self.recent.push_front(index);
+        } else {
+            let at = self.recent.partition_point(|&old| ended[old] >= ended[index]);
+            self.recent.insert(at, index);
+        }
+        if self.recent.len() == RECENT_LIMIT {
+            self.cutoff = ended[self.recent[RECENT_LIMIT - 1]];
+        }
     }
 }
 
@@ -83,7 +99,7 @@ impl TimerProjection {
         }
         // The board is a reduction of the same slots that feed details.
         let slots = result.slots.values();
-        result.latest = slots.clone().filter_map(|s| s.recent.first().copied())
+        result.latest = slots.clone().filter_map(|s| s.recent.front().copied())
             .max_by_key(|&i| (ended[i], std::cmp::Reverse(i)));
         result.peak = slots.clone().filter_map(|s| s.peak)
             .max_by_key(|&i| (durations[i], std::cmp::Reverse(i)));
@@ -179,12 +195,27 @@ mod tests {
             &vec![14; times.len()], &times, &durations, &[], 0..43,
         ).unwrap();
         let slot = &p.slots[&14];
-        assert_eq!(slot.recent, reference[..20]);
+        assert_eq!(slot.recent, &reference[..20]);
         assert_eq!(slot.peak, Some(0));
         assert_eq!((slot.count, slot.today_count), (2048, 2048));
         let words = p.encode();
         assert_eq!(&words[6..13], &[14, 2048, 0, 0, 3046, 2048, 20]);
         assert!(words[13..].iter().copied().eq(reference[..20].iter().map(|&i| i as i64)));
+    }
+
+    #[test]
+    fn oldest_first_import_evicts_the_oldest_without_reordering_ties() {
+        // Force multiple wraps, then hit the cutoff and insert in the middle.
+        let mut times: Vec<i64> = (0..128).map(|i| i * 2).collect();
+        times.extend([254, 218, 248, 225, 230]);
+        let rows = times.len();
+        let mut expected: Vec<_> = (0..rows).collect();
+        expected.sort_by_key(|&i| std::cmp::Reverse(times[i]));
+        let p = TimerProjection::build(&vec![1; rows], &times, &vec![1; rows], &[], 0..255).unwrap();
+        assert_eq!(p.slots[&1].recent, &expected[..20]);
+        assert_eq!(p.latest, Some(127));
+        assert_eq!(p.peak, Some(0));
+        assert_eq!(p.today_count, rows);
     }
 
     #[test]
