@@ -1,5 +1,5 @@
 //! A one-time recovery for the emulator's launcher, never for the tested app.
-use std::{fs::File, io::Write, path::Path, thread::sleep, time::Duration};
+use std::{fs::OpenOptions, io::Write, path::Path, thread::sleep, time::Duration};
 
 fn launcher_button(xml: &str) -> Option<(i32, i32)> {
     let nodes = || {
@@ -40,9 +40,21 @@ pub fn wait_once(
     let Some((x, y)) = launcher_button(xml) else {
         return Ok(false);
     };
-    File::create_new(dir.join("launcher_overlay.xml"))
-        .and_then(|mut file| file.write_all(xml.as_bytes()))
-        .map_err(|e| format!("Repeated or unrecordable Pixel Launcher hang: {e}"))?;
+    let mut evidence = None;
+    for occurrence in 1..=3 {
+        let path = dir.join(format!("launcher_overlay_{occurrence:02}.xml"));
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(file) => {
+                evidence = Some(file);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("Unrecordable Pixel Launcher hang: {error}")),
+        }
+    }
+    let mut file = evidence.ok_or("Pixel Launcher hung more than three times in one scenario")?;
+    file.write_all(xml.as_bytes())
+        .map_err(|error| format!("Unrecordable Pixel Launcher hang: {error}"))?;
     command(&["shell", "input", "tap", &x.to_string(), &y.to_string()])?;
     sleep(Duration::from_millis(900));
     Ok(true)
@@ -68,5 +80,21 @@ mod tests {
             launcher_button(&dialog.replace("enabled=\"true\"", "enabled=\"false\"")),
             None
         );
+        let unique = format!(
+            "tenrate-launcher-overlay-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        std::fs::create_dir(&root).unwrap();
+        for occurrence in 1..=3 {
+            assert!(wait_once(&root, dialog, |_| Ok(String::new())).unwrap());
+            assert!(root.join(format!("launcher_overlay_{occurrence:02}.xml")).is_file());
+        }
+        assert!(wait_once(&root, dialog, |_| Ok(String::new())).unwrap_err().contains("more than three"));
+        for occurrence in 1..=3 {
+            std::fs::remove_file(root.join(format!("launcher_overlay_{occurrence:02}.xml"))).unwrap();
+        }
+        std::fs::remove_dir(root).unwrap();
     }
 }

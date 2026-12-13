@@ -230,6 +230,22 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
             return Err(format!("Keep directory work and Word state scoped to the current folder: {route_scope}"));
         }
     }
+    let frame = contents.split_once("private fun KnowledgeHierarchyBrowserFrame(")
+        .and_then(|(_, tail)| tail.split_once("internal fun KnowledgeHierarchyActionDialog("))
+        .map(|(frame, _)| frame)
+        .ok_or("Keep the directory frame separate from archive row drawing")?;
+    if frame.contains("callbacksAlive") {
+        return Err("Directory route work must be owned by its keyed coroutine scope; a disposed callback flag can leave a revisited parent permanently loading".into());
+    }
+    for required in [
+        "LaunchedEffect(workspace, parentId, needsStoredOrder, reload)",
+        "kotlinx.coroutines.currentCoroutineContext().ensureActive()",
+        "if (!needsStoredOrder) {\n            loaded = true\n            loading = false",
+    ] {
+        if !frame.contains(required) {
+            return Err(format!("Directory route lifetime contract missing {required}"));
+        }
+    }
     let viewport_clips = contents.matches(".clipToBounds()").count();
     if viewport_clips != 1 {
         return Err(format!("Knowledge directory must retain exactly one outer viewport clip, found {viewport_clips}; remove the redundant inner full-screen clip"));
@@ -657,6 +673,10 @@ mod tests {
         assert!(require_knowledge_motion_architecture(&remount).unwrap_err().contains("Retain KnowledgeHierarchyBrowserFrame"));
         let shared_word_state = HIERARCHY_UI_SOURCE.replace("key(workspace, parentId) { KnowledgeWordPreviewAction", "run { KnowledgeWordPreviewAction");
         assert!(require_knowledge_motion_architecture(&shared_word_state).unwrap_err().contains("Word state scoped"));
+        let stale_lifetime = HIERARCHY_UI_SOURCE.replace(
+            "    // Empty and singleton directories have exactly one possible visible order.",
+            "    val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }\n    // Empty and singleton directories have exactly one possible visible order.");
+        assert!(require_knowledge_motion_architecture(&stale_lifetime).unwrap_err().contains("permanently loading"));
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(
@@ -709,6 +729,12 @@ mod tests {
         assert!(SAVE_PROBE.contains("send_physical_keys(stable)?"));
         assert!(SAVE_PROBE.contains("physical_keyevent_commands().peekable()"));
         assert!(SAVE_PROBE.contains("verify_sticky_body_progress(&evidence, index, &expected)?;"));
+        let observation = SAVE_PROBE.split_once("fn verify_sticky_body_progress(").unwrap().1
+            .split_once("\n}\n").unwrap().0;
+        assert!(observation.contains("Duration::from_secs(2)"));
+        assert!(observation.contains("sleep(Duration::from_millis(80))"));
+        assert!(!observation.contains("cmd("));
+        assert!(!observation.contains("send_physical_keys"));
         assert!(!SAVE_PROBE.contains("stable.chunks(10)"));
         assert!(!SAVE_PROBE.contains("cmd(&[\"shell\",\"input\",\"text\",&sticky_authored_row(index)])?;"));
     }
