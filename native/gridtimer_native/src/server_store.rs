@@ -3281,7 +3281,7 @@ impl SqliteServerStore {
             crate::note_media_intent::merge_detachments(&mut detachments, &replayed)
                 .map_err(StoreError::Integrity)?;
             let normalized = crate::note_media_intent::normalize_legacy_media_tombstones(
-                &before,
+                crate::note_media_intent::PriorDeletions::capture(&before),
                 &incoming,
                 &mut proposed,
                 &detachments,

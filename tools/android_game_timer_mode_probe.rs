@@ -15,6 +15,7 @@ mod android_release_identity;
 mod android_fresh_hierarchy;
 mod android_launcher_overlay;
 mod android_timer_frames;
+mod android_frame_timings;
 use android_release_identity::{installed_version, ANDROID_APP_VERSION as VERSION};
 const MODE_WORK_ID: &str = "game_timer_mode_work";
 const MODE_GAME_ID: &str = "game_timer_mode_game";
@@ -324,14 +325,18 @@ fn run(root: &Path) -> Result<(), String> {
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(2));
     capture_mode(root, "13_work_mode_after_restart", MODE_WORK_ID)?;
-    android_timer_frames::scroll(root)?;
+    let scroll = android_timer_frames::scroll(root);
 
+    let events = cmd(&["logcat", "-b", "events", "-d", "-s", "am_anr:I", "am_crash:I"])?;
+    let failures: Vec<_> = events.lines().filter(|line| line.contains(PACKAGE)).collect();
+    fs::write(root.join("app_anr_crash_events.txt"), failures.join("\n")).map_err(|e| e.to_string())?;
+    if !failures.is_empty() { return Err("Android recorded an app crash or ANR".into()); }
     let runtime = cmd(&["logcat", "-d", "-s", "AndroidRuntime:E"])?;
     fs::write(root.join("android_runtime.log"), &runtime).map_err(|e| e.to_string())?;
     if runtime.contains("FATAL EXCEPTION") {
         return Err("The game-mode exercise produced an AndroidRuntime fatal exception".into());
     }
-    Ok(())
+    scroll
 }
 
 fn main() {

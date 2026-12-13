@@ -1,3 +1,4 @@
+// v3.0.3.53 - Index attachment deletions once per workspace.
 // v3.0.3.52 - Index revision metadata and stream authenticated history plans.
 // v3.0.3.51 - Stream chronological timer imports and retain moving timer surfaces.
 // v3.0.3.44 - Draw visible timer readings together and reduce board overdraw.
@@ -275,8 +276,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 34
-        versionCode 30186
-        versionName '3.0.3.52'
+        versionCode 30187
+        versionName '3.0.3.53'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'

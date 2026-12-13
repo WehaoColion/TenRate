@@ -17,7 +17,11 @@ fn fixture(count: usize, profile: &str) -> String {
             if i > 0 {
                 raw.push(',');
             }
-            write!(raw,r#"{{"id":"n{i}","title":"重复标题","content":"文档 {} 📝 \"abc\"","updatedAtEpochMillis":{}"#,i%17,10+i/4).unwrap();
+            if profile == "deletions" && i % 109 == 5 {
+                write!(raw,r#"{{"id":"n{i}","title":"插图","content":"<p>文档 {i}</p><img src='note-image://removed{}'><img src='note-image://kept'>","updatedAtEpochMillis":{}"#,i/10,10+i/4).unwrap();
+            } else {
+                write!(raw,r#"{{"id":"n{i}","title":"重复标题","content":"文档 {} 📝 \"abc\"","updatedAtEpochMillis":{}"#,i%17,10+i/4).unwrap();
+            }
             if i % 2 == 1 {
                 raw.push_str(r#","kind":"DOCUMENT","document":{"knowledge":{"parentId":"#);
                 if i == 1 {
@@ -47,6 +51,16 @@ fn fixture(count: usize, profile: &str) -> String {
             raw.push('}');
         }
     }
+    if profile == "deletions" {
+        raw.push_str(r#"],"tombstones":["#);
+        for i in 0..count.div_ceil(10) {
+            if i != 0 {
+                raw.push(',');
+            }
+            let kind = if i % 2 == 0 { "noteMedia" } else { "noteAttachment" };
+            write!(raw,r#"{{"entityType":"{kind}","entityId":"removed{i}","deletedAtEpochMillis":{}}}"#,100+i).unwrap();
+        }
+    }
     raw.push_str(r#"],"sessions":["#);
     if profile != "notes" {
         for i in 0..count {
@@ -68,14 +82,21 @@ fn fixture(count: usize, profile: &str) -> String {
 
 fn main() {
     let args: Vec<_> = std::env::args().collect();
-    assert_eq!(args.len(),5,"workspace_latency <notes|timer|mixed> <rows per domain> <samples> <edit|page|validate|plan|start|desktop>");
+    assert_eq!(args.len(),5,"workspace_latency <notes|timer|mixed|deletions> <rows per domain> <samples> <edit|page|validate|plan|start|desktop|merge>");
     let profile = &args[1];
-    assert!(matches!(profile.as_str(), "notes" | "mixed" | "timer"));
+    assert!(matches!(profile.as_str(), "notes" | "mixed" | "timer" | "deletions"));
     let count: usize = args[2].parse().unwrap();
     let samples: usize = args[3].parse().unwrap();
     assert!(samples > 0 && count > 0);
     let op = &args[4];
-    let raw = fixture(count, profile);
+    let mut raw = fixture(count, profile);
+    let peer = (op == "merge").then(|| {
+        assert!(matches!(profile.as_str(), "mixed" | "notes"));
+        raw = app_data::sanitize_app_data_json(&raw, NOW).unwrap();
+        let remote = raw.replacen("文档 0", "异地修改", 1);
+        assert_ne!(remote, raw);
+        remote
+    });
     let prefix =
         "gridtimer-snapshot-envelope-v1\0snapshot_history\x001\0test\x0015\x007\x002\x0099\0";
     let expected = hex(&sha256(raw.as_bytes()));
@@ -85,6 +106,7 @@ fn main() {
     for _ in 0..samples {
         let start = Instant::now();
         let mut output=match op.as_str() {
+            "merge"=>gridtimer_native::sync_core::merge_sync_app_data_json(&raw,peer.as_deref().unwrap(),NOW).unwrap().into_bytes(),
             "edit"=>app_data::upsert_note_app_data_json(&raw,r#"{"id":"n0","title":"修改","content":"输入！","updatedAtEpochMillis":1800000000000}"#,NOW).unwrap().into_bytes(),
             "page"=>app_data::knowledge_container_create_note_json(&raw,"create_page","new","n1","页面",NOW).unwrap().into_bytes(),
             "validate"=>app_data::sanitize_app_data_json(&raw,NOW).unwrap().into_bytes(),
