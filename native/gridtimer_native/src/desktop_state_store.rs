@@ -1959,7 +1959,7 @@ fn analyze_app_data_json_uncached_with_value(
     raw: &str,
     compatibility_now: i64,
 ) -> DesktopStateStoreResult<(AppDataAnalysis, Value)> {
-    let value = serde_json::from_str::<Value>(raw)?;
+    let mut value = serde_json::from_str::<Value>(raw)?;
     let root = value
         .as_object()
         .ok_or_else(|| integrity("app data root must be a JSON object"))?;
@@ -1994,14 +1994,13 @@ fn analyze_app_data_json_uncached_with_value(
 
     let summary = semantic_summary(&value);
     let semantic_summary = canonical_json_string(&serde_json::to_value(&summary)?)?;
-    let canonical_json = canonical_json_bytes(&value)?;
     let analysis = AppDataAnalysis {
         schema_version,
         revision: sync_core::app_data_revision_in_value(&value, 0).max(0),
         item_count: summary.recoverable_items,
         tombstone_count: summary.tombstones,
         semantic_summary,
-        canonical_json_sha256: sha256_hex(&canonical_json),
+        canonical_json_sha256: canonical_document_digest(&mut value)?,
     };
     Ok((analysis, value))
 }
@@ -3533,49 +3532,25 @@ fn digest_field(digest: &mut Sha256, value: &[u8]) {
     digest.update(value);
 }
 
+// Only small semantic summaries require the canonical text itself.
 fn canonical_json_string(value: &Value) -> DesktopStateStoreResult<String> {
-    String::from_utf8(canonical_json_bytes(value)?)
-        .map_err(|_| integrity("canonical JSON was not UTF-8"))
+    let mut sorted = value.clone();
+    sorted.sort_all_objects();
+    Ok(serde_json::to_string(&sorted)?)
 }
 
-fn canonical_json_bytes(value: &Value) -> DesktopStateStoreResult<Vec<u8>> {
-    let mut output = Vec::new();
-    write_canonical_json(value, &mut output)?;
-    Ok(output)
-}
-
-fn write_canonical_json(value: &Value, output: &mut Vec<u8>) -> DesktopStateStoreResult<()> {
-    match value {
-        Value::Null => output.extend_from_slice(b"null"),
-        Value::Bool(value) => output.extend_from_slice(if *value { b"true" } else { b"false" }),
-        Value::Number(value) => output.extend_from_slice(value.to_string().as_bytes()),
-        Value::String(value) => serde_json::to_writer(output, value)?,
-        Value::Array(values) => {
-            output.push(b'[');
-            for (index, value) in values.iter().enumerate() {
-                if index > 0 {
-                    output.push(b',');
-                }
-                write_canonical_json(value, output)?;
-            }
-            output.push(b']');
-        }
-        Value::Object(values) => {
-            output.push(b'{');
-            let mut keys = values.keys().collect::<Vec<_>>();
-            keys.sort_unstable();
-            for (index, key) in keys.into_iter().enumerate() {
-                if index > 0 {
-                    output.push(b',');
-                }
-                serde_json::to_writer(&mut *output, key)?;
-                output.push(b':');
-                write_canonical_json(&values[key], output)?;
-            }
-            output.push(b'}');
-        }
+fn canonical_document_digest(value: &mut Value) -> DesktopStateStoreResult<String> {
+    // The historical envelope sorts object keys recursively, never array elements.
+    // This is a no-op for BTreeMap and also handles a unified preserve_order feature.
+    // Only the transient parse tree changes. The journal persists the original bytes.
+    value.sort_all_objects();
+    let mut digest = Sha256::new();
+    {
+        let mut writer = io::BufWriter::with_capacity(32 * 1024, &mut digest);
+        serde_json::to_writer(&mut writer, value)?;
+        io::Write::flush(&mut writer)?;
     }
-    Ok(())
+    Ok(hex_bytes(&digest.finalize()))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -3857,6 +3832,22 @@ mod tests {
             )
             .unwrap();
         connection.last_insert_rowid()
+    }
+
+    #[test]
+    fn historical_digest_preserves_array_order_escapes_and_the_last_partial_block() {
+        let large = "文".repeat(24_000);
+        let input = format!(
+            r#"{{"文":"{large}","b":[{{"z":null,"a":"\t\\\"\n"}},-0.0,18446744073709551615,true],"a":0.25}}"#
+        );
+        let canonical = format!(
+            r#"{{"a":0.25,"b":[{{"a":"\t\\\"\n","z":null}},-0.0,18446744073709551615,true],"文":"{large}"}}"#
+        );
+        let mut parsed: Value = serde_json::from_str(&input).unwrap();
+        let expected = sha256_hex(canonical.as_bytes());
+        assert_eq!(canonical_document_digest(&mut parsed).unwrap(), expected);
+        parsed["b"].as_array_mut().unwrap().swap(1, 2);
+        assert_ne!(canonical_document_digest(&mut parsed).unwrap(), expected);
     }
 
     fn state_with_sessions(count: usize, base_revision: i64) -> String {
