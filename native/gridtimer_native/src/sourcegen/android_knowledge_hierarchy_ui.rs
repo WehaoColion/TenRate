@@ -1779,21 +1779,47 @@ private data class KnowledgeDirectoryDragVisual(
     val heightPx: Int
 )
 
-// Keep the original spring on a dedicated platform RenderNode. Updating
-// Compose snapshot state once per sample submits the whole owner surface
-// faster than SwiftShader can consume it. SpringAnimation changes only the
-// identity View translation property, leaving directory layout stationary.
+// Keep the original critically damped spring on a dedicated platform
+// RenderNode. AndroidX SpringAnimation is driven from the UI thread and still
+// submits one owner frame for every sample. A ViewPropertyAnimator executes
+// translation on RenderThread; its PathInterpolator is the analytical response
+// of the same no-bounce, medium-stiffness spring, so the motion remains the same
+// while directory composition and the UI thread stay idle between navigation.
 private class KnowledgeDirectoryMotion(
     private val routeKey: String,
     private val initialOffset: Float
 ) {
     private var boundView: android.view.View? = null
     private var boundActive = false
-    private var animation: androidx.dynamicanimation.animation.SpringAnimation? = null
+    private var generation = 0L
+
+    companion object {
+        private const val SETTLE_MILLIS = 240L
+        private const val SPRING_SAMPLES = 32
+        private val criticallyDampedSpring: android.animation.TimeInterpolator by lazy {
+            check(androidx.dynamicanimation.animation.SpringForce.DAMPING_RATIO_NO_BOUNCY == 1f)
+            val omega = kotlin.math.sqrt(
+                androidx.dynamicanimation.animation.SpringForce.STIFFNESS_MEDIUM.toDouble()
+            )
+            val durationSeconds = SETTLE_MILLIS / 1000.0
+            val path = android.graphics.Path().apply {
+                moveTo(0f, 0f)
+                for (sample in 1 until SPRING_SAMPLES) {
+                    val fraction = sample.toFloat() / SPRING_SAMPLES
+                    val time = durationSeconds * fraction
+                    val remaining = (1.0 + omega * time) * kotlin.math.exp(-omega * time)
+                    lineTo(fraction, (1.0 - remaining).toFloat().coerceIn(0f, 1f))
+                }
+                lineTo(1f, 1f)
+            }
+            android.view.animation.PathInterpolator(path)
+        }
+    }
 
     fun bind(view: android.view.View, active: Boolean) {
         if (boundView === view && boundActive == active) return
-        animation?.cancel()
+        generation += 1
+        view.animate().cancel()
         boundView = view
         boundActive = active
         if (!active || initialOffset == 0f) {
@@ -1803,18 +1829,15 @@ private class KnowledgeDirectoryMotion(
         val start = {
             if (boundView === view) {
                 view.translationX = kotlin.math.round(view.width * initialOffset)
-                animation = androidx.dynamicanimation.animation.SpringAnimation(
-                    view,
-                    androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_X,
-                    0f
-                ).apply {
-                    spring = androidx.dynamicanimation.animation.SpringForce(0f).apply {
-                        dampingRatio = androidx.dynamicanimation.animation.SpringForce.DAMPING_RATIO_NO_BOUNCY
-                        stiffness = androidx.dynamicanimation.animation.SpringForce.STIFFNESS_MEDIUM
+                val ticket = ++generation
+                view.animate()
+                    .translationX(0f)
+                    .setDuration(SETTLE_MILLIS)
+                    .setInterpolator(criticallyDampedSpring)
+                    .withEndAction {
+                        if (boundView === view && generation == ticket) view.translationX = 0f
                     }
-                    addEndListener { _, _, _, _ -> if (boundView === view) view.translationX = 0f }
-                    start()
-                }
+                    .start()
             }
         }
         if (view.isLaidOut && view.width > 0) start()
@@ -1831,8 +1854,8 @@ private class KnowledgeDirectoryMotion(
 
     fun release(view: android.view.View) {
         if (boundView === view) {
-            animation?.cancel()
-            animation = null
+            generation += 1
+            view.animate().cancel()
             boundView = null
             boundActive = false
             view.translationX = 0f

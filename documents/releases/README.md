@@ -1,3 +1,5 @@
+[Android 3.0.3.65 将无回弹目录弹簧移入渲染线程](android/release_notes_v3.0.3.65.md)。
+
 [Android 3.0.3.64 目录独立渲染与计时环境光缓存](android/release_notes_v3.0.3.64.md)。
 
 [Android 3.0.3.63 按显示帧发布最新目录位置](android/release_notes_v3.0.3.63.md)。

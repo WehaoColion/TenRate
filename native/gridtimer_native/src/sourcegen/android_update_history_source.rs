@@ -1,3 +1,4 @@
+// v3.0.3.65 - Run the critically damped knowledge spring on the RenderThread.
 // v3.0.3.64 - Move knowledge motion to a platform RenderNode and retain the timer glow.
 // v3.0.3.63 - Present only the latest knowledge spring position at each display frame.
 // v3.0.3.33 - Guard game reminders when exact-alarm access is unavailable.
@@ -210,6 +211,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.65",
+        updatedAt = "",
+        summary = "目录弹簧由渲染线程直接推进",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "保留独立身份视图、原方向和百分之八初始位移；按无回弹、中等刚度的临界阻尼解析式生成弹簧插值路径，由平台 RenderThread 直接推进 RenderNode 位移。",
+            "目录 Compose 树和界面线程不再为弹簧逐帧提交位置；过期动画通过代次票据取消，退出时取消并复位。原字体、图标、层级、保存行为和16.7毫秒预算不变。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.64",
         updatedAt = "",
