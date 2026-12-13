@@ -1,3 +1,5 @@
+[Android 3.0.3.62 合并过期动效帧并保持弹簧时间](android/release_notes_v3.0.3.62.md)。
+
 [Android 3.0.3.61 有界渲染提交与工作台纹理收敛](android/release_notes_v3.0.3.61.md)。
 
 [Android 3.0.3.60 合并目录动效帧时钟](android/release_notes_v3.0.3.60.md)。

@@ -193,18 +193,22 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         .ok_or("Knowledge hierarchy CONTENTS terminator is missing")?;
     let contents = &source[start..end];
     if contents.contains("private class DirectoryCommitClock(")
+        || contents.contains("private class DirectoryCommitPipelineClock(")
+        || contents.contains("java.util.ArrayDeque<Ticket>")
         || contents.contains("withTimeoutOrNull(48L)") {
-        return Err("Use the bounded two-ticket directory commit pipeline; a one-ticket fence misses vsync and an unbounded producer floods the render queue".into());
+        return Err("Keep spring simulation independent from a commit-paced latest-frame presenter; blocking the spring misses vsync and queued tickets flood the render queue".into());
     }
     for required in [
-        "private class DirectoryCommitPipelineClock(",
-        "java.util.ArrayDeque<Ticket>(2)",
-        "if (pending.size < 2) return",
+        "private class DirectoryLatestFramePresenter(",
+        "kotlinx.coroutines.channels.ReceiveChannel<Float>",
+        "kotlinx.coroutines.channels.Channel.CONFLATED",
+        "animateTitle { positions.trySend(it) }",
+        "positions.close()",
         "kotlinx.coroutines.withTimeoutOrNull(34L)",
-        "clock.close()",
+        "registeredObserver.unregisterFrameCommitCallback(registeredCallback)",
     ] {
         if !contents.contains(required) {
-            return Err(format!("Directory motion must keep exactly two bounded commit tickets; missing {required}"));
+            return Err(format!("Directory motion must conflate stale spring samples behind one visible commit; missing {required}"));
         }
     }
     let motion = contents.split_once("private class KnowledgeDirectoryMotion(")
@@ -218,7 +222,7 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         return Err("Use the retained title layer in KnowledgeDirectoryMotion.titleLayer and avoid per-frame draw recording".into());
     }
     for required in [
-        "size.width * translation.value",
+        "size.width * presentedPosition.floatValue",
         "translation.animateTo(0f, spring(",
         "titleMotion = motion.titleLayer",
         "Row(modifier = titleMotion.fillMaxWidth(),",
@@ -725,14 +729,14 @@ mod tests {
             "    // Empty and singleton directories have exactly one possible visible order.",
             "    val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }\n    // Empty and singleton directories have exactly one possible visible order.");
         assert!(require_knowledge_motion_architecture(&stale_lifetime).unwrap_err().contains("permanently loading"));
-        let one_ticket = HIERARCHY_UI_SOURCE.replace(
-            "java.util.ArrayDeque<Ticket>(2)",
-            "java.util.ArrayDeque<Ticket>(1)");
-        assert!(require_knowledge_motion_architecture(&one_ticket).unwrap_err().contains("two bounded commit tickets"));
         let unbounded = HIERARCHY_UI_SOURCE.replace(
-            "if (pending.size < 2) return",
-            "return");
-        assert!(require_knowledge_motion_architecture(&unbounded).unwrap_err().contains("two bounded commit tickets"));
+            "kotlinx.coroutines.channels.Channel.CONFLATED",
+            "kotlinx.coroutines.channels.Channel.UNLIMITED");
+        assert!(require_knowledge_motion_architecture(&unbounded).unwrap_err().contains("conflate stale spring samples"));
+        let direct_render = HIERARCHY_UI_SOURCE.replace(
+            "size.width * presentedPosition.floatValue",
+            "size.width * translation.value");
+        assert!(require_knowledge_motion_architecture(&direct_render).is_err());
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(
