@@ -80,32 +80,50 @@ pub fn encode(
     raw: &[u8],
     mut put: impl FnMut(ChunkId, &[u8]) -> Result<(), ChunkError>,
 ) -> Result<Manifest, ChunkError> {
-    if raw.is_empty() || raw.len() > MAX_RAW_BYTES {
-        return Err(ChunkError::Length);
-    }
     let mut chunks = Vec::new();
-    let mut start = 0;
-    let mut hash = 0u64;
-    for (i, &byte) in raw.iter().enumerate() {
-        hash = hash.wrapping_shl(1).wrapping_add(GEAR_TABLE[usize::from(byte)]);
-        let len = i + 1 - start;
-        if len == MAX_CHUNK
-            || (len >= MIN_CHUNK && hash & BOUNDARY_MASK == 0)
-            || i + 1 == raw.len()
-        {
-            let part = &raw[start..i + 1];
-            let id = sha256(part);
-            put(id, part)?;
-            chunks.push(id);
-            start = i + 1;
-            hash = 0;
-        }
-    }
+    visit_chunks(raw, |id, part| {
+        chunks.try_reserve(1).map_err(|_| ChunkError::Storage)?;
+        put(id, part)?;
+        chunks.push(id);
+        Ok(())
+    })?;
     Ok(Manifest {
         raw_bytes: raw.len(),
         raw_digest: sha256(raw),
         chunks,
     })
+}
+
+fn visit_chunks(
+    raw: &[u8],
+    mut put: impl FnMut(ChunkId, &[u8]) -> Result<(), ChunkError>,
+) -> Result<(), ChunkError> {
+    if raw.is_empty() || raw.len() > MAX_RAW_BYTES {
+        return Err(ChunkError::Length);
+    }
+    // Each shift removes one bit of influence. By the first permitted
+    // boundary only the last nine bytes can affect the low nine bits.
+    // SHA-256 still covers all bytes, including the skipped prefix.
+    const WINDOW: usize = BOUNDARY_MASK.ilog2() as usize + 1;
+    let mut remaining = raw;
+    while !remaining.is_empty() {
+        let limit = remaining.len().min(MAX_CHUNK);
+        let mut size = limit;
+        if limit > MIN_CHUNK {
+            let mut hash = 0u64;
+            for (i, &byte) in remaining[..limit].iter().enumerate().skip(MIN_CHUNK - WINDOW) {
+                hash = hash.wrapping_shl(1).wrapping_add(GEAR_TABLE[usize::from(byte)]);
+                if i + 1 >= MIN_CHUNK && hash & BOUNDARY_MASK == 0 {
+                    size = i + 1;
+                    break;
+                }
+            }
+        }
+        let (part, rest) = remaining.split_at(size);
+        put(sha256(part), part)?;
+        remaining = rest;
+    }
+    Ok(())
 }
 
 /// Verify every fetched chunk and the complete original byte sequence. No
@@ -274,22 +292,25 @@ pub fn authenticated_chunk_plan(
 ) -> Option<Vec<u8>> {
     if raw.is_empty() || raw.len() > MAX_RAW_BYTES || envelope.len() != 64
         || crate::android_snapshot_verifier::snapshot_table(prefix, supported) != Some("snapshot_history")
-        || !crate::android_snapshot_verifier::verify_snapshot(raw, prefix, expected, envelope, supported)
     {
         return None;
     }
-    // Fill the fixed header after encoding. Keep only one plan buffer rather
-    // than allocating and copying a second complete list of chunk records.
+    let (raw, digest) = crate::android_snapshot_verifier::check_snapshot(
+        raw, prefix, expected, envelope, supported,
+    )?.into_parts();
+    // Emit the wire records directly. No parallel Vec<ChunkId> or second
+    // payload digest is needed while the verified slice is borrowed.
     let mut plan = vec![0u8; 40];
-    let manifest = encode(raw, |id, part| {
+    visit_chunks(raw, |id, part| {
         plan.try_reserve(34).map_err(|_| ChunkError::Storage)?;
         plan.extend_from_slice(&(part.len() as u16).to_le_bytes());
         plan.extend_from_slice(&id);
         Ok(())
     }).ok()?;
-    plan[..4].copy_from_slice(&(manifest.raw_bytes as u32).to_le_bytes());
-    plan[4..36].copy_from_slice(&manifest.raw_digest);
-    plan[36..40].copy_from_slice(&(manifest.chunks.len() as u32).to_le_bytes());
+    let count = (plan.len() - 40) / 34;
+    plan[..4].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+    plan[4..36].copy_from_slice(&digest);
+    plan[36..40].copy_from_slice(&(count as u32).to_le_bytes());
     Some(plan)
 }
 
@@ -450,6 +471,33 @@ mod tests {
         });
         assert_eq!(result, Err(ChunkError::Length));
         assert_eq!(reads, 1);
+    }
+
+    #[test]
+    fn chunk_boundaries_match_the_original_on_disk_format() {
+        let mut seed = 123u64;
+        let bytes: Vec<u8> = (0..262144).map(|_| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 56) as u8
+        }).collect();
+        for len in [1, 255, 256, 257, 2047, 2048, 2049, bytes.len()] {
+            let raw = &bytes[..len];
+            // Reference the original full rolling hash, including the prefix.
+            let mut hash = 0u64;
+            let mut start = 0;
+            let mut expected = Vec::new();
+            for (i, &byte) in raw.iter().enumerate() {
+                hash = (hash << 1).wrapping_add(gear(byte));
+                let size = i + 1 - start;
+                if size == 2048 || (size >= 256 && hash & 511 == 0) || i + 1 == len {
+                    expected.push(sha256(&raw[start..=i]));
+                    hash = 0;
+                    start = i + 1;
+                }
+            }
+            let actual = encode(raw, |_, _| Ok(())).unwrap();
+            assert_eq!(actual.chunks, expected);
+        }
     }
 
     #[test]

@@ -182,7 +182,7 @@
 // v2.22.41 Android - Protect newer note generations during privacy cleanup.
 // v2.22.39 - Complete Windows usability, save feedback, and release acceptance.
 
-pub const WINDOWS_APP_VERSION: &str = "1.1.0.15";
+pub const WINDOWS_APP_VERSION: &str = "1.1.0.16";
 pub const SYNC_SUPERVISOR_MUTEX_NAME: &str = r"Local\GridTimerSyncSupervisor-v1";
 #[path = "android_release_identity.rs"]
 pub mod android_release_identity;
@@ -217,9 +217,9 @@ pub const PRODUCT: ProductIdentity = ProductIdentity {
     runtime_log_dir: "GridTimerClientRuntime",
 };
 
-pub const WINDOWS_CLIENT_TITLE: &str = "十倍率 Windows v1.1.0.15";
-pub const SYNC_LAUNCHER_FILE_NAME: &str = "grid_timer_sync_launcher_v1.1.0.15.exe";
-pub const SYNC_SERVER_FILE_NAME: &str = "grid_timer_sync_server_v1.1.0.15.exe";
+pub const WINDOWS_CLIENT_TITLE: &str = "十倍率 Windows v1.1.0.16";
+pub const SYNC_LAUNCHER_FILE_NAME: &str = "grid_timer_sync_launcher_v1.1.0.16.exe";
+pub const SYNC_SERVER_FILE_NAME: &str = "grid_timer_sync_server_v1.1.0.16.exe";
 pub const RELEASE_MANIFEST_FILE_NAME: &str = "release_manifest.json";
 
 pub const BUILD_GIT_COMMIT: &str = match option_env!("GRIDTIMER_GIT_COMMIT") {

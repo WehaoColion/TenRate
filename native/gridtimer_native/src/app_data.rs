@@ -1119,20 +1119,13 @@ fn classify_and_normalize_app_data_from_value(
         return (AppDataJsonCompatibility::CurrentUnknown, None);
     }
 
-    let mut unknown_field = false;
-    let mut deserializer = serde_json::Deserializer::from_str(raw);
-    let parsed: Result<AppData, _> =
-        serde_ignored::deserialize(&mut deserializer, |_| unknown_field = true);
-    let Some(mut data) = parsed.ok() else {
+    let Some((mut data, unknown_field)) = decode_workspace_tokens(raw) else {
         return if schema_version == i128::from(APP_DATA_SCHEMA_VERSION) {
             (AppDataJsonCompatibility::CurrentUnknown, None)
         } else {
             (AppDataJsonCompatibility::Invalid, None)
         };
     };
-    if deserializer.end().is_err() {
-        return (AppDataJsonCompatibility::Invalid, None);
-    }
     if schema_version == i128::from(APP_DATA_SCHEMA_VERSION) && unknown_field {
         return (AppDataJsonCompatibility::CurrentUnknown, None);
     }
@@ -1151,6 +1144,7 @@ fn classify_and_normalize_app_data_from_value(
     }
 }
 
+#[cfg(test)]
 fn repair_legacy_note_revision_kinds(data: &mut AppData, raw: &str) {
     let Ok(input) = serde_json::from_str::<serde_json::Value>(raw) else {
         return;
@@ -1158,14 +1152,28 @@ fn repair_legacy_note_revision_kinds(data: &mut AppData, raw: &str) {
     repair_legacy_note_revision_kinds_from_value(data, &input);
 }
 
+// Legacy repair has always used the first raw object for a duplicate ID.
+// Keep missing IDs distinct from explicit empty IDs, and never clone bodies.
+fn first_by_id(rows: &[serde_json::Value]) -> HashMap<&str, &serde_json::Value> {
+    let mut index = HashMap::with_capacity(rows.len());
+    for row in rows {
+        if let Some(id) = row.get("id").and_then(serde_json::Value::as_str) {
+            index.entry(id).or_insert(row);
+        }
+    }
+    index
+}
+
 fn repair_legacy_note_revision_kinds_from_value(data: &mut AppData, input: &serde_json::Value) {
+    if data.notes.iter().all(|note| note.revisions.is_empty()) {
+        return;
+    }
     let Some(raw_notes) = input.get("notes").and_then(serde_json::Value::as_array) else {
         return;
     };
-    for note in &mut data.notes {
-        let Some(raw_note) = raw_notes.iter().find(|raw_note| {
-            raw_note.get("id").and_then(serde_json::Value::as_str) == Some(note.id.as_str())
-        }) else {
+    let notes = first_by_id(raw_notes);
+    for note in data.notes.iter_mut().filter(|note| !note.revisions.is_empty()) {
+        let Some(raw_note) = notes.get(note.id.as_str()) else {
             continue;
         };
         let Some(raw_revisions) = raw_note
@@ -1174,15 +1182,13 @@ fn repair_legacy_note_revision_kinds_from_value(data: &mut AppData, input: &serd
         else {
             continue;
         };
+        let revisions = first_by_id(raw_revisions);
         for (index, revision) in note.revisions.iter_mut().enumerate() {
-            let raw_revision = raw_revisions
-                .iter()
-                .find(|raw_revision| {
-                    !revision.id.is_empty()
-                        && raw_revision.get("id").and_then(serde_json::Value::as_str)
-                            == Some(revision.id.as_str())
-                })
-                .or_else(|| raw_revisions.get(index));
+            let raw_revision = if revision.id.is_empty() {
+                raw_revisions.get(index)
+            } else {
+                revisions.get(revision.id.as_str()).copied().or_else(|| raw_revisions.get(index))
+            };
             let kind_was_explicit = raw_revision
                 .and_then(|raw_revision| raw_revision.get("kind"))
                 .and_then(serde_json::Value::as_str)
@@ -1194,17 +1200,50 @@ fn repair_legacy_note_revision_kinds_from_value(data: &mut AppData, input: &serd
     }
 }
 
-fn parse_app_data_for_mutation(raw: &str, now: i64) -> Option<AppData> {
-    match app_data_json_compatibility(raw, now) {
-        AppDataJsonCompatibility::LegacyMigratable | AppDataJsonCompatibility::CurrentKnown => {
-            let mut data = serde_json::from_str::<AppData>(raw).ok()?;
-            repair_legacy_note_revision_kinds(&mut data, raw);
-            data.sanitized(now)
-        }
-        AppDataJsonCompatibility::CurrentUnknown
-        | AppDataJsonCompatibility::Future
-        | AppDataJsonCompatibility::Invalid => None,
+fn decode_workspace_tokens(raw: &str) -> Option<(AppData, bool)> {
+    // Decoding a map first would hide duplicate known fields. Struct decoding
+    // also accepts sequences, so require the original root to be an object.
+    if !raw.trim_start().starts_with('{') {
+        return None;
     }
+    let mut unknown = false;
+    let mut tokens = serde_json::Deserializer::from_str(raw);
+    let data = serde_ignored::deserialize(&mut tokens, |_| unknown = true).ok()?;
+    tokens.end().ok()?;
+    Some((data, unknown))
+}
+
+#[derive(Deserialize)]
+struct MoneyEvidence {
+    #[serde(rename = "financeProfile")]
+    profile: Option<serde_json::Value>,
+}
+
+fn parse_app_data_for_mutation(raw: &str, now: i64) -> Option<AppData> {
+    let (mut data, unknown) = decode_workspace_tokens(raw)?;
+    if data.schema_version > APP_DATA_SCHEMA_VERSION
+        || (data.schema_version == APP_DATA_SCHEMA_VERSION && unknown)
+    {
+        return None;
+    }
+    if data.schema_version != APP_DATA_SCHEMA_VERSION
+        || data.notes.iter().any(|note| !note.revisions.is_empty())
+    {
+        let input = serde_json::from_str(raw).ok()?;
+        crate::finance_precision_guard::validate_app_data(&input).ok()?;
+        repair_legacy_note_revision_kinds_from_value(&mut data, &input);
+    } else {
+        // Presence of a raw money field matters, including the difference
+        // between a missing whole-yuan amount and its typed default of zero.
+        // All other fields already passed strict typed decoding above.
+        let evidence: MoneyEvidence = serde_json::from_str(raw).ok()?;
+        if let Some(profile) = evidence.profile {
+            crate::finance_precision_guard::validate_profile(&profile).ok()?;
+        }
+    }
+    let data = data.sanitized(now)?;
+    serde_json::to_writer(std::io::sink(), &data).ok()?;
+    Some(data)
 }
 
 pub fn unsupported_future_app_data_schema(raw: &str) -> Option<i32> {
@@ -1308,15 +1347,11 @@ pub fn upsert_note_app_data_json_typed(raw: &str, note_json: &str, now: i64) -> 
     if note.id.is_empty() {
         return NoteUpsertResult::Rejected(NoteUpsertRejectionReason::InvalidMutation);
     }
-    let existing = data
-        .notes
-        .iter()
-        .find(|existing| existing.id == note.id)
-        .cloned();
-    if validate_note_protection_state_transition(existing.as_ref(), &note).is_none() {
+    let existing = data.notes.iter().find(|existing| existing.id == note.id);
+    if validate_note_protection_state_transition(existing, &note).is_none() {
         return NoteUpsertResult::Rejected(NoteUpsertRejectionReason::ProtectionStateConflict);
     }
-    let Some(normalized) = normalize_note_for_save(&data, note, existing.as_ref(), now) else {
+    let Some(normalized) = normalize_note_for_save(&data, note, existing, now) else {
         return NoteUpsertResult::Rejected(NoteUpsertRejectionReason::InvalidMutation);
     };
     data.notes.retain(|note| note.id != normalized.id);
@@ -1743,32 +1778,9 @@ pub fn prepare_desktop_timer_mutation(
     mutation_time: i64,
     save_time: i64,
 ) -> Option<PreparedDesktopTimerMutation> {
-    // Deserialize the original token stream, not a Value round-trip: duplicate
-    // known fields must remain invalid, including duplicates in nested data.
-    // Struct deserialization also accepts arrays, so require the original
-    // object shape that the public compatibility check requires.
-    if !raw.trim_start().starts_with('{') {
-        return None;
-    }
-    let mut unknown_field = false;
-    let mut deserializer = serde_json::Deserializer::from_str(raw);
-    let mut data: AppData =
-        serde_ignored::deserialize(&mut deserializer, |_| unknown_field = true).ok()?;
-    deserializer.end().ok()?;
-    if data.schema_version > APP_DATA_SCHEMA_VERSION
-        || (data.schema_version == APP_DATA_SCHEMA_VERSION && unknown_field)
-    {
-        return None;
-    }
-    // Preserve legacy revision-kind repair and both normalization boundaries.
-    // Compatibility's discarded normalized serialization is unnecessary: this
-    // exact typed value must itself pass the same normalizer before mutation.
-    // The repair only writes revision kinds. With no typed revisions it is a
-    // no-op, so avoid reparsing unrelated note bodies into a second JSON tree.
-    if data.notes.iter().any(|note| !note.revisions.is_empty()) {
-        repair_legacy_note_revision_kinds(&mut data, raw);
-    }
-    let data = data.sanitized(mutation_time)?;
+    // Timer writes persist the entire workspace, including unrelated money.
+    // Use the same precision and schema barriers as every other mutation.
+    let data = parse_app_data_for_mutation(raw, mutation_time)?;
     let data = match mutation {
         DesktopTimerMutation::Start(slot_id) => start_slot_app_data(data, slot_id, mutation_time),
         DesktopTimerMutation::Pause(slot_ids) => {
@@ -3196,11 +3208,13 @@ impl AppData {
             |session| &session.id,
             |session, id| session.id = id,
         );
-        sessions = distinct_by_latest(
-            sessions,
-            |session| session.id.clone(),
-            session_revision_epoch_millis,
-        );
+        if !unique_ids(&sessions, |session| &session.id) {
+            sessions = distinct_by_latest(
+                sessions,
+                |session| session.id.clone(),
+                session_revision_epoch_millis,
+            );
+        }
         sessions.retain(|session| {
             record_is_newer_than_tombstone(
                 &tombstone_index,
@@ -5433,6 +5447,14 @@ fn is_attribute_name_char_for_app_data(value: u8) -> bool {
 }
 
 fn merge_duplicate_notes(notes: Vec<NoteEntry>) -> Option<Vec<NoteEntry>> {
+    // A normal workspace has one record per ID. Keep its existing buffer.
+    // On a collision, resolve the complete group including all key generations.
+    if unique_ids(&notes, |note| &note.id) {
+        for note in &notes {
+            effective_note_protection_state_revision(note)?;
+        }
+        return Some(notes);
+    }
     let mut groups = HashMap::<String, Vec<NoteEntry>>::new();
     let mut ordered_ids = Vec::<String>::new();
     for note in notes {
@@ -5931,6 +5953,11 @@ fn note_current_content_equal(left: &NoteEntry, right: &NoteEntry) -> bool {
         && left.encryption == right.encryption
         && left.protection_state_revision == right.protection_state_revision
         && left.deleted_at_epoch_millis == right.deleted_at_epoch_millis
+}
+
+fn unique_ids<T>(values: &[T], id: impl Fn(&T) -> &str) -> bool {
+    let mut seen = HashSet::with_capacity(values.len());
+    values.iter().all(|value| seen.insert(id(value)))
 }
 
 fn distinct_by_latest<T, K>(
@@ -9982,6 +10009,9 @@ mod desktop_prepared_timer_tests {
     #[test]
     fn desktop_prepared_timer_rejects_future_unknown_duplicate_and_corrupt_data() {
         for raw in [
+            r#"{"schemaVersion":15,"financeProfile":{"dailyLedgers":{"2026-01-01":{"incomes":[{"amount":3,"amountMinor":999}]}}}}"#.into(),
+            r#"{"schemaVersion":15,"financeProfile":{"cashReserve":50,"legacyAmountMinor":{"cashReserve":7500}}}"#.into(),
+            r#"{"schemaVersion":14,"financeProfile":{"calculationMoneyUnit":"minor"}}"#.into(),
             json!({"schemaVersion": APP_DATA_SCHEMA_VERSION + 1}).to_string(),
             json!({"schemaVersion": APP_DATA_SCHEMA_VERSION, "futureField": true}).to_string(),
             json!({"schemaVersion": APP_DATA_SCHEMA_VERSION, "slots": [{"id": 1, "futureField": 1}]}).to_string(),
@@ -10003,6 +10033,41 @@ mod desktop_prepared_timer_tests {
 mod reused_value_compatibility_tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn legacy_repair_preserves_first_match_and_unnamed_revision_positions() {
+        let raw = json!({"notes":[
+            {"id":"shared","kind":"DOCUMENT","revisions":[
+                {"id":"x"}, {"id":"x","kind":"STICKY"}, {"kind":"STICKY"}, {}
+            ]},
+            {"id":"shared","kind":"DOCUMENT","revisions":[{"id":"x","kind":"STICKY"}]},
+            {"id":"other","kind":"DOCUMENT","revisions":[{"id":"x","kind":"STICKY"}]}
+        ]});
+        let mut data: AppData = serde_json::from_value(raw.clone()).unwrap();
+        repair_legacy_note_revision_kinds_from_value(&mut data, &raw);
+        use NoteEntryKind::{Document, Sticky};
+        assert_eq!(data.notes[0].revisions.iter().map(|r| &r.kind).collect::<Vec<_>>(),
+                   [&Document, &Document, &Sticky, &Document]);
+        assert_eq!(data.notes[1].revisions[0].kind, Document);
+        assert_eq!(data.notes[2].revisions[0].kind, Sticky);
+    }
+
+    #[test]
+    fn timer_and_note_writes_reject_inconsistent_finance_before_normalizing() {
+        for raw in [
+            r#"{"schemaVersion":15,"financeProfile":{"cashReserve":3,"legacyAmountMinor":{"cashReserve":405}}}"#,
+            r#"{"schemaVersion":15,"financeProfile":{"legacyAmountMinor":{"cashReserve":50}}}"#,
+            r#"{"schemaVersion":15,"financeProfile":{"calculationMoneyUnit":null}}"#,
+            r#"{"schemaVersion":15,"financeProfile":null}"#,
+        ] {
+            assert!(start_slot_app_data_json(raw, 1, 100).is_none());
+            assert!(upsert_note_app_data_json(raw, r#"{"id":"a"}"#, 100).is_none());
+        }
+        let raw = r#"{"schemaVersion":15,"financeProfile":{"cashReserve":3,"legacyAmountMinor":{"cashReserve":305}}}"#;
+        let saved = upsert_note_app_data_json(raw, r#"{"id":"a"}"#, 100).unwrap();
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["financeProfile"]["legacyAmountMinor"]["cashReserve"], 305);
+    }
 
     #[test]
     fn reused_value_compatibility_preserves_schema_shape_and_duplicate_guards() {

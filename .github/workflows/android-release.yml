@@ -551,9 +551,17 @@ jobs:
           retention-days: 21
 
   publish-signed-test-candidate:
-    name: Publish signed Android test APK (acceptance independently tracked)
+    name: Publish signed Android test APK after device acceptance
     if: github.ref != 'refs/heads/main'
-    needs: release
+    needs:
+      - release
+      - history-reclaim-extreme
+      - knowledge-save-emulator
+      - storage-growth-emulator
+      - knowledge-motion-emulator
+      - game-work-mode-emulator
+      - ai-conversation-emulator
+      - localization-emulator
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

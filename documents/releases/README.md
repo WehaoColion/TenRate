@@ -1,3 +1,5 @@
+[Android 3.0.3.52 减少工作区校验和历史快照处理的重复计算](android/release_notes_v3.0.3.52.md)。
+
 [Android 3.0.3.51 优化顺序导入计时记录和工作台滑动绘制](android/release_notes_v3.0.3.51.md)。
 
 [Android 3.0.3.50 减少按时间先后导入计时历史时的重复搬移](android/release_notes_v3.0.3.50.md)。
@@ -264,6 +266,7 @@ Android 2.13.5.12 知识模块拟物材质、资料柜视觉与模拟器验收�
 Android 2.13.5.11 知识模块统一动效、画布镜头及模拟器验收候选：[说明](android/release_notes_v2.13.5.11.md)。
 Android 2.13.5.9 AI 多轮问答本机加密历史、整段知识页收录及追加候选：[说明](android/release_notes_v2.13.5.9.md)。
 Android 2.13.5.8 知识模块工作空间视觉与操作层级优化候选：[说明](android/release_notes_v2.13.5.8.md)。
+Windows 1.1.0.16 计时写入校验与历史兼容候选：[说明](windows/release_notes_windows_v1.1.0.16.md)。
 Windows 1.1.0.15 画布空间、风控工具和状态反馈优化候选：[说明](windows/release_notes_windows_v1.1.0.15.md)。
 Windows 1.1.0.14 画布安全与目录功能候选：[说明](windows/release_notes_windows_v1.1.0.14.md)。
 Windows 1.1.0.13 客户款项更正、AI 选图预览与画布总览候选：[说明](windows/release_notes_windows_v1.1.0.13.md)。

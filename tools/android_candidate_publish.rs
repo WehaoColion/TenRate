@@ -84,7 +84,7 @@ fn publish() -> Result<(), String> {
         let err = format!("{}{}", String::from_utf8_lossy(&old.stdout), String::from_utf8_lossy(&old.stderr));
         if !err.to_lowercase().contains("not found") { return Err(err); }
         let title = format!("Android {version} candidate {}", &commit[..12]);
-        let notes = format!("Signed candidate APK from commit {commit}. SHA256: {digest}. Emulator acceptance is independently reported in the build workflow.");
+        let notes = format!("Signed candidate APK from commit {commit}. SHA256: {digest}. The required emulator jobs passed for this build. See the workflow for coverage.");
         checked(&repo, &[
             "release", "create", &tag,
             apk.to_str().ok_or("non-UTF-8 apk path")?,
