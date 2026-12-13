@@ -206,9 +206,11 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     for required in [
         "private class KnowledgeIdentityHost(",
         "private fun knowledgeIdentityComposeView(",
-        "androidx.dynamicanimation.animation.SpringAnimation(",
-        "androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_X",
-        "DAMPING_RATIO_NO_BOUNCY",
+        "view.animate()",
+        ".translationX(0f)",
+        "android.view.animation.PathInterpolator(path)",
+        "SPRING_SAMPLES = 32",
+        "DAMPING_RATIO_NO_BOUNCY == 1f",
         "STIFFNESS_MEDIUM",
         "KnowledgeAnimatedIdentityRow(",
         "motion.bind(view, active)",
@@ -223,7 +225,8 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         .ok_or("Keep the knowledge title drawing in KnowledgeDirectoryMotion")?;
     if motion.contains("Modifier.graphicsLayer")
         || motion.contains("MutableFloatState")
-        || motion.contains("Animatable(") {
+        || motion.contains("Animatable(")
+        || motion.contains("SpringAnimation(") {
         return Err("Do not drive directory motion through Compose snapshots or a Compose graphicsLayer; bind the platform spring directly to the identity View".into());
     }
     for required in [
@@ -711,8 +714,8 @@ mod tests {
         let error = require_knowledge_motion_architecture(&historical).unwrap_err();
         assert!(error.contains("platform RenderNode"));
         let compose_animation = HIERARCHY_UI_SOURCE.replace(
-            "androidx.dynamicanimation.animation.SpringAnimation(",
-            "Animatable(");
+            "android.view.animation.PathInterpolator(path)",
+            "Animatable(path)");
         assert!(require_knowledge_motion_architecture(&compose_animation).is_err());
         let remount = HIERARCHY_UI_SOURCE.replace(
             "        KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,",
@@ -729,8 +732,8 @@ mod tests {
             "private val stale = kotlinx.coroutines.channels.Channel<Float>(kotlinx.coroutines.channels.Channel.UNLIMITED)\nprivate class KnowledgeDirectoryMotion(");
         assert!(require_knowledge_motion_architecture(&unbounded).unwrap_err().contains("platform RenderNode"));
         let direct_render = HIERARCHY_UI_SOURCE.replace(
-            "private var animation: androidx.dynamicanimation.animation.SpringAnimation? = null",
-            "private val animation = Animatable(0f)");
+            "view.animate()",
+            "Animatable(0f)");
         assert!(require_knowledge_motion_architecture(&direct_render).is_err());
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.

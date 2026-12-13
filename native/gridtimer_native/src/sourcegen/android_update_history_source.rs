@@ -1,3 +1,4 @@
+// v3.0.3.65 - Run the critically damped knowledge spring on the RenderThread.
 // v3.0.3.64 - Move knowledge motion to a platform RenderNode and retain the timer glow.
 // v3.0.3.63 - Present only the latest knowledge spring position at each display frame.
 // v3.0.3.33 - Guard game reminders when exact-alarm access is unavailable.
