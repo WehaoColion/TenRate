@@ -997,10 +997,14 @@ fn sticky_body_text(xml: &str) -> Option<String> {
 
 fn type_sticky_row(row: &str) -> Result<(), String> {
     let stable = ImeStableText::new(row).map_err(str::to_owned)?;
-    for chunk in stable.chunks(10).map_err(str::to_owned)? {
-        cmd(&["shell", "input", "text", chunk])?;
-        sleep(Duration::from_millis(60));
-    }
+    // Keep the exact authored pressure payload on the physical key path. The
+    // text subcommand can acknowledge a chunk before a busy IME has consumed
+    // every byte, which produced a real 126/125-byte pre-version mismatch.
+    // One synchronous key burst preserves order and still fails closed on the
+    // row-level UI comparison below. Never repair or retry missing input.
+    let command = stable.physical_keyevent_command();
+    cmd(&["shell", &command])?;
+    sleep(Duration::from_millis(60));
     Ok(())
 }
 
