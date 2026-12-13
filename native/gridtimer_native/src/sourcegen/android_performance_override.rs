@@ -70,6 +70,40 @@ fn replace_section(
 fn render_screen(base: &str) -> Result<String, String> {
     let mut rendered = base.to_string();
 
+    // Ordinary timer cards have no exterior shadow or blend operation that
+    // requires texture isolation. Offscreen forced every visible card through
+    // an extra GPU render target and dominated render-queue time while the
+    // workboard was moving. Keep drag properties on the existing RenderNode.
+    replace_once(
+        &mut rendered,
+        r#"    gridState: LazyGridState? = null,
+"#,
+        "",
+        "unused timer-tile scroll state",
+    )?;
+    replace_once(
+        &mut rendered,
+        r#"                    slot = slot,
+                    gridState = gridState,
+                    clock = boardClock,"#,
+        r#"                    slot = slot,
+                    clock = boardClock,"#,
+        "timer-tile scroll state call",
+    )?;
+    replace_once(
+        &mut rendered,
+        r#"            // Read scroll state in the layer, never on each grid offset in composition.
+            // The floating drag copy has no grid owner and keeps its exterior shadow.
+            compositingStrategy = if (!isDragging && !isHiddenPlaceholder &&
+                (!isRunning || gridState?.isScrollInProgress == true))
+                androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+            else androidx.compose.ui.graphics.CompositingStrategy.Auto"#,
+        r#"            // Translation, scale and alpha are RenderNode properties.
+            // Avoid an extra offscreen texture for every visible timer card.
+            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto"#,
+        "direct timer-tile render path",
+    )?;
+
     // Knowledge covers the backdrop. The board uses an opaque fill so a tick
     // or a scroll does not blend three screen-sized gradients.
     replace_once(
