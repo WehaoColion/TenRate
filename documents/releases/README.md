@@ -1,3 +1,5 @@
+[Android 3.0.3.54 减少工作台和知识目录渲染排队](android/release_notes_v3.0.3.54.md)。
+
 [Android 3.0.3.53 按附件编号核对图片删除记录](android/release_notes_v3.0.3.53.md)。
 
 [Android 3.0.3.52 减少工作区校验和历史快照处理的重复计算](android/release_notes_v3.0.3.52.md)。
