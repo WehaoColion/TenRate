@@ -600,7 +600,7 @@ fn privacy_document(raw: &str) -> DesktopStateStoreResult<Value> {
     // The bounded cache contains semantic metadata, never document plaintext.
     // Its key hashes the bytes supplied here; row/owner integrity decisions
     // remain uncached. Saves already need this same strict analysis.
-    analyze_app_data_json_with_value(raw, 0).map(|(_, value)| value)
+    analyze_app_data_json_with_value(raw, 0).map(|document| document.value)
 }
 
 pub(super) fn create_privacy_schema(connection: &Connection) -> DesktopStateStoreResult<()> {
@@ -689,12 +689,26 @@ pub(super) fn prepare_privacy_transition<'transaction>(
     owner: &str,
     incoming: &str,
 ) -> DesktopStateStoreResult<PreparedPrivacyTransition<'transaction>> {
+    let document = analyze_app_data_json_with_value(incoming, 0)?;
+    prepare_analyzed_transition(connection, owner, document).map(|(transition, _)| transition)
+}
+
+pub(super) fn prepare_analyzed_transition<'transaction, 'input>(
+    connection: &'transaction Connection,
+    owner: &str,
+    document: AnalyzedDocument<'input>,
+) -> DesktopStateStoreResult<(
+    PreparedPrivacyTransition<'transaction>,
+    AnalyzedSnapshot<'input>,
+)> {
     let (previous, _) = read_privacy_policy(connection, owner)?;
     let mut policy = previous.clone();
-    // Strictly parse the exact incoming bytes once for this operation. The
-    // document stays on this stack and never enters the shared metadata cache.
-    // Both fence observation and restoration checks consume this same value.
-    let mut value = privacy_document(incoming)?;
+    // Both fences must observe the current transaction's policy. Only the
+    // strictly decoded input can be prepared before the writer reservation.
+    let AnalyzedDocument {
+        snapshot,
+        mut value,
+    } = document;
     policy.observe_document(&value)?;
     let behind_note_barrier = policy.redact_document(&mut value)?;
     let behind_attachment_barrier = !behind_note_barrier
@@ -709,12 +723,13 @@ pub(super) fn prepare_privacy_transition<'transaction>(
             "incoming snapshot would restore content behind a note privacy barrier",
         ));
     }
-    Ok(PreparedPrivacyTransition {
+    let transition = PreparedPrivacyTransition {
         connection,
         owner: owner.to_owned(),
         previous,
         prospective: policy,
-    })
+    };
+    Ok((transition, snapshot))
 }
 
 impl PreparedPrivacyTransition<'_> {
