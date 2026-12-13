@@ -1918,7 +1918,6 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val latestScope by rememberUpdatedState(directoryScope)
     val latestFreshScope by rememberUpdatedState(currentScope)
     val latestInteractive by rememberUpdatedState(active && !busy)
-    val callbacksAlive = remember(workerScope) { java.util.concurrent.atomic.AtomicBoolean(true) }
     // Empty and singleton directories have exactly one possible visible order.
     // A cardinality transition back to multiple children must acquire a fresh
     // durable order before any drag or accessibility reorder can be admitted.
@@ -1947,7 +1946,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val hysteresisPx = with(density) { 5.dp.toPx() }
 
     fun freshScope(): KnowledgeDirectoryOrderScope? = latestFreshScope()?.takeIf {
-        callbacksAlive.get() && latestInteractive && it.workspaceKey == workspace && it.parentId == parentId
+        latestInteractive && it.workspaceKey == workspace && it.parentId == parentId
     }
     fun stopAutoScroll() {
         autoScrollGeneration++
@@ -1961,7 +1960,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         previewIds = null
     }
     fun navigation(action: () -> Unit) {
-        if (!callbacksAlive.get() || !latestInteractive || saving || freshScope() == null) return
+        if (!latestInteractive || saving || freshScope() == null) return
         cancelDrag()
         action()
     }
@@ -1977,7 +1976,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) { false }
-            if (!callbacksAlive.get()) return@launch
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             saving = false
             pendingIds = null
             val stillHere = freshScope()
@@ -2004,9 +2003,9 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         val visual = dragging ?: return
         // Preview uses the current projection; begin/drop/write independently read authoritative state.
         val current = latestScope
-        if (!callbacksAlive.get() || !latestInteractive || !visual.session.expectedScope.isSameSnapshot(current)) {
+        if (!latestInteractive || !visual.session.expectedScope.isSameSnapshot(current)) {
             cancelDrag()
-            if (callbacksAlive.get()) orderMessage = "目录内容或权限已变化，请重新拖动。"
+            orderMessage = "目录内容或权限已变化，请重新拖动。"
             return
         }
         val ids = visual.session.previewIds
@@ -2048,7 +2047,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             try {
                 while (isActive) {
                     val current = dragging ?: break
-                    if (!callbacksAlive.get() || !latestInteractive ||
+                    if (!latestInteractive ||
                         !current.session.expectedScope.isSameSnapshot(latestScope)) { cancelDrag(); break }
                     val step = autoScrollStep(current.pointerY)
                     if (step == 0f) break
@@ -2094,29 +2093,32 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         return true
     }
 
-    DisposableEffect(callbacksAlive) {
+    DisposableEffect(workerScope) {
         onDispose {
-            callbacksAlive.set(false)
             dragging?.session?.cancel()
             autoScrollJob?.cancel()
             handleBounds.clear()
         }
     }
-    LaunchedEffect(callbacksAlive, needsStoredOrder, reload) {
-        if (!needsStoredOrder) return@LaunchedEffect
+    LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {
+        if (!needsStoredOrder) {
+            loaded = true
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         try {
             val stored = KnowledgeDirectoryOrderStore.load(context, workspace, parentId)
-            if (callbacksAlive.get()) { savedIds = stored; loaded = true }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            savedIds = stored
+            loaded = true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            if (callbacksAlive.get()) {
-                loaded = false
-                orderMessage = "无法读取本机目录顺序，请重试。"
-            }
+            loaded = false
+            orderMessage = "无法读取本机目录顺序，请重试。"
         } finally {
-            if (callbacksAlive.get()) loading = false
+            loading = false
         }
     }
     LaunchedEffect(directoryScope, active, busy) {
@@ -2131,7 +2133,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val navigationEnabled = active && !busy && !saving && dragging == null
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp)
         .onGloballyPositioned { viewport.set(it) }
-        .pointerInput(workspace, parentId, callbacksAlive) {
+        .pointerInput(workspace, parentId, workerScope) {
             // The viewport owns the pointer: recycling an offscreen dragged row cannot end the gesture.
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)

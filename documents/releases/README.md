@@ -1,3 +1,5 @@
+[Android 3.0.3.59 目录重返生命周期与连续输入证据](android/release_notes_v3.0.3.59.md)。
+
 [Android 3.0.3.58 便签连续换行与知识目录返回](android/release_notes_v3.0.3.58.md)。
 
 [Android 3.0.3.57 减少移动界面的重复栅格化](android/release_notes_v3.0.3.57.md)。

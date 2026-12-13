@@ -1068,13 +1068,26 @@ fn type_sticky_row(row: &str) -> Result<(), String> {
 }
 
 fn verify_sticky_body_progress(evidence: &Path, row_index: usize, expected: &str) -> Result<(), String> {
-    let xml = dump()?;
-    let observed = sticky_body_text(&xml).unwrap_or_default();
+    // A key event updates editor state synchronously, while the accessibility
+    // snapshot can publish one frame later. Observe that same input without
+    // sending, repairing or retrying any key.
+    let started = std::time::Instant::now();
+    let mut observations = 0;
+    let (xml, observed) = loop {
+        let xml = dump()?;
+        let observed = sticky_body_text(&xml).unwrap_or_default();
+        observations += 1;
+        if observed == expected || started.elapsed() >= Duration::from_secs(2) {
+            break (xml, observed);
+        }
+        sleep(Duration::from_millis(80));
+    };
     fs::write(evidence.join(format!("authored_input_row_{:02}.xml", row_index + 1)), &xml)
         .map_err(|error| error.to_string())?;
     fs::write(evidence.join(format!("authored_input_row_{:02}_comparison.txt", row_index + 1)),
-        format!("expected_bytes={} observed_bytes={}\nexpected={expected:?}\nobserved={observed:?}\n",
-            expected.len(), observed.len())).map_err(|error| error.to_string())?;
+        format!("expected_bytes={} observed_bytes={} observations={} elapsed_ms={}\nexpected={expected:?}\nobserved={observed:?}\n",
+            expected.len(), observed.len(), observations, started.elapsed().as_millis()))
+        .map_err(|error| error.to_string())?;
     if observed != expected {
         capture(evidence, "authored_input_row_failure");
         return Err(format!("Sticky input integrity failed after row {} before version creation: expected {} bytes, observed {} bytes; no repair or version timing attempted",
