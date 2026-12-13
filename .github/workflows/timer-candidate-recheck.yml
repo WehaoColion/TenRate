@@ -1,0 +1,84 @@
+name: Signed timer candidate recheck
+
+on:
+  push:
+    branches: ["verify/timer-e378faa3a7f5"]
+    paths: [".github/workflows/timer-candidate-recheck.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  game-work-mode-emulator:
+    name: Android work/game timer mode acceptance on API 35
+    runs-on: ubuntu-22.04
+    timeout-minutes: 80
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e378faa3a7f55f55cceb8acee0310a00a4b81802
+          persist-credentials: false
+      - name: Download signed APK built from this exact commit
+        uses: actions/download-artifact@v4
+        with:
+          name: tenrate-signed-apk
+          run-id: 49043434538
+          github-token: ${{ github.token }}
+          path: game_mode_apk
+      - name: Verify exact signed APK and compile Rust-only emulator probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = e378faa3a7f55f55cceb8acee0310a00a4b81802
+          cd game_mode_apk
+          shopt -s nullglob
+          packages=(tenfold_v*.apk)
+          test "${#packages[@]}" -eq 1
+          tr -d '\r' < "${packages[0]}.sha256" | sha256sum -c -
+          echo '13ac56f86cb241fa8fc5df1e83e0362a18964b9b97695cb1d6e1e4e6b304714e  tenfold_v3.0.3.50.apk' | sha256sum -c -
+          cd ..
+          rustc --edition=2021 -D warnings -O tools/android_game_timer_mode_probe.rs -o android_game_timer_mode_probe
+      - name: Enable KVM acceleration
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          test -e /dev/kvm
+      - name: Install exact signed APK and exercise work/game timer modes
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: |
+            set -eu
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "35"
+            adb install -r game_mode_apk/tenfold_v*.apk
+            adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
+            ./android_game_timer_mode_probe game_mode_evidence
+      - name: Publish actual mode and reminder result
+        if: always()
+        shell: bash
+        run: |
+          if test -f game_mode_evidence/report.md; then
+            cat game_mode_evidence/report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No work/game mode emulator report was produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Archive actual screenshots, hierarchies, alarm dumps and runtime logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-game-work-mode-api35
+          path: game_mode_evidence/
+          if-no-files-found: warn
+          retention-days: 21
