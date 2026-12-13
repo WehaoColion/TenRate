@@ -50,6 +50,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm || true
           test -e /dev/kvm
       - name: Install exact signed APK and exercise work/game timer modes
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
