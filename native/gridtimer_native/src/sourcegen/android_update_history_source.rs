@@ -1,3 +1,4 @@
+// v3.0.3.63 - Present only the latest knowledge spring position at each display frame.
 // v3.0.3.33 - Guard game reminders when exact-alarm access is unavailable.
 // v3.0.3.32 - Add independent work/game timer modes and a ten-minute game rest reminder.
 // v3.0.3.31 - Drive knowledge-page return transitions from explicit nested navigation history.
@@ -208,6 +209,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.63",
+        updatedAt = "",
+        summary = "按显示帧发布最新目录位置",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "目录弹簧继续按真实时间运行并写入容量为一的合并通道；显示端在每个显示帧排空通道，只将当时最新位置发布到标题局部图层。",
+            "移除串行 GPU 提交回执等待，避免 SwiftShader 回执延迟将动效限制为约30 Hz；保留原弹簧、方向、百分之八位移、卡片视觉及16.7毫秒预算，仍需同提交签名模拟器复验。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.62",
         updatedAt = "",
