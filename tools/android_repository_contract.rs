@@ -227,7 +227,7 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         return Err("Do not drive directory motion through Compose snapshots or a Compose graphicsLayer; bind the platform spring directly to the identity View".into());
     }
     for required in [
-        "KnowledgeDirectoryMotion("$workspace:$parentId", initialOffset)",
+        r#"KnowledgeDirectoryMotion("$workspace:$parentId", initialOffset)"#,
         "titleMotion = motion",
         "motion = titleMotion",
         "modifier = Modifier.fillMaxWidth(),",
