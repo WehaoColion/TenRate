@@ -195,48 +195,49 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     if contents.contains("private class DirectoryCommitClock(")
         || contents.contains("private class DirectoryCommitPipelineClock(")
         || contents.contains("private class DirectoryLatestFramePresenter(")
+        || contents.contains("private class DirectoryLatestVsyncPresenter(")
         || contents.contains("java.util.ArrayDeque<Ticket>")
         || contents.contains("registerFrameCommitCallback(")
+        || contents.contains("kotlinx.coroutines.channels.Channel<Float>")
         || contents.contains("withTimeoutOrNull(34L)")
         || contents.contains("withTimeoutOrNull(48L)") {
-        return Err("Keep spring simulation independent from GPU commit callbacks; commit-paced presentation forces 30 Hz while queued tickets flood the render queue".into());
+        return Err("Move directory identity motion to its dedicated platform RenderNode; Compose frame queues and GPU commit pacing both miss the frame budget".into());
     }
     for required in [
-        "private class DirectoryLatestVsyncPresenter(",
-        "kotlinx.coroutines.channels.ReceiveChannel<Float>",
-        "kotlinx.coroutines.channels.Channel.CONFLATED",
-        "animateTitle { positions.trySend(it) }",
-        "positions.close()",
-        "positions.receiveCatching().getOrNull()",
-        "positions.tryReceive()",
-        "presentedPosition.floatValue = latest",
+        "private class KnowledgeIdentityHost(",
+        "private fun knowledgeIdentityComposeView(",
+        "androidx.dynamicanimation.animation.SpringAnimation(",
+        "androidx.dynamicanimation.animation.DynamicAnimation.TRANSLATION_X",
+        "DAMPING_RATIO_NO_BOUNCY",
+        "STIFFNESS_MEDIUM",
+        "KnowledgeAnimatedIdentityRow(",
+        "motion.bind(view, active)",
     ] {
         if !contents.contains(required) {
-            return Err(format!("Directory motion must conflate stale spring samples into one latest value per vsync; missing {required}"));
+            return Err(format!("Directory motion must stay on the identity View RenderNode with the original spring; missing {required}"));
         }
     }
     let motion = contents.split_once("private class KnowledgeDirectoryMotion(")
-        .and_then(|(_, tail)| tail.split_once("suspend fun settle("))
+        .and_then(|(_, tail)| tail.split_once("private data class KnowledgeIdentityModel("))
         .map(|(drawing, _)| drawing)
         .ok_or("Keep the knowledge title drawing in KnowledgeDirectoryMotion")?;
-    if !motion.contains("val titleLayer: Modifier = Modifier.graphicsLayer")
-        || !motion.contains("compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto")
-        || motion.contains("CompositingStrategy.Offscreen")
-        || motion.contains("drawWithContent") {
-        return Err("Use the retained title layer in KnowledgeDirectoryMotion.titleLayer and avoid per-frame draw recording".into());
+    if motion.contains("Modifier.graphicsLayer")
+        || motion.contains("MutableFloatState")
+        || motion.contains("Animatable(") {
+        return Err("Do not drive directory motion through Compose snapshots or a Compose graphicsLayer; bind the platform spring directly to the identity View".into());
     }
     for required in [
-        "size.width * presentedPosition.floatValue",
-        "translation.animateTo(0f, spring(",
-        "titleMotion = motion.titleLayer",
-        "Row(modifier = titleMotion.fillMaxWidth(),",
+        "KnowledgeDirectoryMotion("$workspace:$parentId", initialOffset)",
+        "titleMotion = motion",
+        "motion = titleMotion",
+        "modifier = Modifier.fillMaxWidth(),",
     ] {
         if !contents.contains(required) {
-            return Err(format!("Knowledge directory motion contract missing {required}; draw the spring offset only on the archive identity row"));
+            return Err(format!("Knowledge directory motion contract missing {required}; animate only the archive identity View"));
         }
     }
-    if contents.matches("modifier = titleMotion").count() != 1 {
-        return Err("Apply titleMotion only to the archive identity row; keep card chrome and action buttons stationary".into());
+    if contents.matches("motion = titleMotion").count() != 1 {
+        return Err("Apply titleMotion only to the archive identity View; keep card chrome and action buttons stationary".into());
     }
     for required in [
         "Box(modifier = Modifier.fillMaxWidth())",

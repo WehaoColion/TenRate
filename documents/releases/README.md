@@ -1,3 +1,5 @@
+[Android 3.0.3.64 目录独立渲染与计时环境光缓存](android/release_notes_v3.0.3.64.md)。
+
 [Android 3.0.3.63 按显示帧发布最新目录位置](android/release_notes_v3.0.3.63.md)。
 
 [Android 3.0.3.62 合并过期动效帧并保持弹簧时间](android/release_notes_v3.0.3.62.md)。
