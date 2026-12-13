@@ -1,3 +1,5 @@
+[Android 3.0.3.57 减少移动界面的重复栅格化](android/release_notes_v3.0.3.57.md)。
+
 [Android 3.0.3.56 适配新版列表动效接口](android/release_notes_v3.0.3.56.md)。
 
 [Android 3.0.3.55 修复编辑器偶发退出并恢复知识目录稳定动效](android/release_notes_v3.0.3.55.md)。

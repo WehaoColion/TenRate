@@ -70,26 +70,11 @@ fn replace_section(
 fn render_screen(base: &str) -> Result<String, String> {
     let mut rendered = base.to_string();
 
-    // Ordinary timer cards have no exterior shadow or blend operation that
-    // requires texture isolation. Offscreen forced every visible card through
-    // an extra GPU render target and dominated render-queue time while the
-    // workboard was moving. Keep drag properties on the existing RenderNode.
-    replace_once(
-        &mut rendered,
-        r#"    gridState: LazyGridState? = null,
-"#,
-        "",
-        "unused timer-tile scroll state",
-    )?;
-    replace_once(
-        &mut rendered,
-        r#"                    slot = slot,
-                    gridState = gridState,
-                    clock = boardClock,"#,
-        r#"                    slot = slot,
-                    clock = boardClock,"#,
-        "timer-tile scroll state call",
-    )?;
+    // A stationary card should not allocate an offscreen texture. While the
+    // grid itself moves, however, the card contents are unchanged and a bounded
+    // retained texture avoids re-rasterizing all chrome and text on every
+    // scroll frame. The running card stays direct so its live reading remains
+    // independent from scroll-layer invalidation.
     replace_once(
         &mut rendered,
         r#"            // Read scroll state in the layer, never on each grid offset in composition.
@@ -98,10 +83,13 @@ fn render_screen(base: &str) -> Result<String, String> {
                 (!isRunning || gridState?.isScrollInProgress == true))
                 androidx.compose.ui.graphics.CompositingStrategy.Offscreen
             else androidx.compose.ui.graphics.CompositingStrategy.Auto"#,
-        r#"            // Translation, scale and alpha are RenderNode properties.
-            // Avoid an extra offscreen texture for every visible timer card.
-            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto"#,
-        "direct timer-tile render path",
+        r#"            // Cache only unchanged cards while the grid is moving.
+            // Live readings and all stationary cards stay on the direct path.
+            compositingStrategy = if (!isRunning && !isDragging && !isHiddenPlaceholder &&
+                gridState?.isScrollInProgress == true)
+                androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+            else androidx.compose.ui.graphics.CompositingStrategy.Auto"#,
+        "scroll-bounded timer-tile retained layer",
     )?;
 
     // Knowledge covers the backdrop. The board uses an opaque fill so a tick
