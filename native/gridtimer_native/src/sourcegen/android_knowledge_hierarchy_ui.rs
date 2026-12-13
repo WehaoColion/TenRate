@@ -1779,6 +1779,67 @@ private data class KnowledgeDirectoryDragVisual(
     val heightPx: Int
 )
 
+// Keep at most two submitted title positions in flight. A one-frame fence
+// misses the next vsync when its commit callback resumes just after dispatch;
+// an unbounded Compose clock outruns SwiftShader and queues stale positions.
+// Two tickets preserve the graphics pipeline without allowing backlog growth.
+@androidx.annotation.RequiresApi(29)
+private class DirectoryCommitPipelineClock(
+    private val view: android.view.View,
+    private val upstream: MonotonicFrameClock,
+    private val position: () -> Float
+) : MonotonicFrameClock {
+    private data class Ticket(
+        val observer: android.view.ViewTreeObserver,
+        val callback: Runnable,
+        val committed: kotlinx.coroutines.CompletableDeferred<Unit>
+    )
+
+    private val pending = java.util.ArrayDeque<Ticket>(2)
+
+    private fun retire(ticket: Ticket) {
+        if (ticket.observer.isAlive && !ticket.committed.isCompleted) {
+            ticket.observer.unregisterFrameCommitCallback(ticket.callback)
+        }
+        pending.remove(ticket)
+    }
+
+    private suspend fun acquireSlot() {
+        while (pending.firstOrNull()?.committed?.isCompleted == true) {
+            retire(pending.first())
+        }
+        if (pending.size < 2) return
+        val oldest = pending.first()
+        // A visible changed hardware layer normally commits before this. If the
+        // window becomes occluded, cancellation or this bounded wait releases it.
+        kotlinx.coroutines.withTimeoutOrNull(34L) { oldest.committed.await() }
+        retire(oldest)
+    }
+
+    override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+        acquireSlot()
+        return upstream.withFrameNanos { time ->
+            val before = position()
+            val sample = onFrame(time)
+            val after = position()
+            if (after != before && after != 0f && view.isAttachedToWindow && view.isHardwareAccelerated) {
+                val observer = view.viewTreeObserver
+                if (observer.isAlive) {
+                    val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
+                    val callback = Runnable { committed.complete(Unit) }
+                    observer.registerFrameCommitCallback(callback)
+                    pending.addLast(Ticket(observer, callback, committed))
+                }
+            }
+            sample
+        }
+    }
+
+    fun close() {
+        pending.toList().forEach(::retire)
+    }
+}
+
 private class KnowledgeDirectoryMotion(initialOffset: Float) {
     private val translation = Animatable(initialOffset)
 
@@ -1790,15 +1851,20 @@ private class KnowledgeDirectoryMotion(initialOffset: Float) {
         translationX = kotlin.math.round(size.width * translation.value)
     }
 
-    suspend fun settle(active: Boolean) {
+    suspend fun settle(active: Boolean, view: android.view.View) {
         if (!active) translation.snapTo(0f)
         else if (translation.value != 0f) {
             // Wait for the incoming directory's first layout before moving its title.
             withFrameNanos { }
-            // Compose 1.8 already conflates animation work to its current frame.
-            // Waiting for a View frame-commit callback here adds another render
-            // fence after every sample and turns 16.7 ms motion into 32-50 ms.
-            animateTitle()
+            val parent = kotlin.coroutines.coroutineContext[MonotonicFrameClock]
+            if (android.os.Build.VERSION.SDK_INT >= 29 && parent != null && view.isHardwareAccelerated) {
+                val clock = DirectoryCommitPipelineClock(view, parent) { translation.value }
+                try {
+                    kotlinx.coroutines.withContext(clock) { animateTitle() }
+                } finally {
+                    clock.close()
+                }
+            } else animateTitle()
         }
     }
 
@@ -1838,7 +1904,8 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
     }
     SideEffect { previous.set(route) }
     val motion = remember(workspace, parentId, initialOffset) { KnowledgeDirectoryMotion(initialOffset) }
-    LaunchedEffect(motion, active) { motion.settle(active) }
+    val view = androidx.compose.ui.platform.LocalView.current
+    LaunchedEffect(motion, active, view) { motion.settle(active, view) }
     // The document transition frame owns the opaque window background.
     val viewport = Modifier.fillMaxSize().clipToBounds()
     Box(if (active) viewport else viewport.clearAndSetSemantics {}) {
@@ -2148,8 +2215,14 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                 // Keep the opaque archive chrome and interactive controls fixed.
                 // Only the small, noninteractive identity row participates in
                 // directional motion; the action hit targets never translate.
-                Box(
-                    modifier = Modifier.fillMaxWidth().drawWithCache {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    // The chrome is a sibling layer, not the moving row's
+                    // parent display list. Title updates therefore submit one
+                    // small layer property without re-recording the paper.
+                    Spacer(
+                        modifier = Modifier.matchParentSize().graphicsLayer {
+                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
+                        }.drawWithCache {
                         val stroke = 1.dp.toPx()
                         val inset = stroke / 2f
                         val radius = 18.dp.toPx().coerceAtMost(size.minDimension / 2f)
@@ -2165,8 +2238,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                                     style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
                             }
                         }
-                    }
-                ) {
+                    })
                     Column(Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(modifier = titleMotion.fillMaxWidth(),
