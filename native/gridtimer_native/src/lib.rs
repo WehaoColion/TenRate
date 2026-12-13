@@ -114,6 +114,7 @@ pub mod sync_identity;
 pub mod sync_rendezvous;
 pub mod theme_core;
 mod timer_insights;
+mod timer_projection;
 pub mod timer_sync;
 pub mod tooling;
 
@@ -7987,42 +7988,29 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeBuildTimerSessionUiIndexStats(
+pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeProjectTimerHistory(
     env: JNIEnv,
     _class: JClass,
     session_slot_ids: JIntArray,
-    session_ended_at_epoch_millis: JLongArray,
-    session_duration_millis: JLongArray,
-    archived_original_slot_ids: JIntArray,
-    slot_ids: JIntArray,
+    ended_at: JLongArray,
+    durations: JLongArray,
+    archived_ids: JIntArray,
+    day_start: jlong,
+    day_end: jlong,
 ) -> jlongArray {
-    let Some(session_slot_id_values) = int_array_values(&env, &session_slot_ids) else {
-        return long_array_from_slice(env, &[]);
-    };
-    let Some(session_ended_at_values) = long_array_values(&env, &session_ended_at_epoch_millis)
-    else {
-        return long_array_from_slice(env, &[]);
-    };
-    let Some(session_duration_values) = long_array_values(&env, &session_duration_millis) else {
-        return long_array_from_slice(env, &[]);
-    };
-    let Some(archived_slot_id_values) = int_array_values(&env, &archived_original_slot_ids) else {
-        return long_array_from_slice(env, &[]);
-    };
-    let Some(slot_id_values) = int_array_values(&env, &slot_ids) else {
-        return long_array_from_slice(env, &[]);
-    };
-
-    let Some(stats) = build_timer_session_ui_index_stats(
-        &session_slot_id_values,
-        &session_ended_at_values,
-        &session_duration_values,
-        &archived_slot_id_values,
-        &slot_id_values,
-    ) else {
-        return long_array_from_slice(env, &[]);
-    };
-    long_array_from_slice(env, &stats)
+    let projection = (|| {
+        timer_projection::TimerProjection::build(
+            &int_array_values(&env, &session_slot_ids)?,
+            &long_array_values(&env, &ended_at)?,
+            &long_array_values(&env, &durations)?,
+            &int_array_values(&env, &archived_ids)?,
+            day_start..day_end,
+        )
+    })();
+    match projection {
+        Some(index) => long_array_from_slice(env, &index.encode()),
+        None => empty_long_array_from_env(env),
+    }
 }
 
 #[no_mangle]
@@ -9802,69 +9790,6 @@ fn sanitize_tracked_duration(value: i64) -> i64 {
     value.clamp(0, MAX_TRACKED_DURATION_MILLIS)
 }
 
-fn build_timer_session_ui_index_stats(
-    session_slot_ids: &[i32],
-    session_ended_at_epoch_millis: &[i64],
-    session_duration_millis: &[i64],
-    archived_original_slot_ids: &[i32],
-    slot_ids: &[i32],
-) -> Option<Vec<i64>> {
-    if session_slot_ids.len() != session_ended_at_epoch_millis.len()
-        || session_slot_ids.len() != session_duration_millis.len()
-    {
-        return None;
-    }
-
-    let mut latest_session_index = -1_i64;
-    let mut latest_session_ended_at = i64::MIN;
-    let mut peak_session_index = -1_i64;
-    let mut peak_session_duration = i64::MIN;
-    let mut session_count_by_slot = vec![0_i64; slot_ids.len()];
-    let mut latest_session_index_by_slot = vec![-1_i64; slot_ids.len()];
-    let mut latest_session_ended_at_by_slot = vec![i64::MIN; slot_ids.len()];
-    let mut archived_count_by_slot = vec![0_i64; slot_ids.len()];
-
-    for (index, slot_id) in session_slot_ids.iter().enumerate() {
-        let ended_at = session_ended_at_epoch_millis[index];
-        if ended_at > latest_session_ended_at {
-            latest_session_ended_at = ended_at;
-            latest_session_index = index as i64;
-        }
-
-        let duration = session_duration_millis[index];
-        if duration > peak_session_duration {
-            peak_session_duration = duration;
-            peak_session_index = index as i64;
-        }
-
-        if let Some(slot_index) = slot_ids.iter().position(|candidate| candidate == slot_id) {
-            session_count_by_slot[slot_index] = session_count_by_slot[slot_index].saturating_add(1);
-            if ended_at > latest_session_ended_at_by_slot[slot_index] {
-                latest_session_ended_at_by_slot[slot_index] = ended_at;
-                latest_session_index_by_slot[slot_index] = index as i64;
-            }
-        }
-    }
-
-    for slot_id in archived_original_slot_ids {
-        if let Some(slot_index) = slot_ids.iter().position(|candidate| candidate == slot_id) {
-            archived_count_by_slot[slot_index] =
-                archived_count_by_slot[slot_index].saturating_add(1);
-        }
-    }
-
-    let mut stats = Vec::with_capacity(2 + slot_ids.len() * 4);
-    stats.push(latest_session_index);
-    stats.push(peak_session_index);
-    for (slot_index, slot_id) in slot_ids.iter().enumerate() {
-        stats.push(*slot_id as i64);
-        stats.push(session_count_by_slot[slot_index]);
-        stats.push(latest_session_index_by_slot[slot_index]);
-        stats.push(archived_count_by_slot[slot_index]);
-    }
-    Some(stats)
-}
-
 fn resolve_timer_slot_insert_index(
     candidates: &[TimerSlotInsertCandidate],
     current_insert_index: i32,
@@ -10640,7 +10565,7 @@ mod tests {
     use super::{
         aggregate_finance_day_ledger_values, aggregate_finance_ledgers,
         archived_task_display_title, build_history_search_haystack, build_note_collection_sections,
-        build_note_revision_plan, build_timer_session_ui_index_stats, build_xiaomi_payload,
+        build_note_revision_plan, build_xiaomi_payload,
         compute_action_request_code, compute_finance_ledger_hint,
         compute_finance_ledger_hint_with_targets, compute_finance_snapshot,
         compute_micro_break_target_millis, count_note_attachments, count_note_checklist_stats,
@@ -11069,20 +10994,6 @@ mod tests {
         assert!(
             timer_tile_auto_scroll_step(80.0, 104.0) > timer_tile_auto_scroll_step(20.0, 104.0)
         );
-    }
-
-    #[test]
-    fn timer_session_ui_index_stats_preserve_first_max_semantics() {
-        let stats = build_timer_session_ui_index_stats(
-            &[2, 1, 2, 1],
-            &[100, 300, 300, 50],
-            &[10, 80, 120, 200],
-            &[1, 2, 2],
-            &[1, 2],
-        )
-        .expect("valid stats");
-
-        assert_eq!(vec![1, 3, 1, 2, 1, 1, 2, 2, 2, 2], stats);
     }
 
     #[test]

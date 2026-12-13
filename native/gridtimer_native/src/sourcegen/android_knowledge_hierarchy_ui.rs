@@ -688,6 +688,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -826,14 +827,37 @@ internal fun KnowledgeObjectGlyph(isFolder: Boolean, modifier: Modifier = Modifi
         }
     })
 }
+// The title direction and the breadcrumb strip consume one route snapshot.
+// ancestors() already guards against dangling parents and cycles.
+private class DirectoryRoute(index: KnowledgeHierarchy, val id: String?) {
+    val parents = id?.let { index.ancestors(it).asReversed() }.orEmpty()
+    val depth = parents.size + if (id != null && id in index.nodes) 1 else 0
+}
+
 @Composable
-private fun KnowledgeBreadcrumbs(index: KnowledgeHierarchy, id: String, onBrowse: (String?) -> Unit) {
+private fun KnowledgeBreadcrumbs(route: DirectoryRoute, onBrowse: (String?) -> Unit) {
     val workspace = LocalNoteMediaWorkspaceKey.current
-    val scroll = key(workspace, id) { rememberScrollState() }
-    Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        TextButton(onClick = { onBrowse(null) }) { Text("全部资料") }
-        index.breadcrumbs(id).filterNot { it.id == id }.forEach { node ->
-            TextButton(onClick = { onBrowse(node.id) }) { Text("› " + node.title.ifBlank { "无标题" }) }
+    val spacing = Arrangement.spacedBy(4.dp)
+    val parents = route.parents
+    @Composable fun crumb(node: KnowledgeHierarchyNode?) {
+        TextButton(onClick = { onBrowse(node?.id) }) {
+            if (node == null) Text("全部资料")
+            else Text("› " + node.title.ifBlank { "无标题" })
+        }
+    }
+    // Keep short paths in one layout. A deeply nested import must not
+    // compose thousands of off-screen buttons on the navigation frame.
+    if (parents.size <= 3) {
+        val scroll = key(workspace, route.id) { rememberScrollState() }
+        Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = spacing) {
+            crumb(null)
+            parents.forEach { crumb(it) }
+        }
+    } else {
+        val scroll = key(workspace, route.id) { rememberLazyListState() }
+        LazyRow(Modifier.fillMaxWidth(), state = scroll, horizontalArrangement = spacing) {
+            item(key = 0L) { crumb(null) }
+            items(parents, key = { it.id }) { crumb(it) }
         }
     }
 }
@@ -1755,6 +1779,49 @@ private data class KnowledgeDirectoryDragVisual(
     val heightPx: Int
 )
 
+// Back pressure for this title alone. Register inside the parent frame
+// callback, before draw dispatch. A fast renderer can deliver every vsync.
+// A slow renderer gets the next real spring position, never a queue of old
+// positions. No listener survives a cancelled navigation.
+@androidx.annotation.RequiresApi(29)
+private class DirectoryCommitClock(
+    private val view: android.view.View,
+    private val upstream: MonotonicFrameClock,
+    private val position: () -> Float
+) : MonotonicFrameClock {
+    override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+        val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val callback = Runnable { committed.complete(Unit) }
+        var pending: android.view.ViewTreeObserver? = null
+        try {
+            val result = upstream.withFrameNanos { time ->
+                val before = position()
+                val sample = onFrame(time)
+                val after = position()
+                if (after != before && after != 0f && view.isAttachedToWindow && view.isHardwareAccelerated) {
+                    val observer = view.viewTreeObserver
+                    if (observer.isAlive) {
+                        observer.registerFrameCommitCallback(callback)
+                        pending = observer
+                    }
+                }
+                sample
+            }
+            // The platform need not commit an occluded or unchanged window.
+            // Suspend only this animation, never the UI thread or another clock.
+            if (pending != null && !committed.isCompleted) {
+                kotlinx.coroutines.withTimeoutOrNull(48L) { committed.await() }
+            }
+            return result
+        } finally {
+            val observer = pending
+            if (observer != null && observer.isAlive && !committed.isCompleted) {
+                observer.unregisterFrameCommitCallback(callback)
+            }
+        }
+    }
+}
+
 private class KnowledgeDirectoryMotion(initialOffset: Float) {
     private val translation = Animatable(initialOffset)
 
@@ -1766,17 +1833,25 @@ private class KnowledgeDirectoryMotion(initialOffset: Float) {
         translationX = kotlin.math.round(size.width * translation.value)
     }
 
-    suspend fun settle(active: Boolean) {
+    suspend fun settle(active: Boolean, view: android.view.View) {
         if (!active) translation.snapTo(0f)
         else if (translation.value != 0f) {
             // Wait for the incoming directory's first layout before moving its title.
             withFrameNanos { }
-            translation.animateTo(0f, spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMedium,
-                visibilityThreshold = 0.001f
-            ))
+            val parent = kotlin.coroutines.coroutineContext[MonotonicFrameClock]
+            if (android.os.Build.VERSION.SDK_INT >= 29 && parent != null && view.isHardwareAccelerated) {
+                val clock = DirectoryCommitClock(view, parent) { translation.value }
+                kotlinx.coroutines.withContext(clock) { animateTitle() }
+            } else animateTitle()
         }
+    }
+
+    private suspend fun animateTitle() {
+        translation.animateTo(0f, spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium,
+            visibilityThreshold = 0.001f
+        ))
     }
 }
 
@@ -1795,23 +1870,25 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
     // Navigation history is only sampled when the parent key changes. It is not
     // observable UI state; writing it after composition must not invalidate the
     // whole directory during the first animated frames.
-    val previousParent = remember(workspace) { java.util.concurrent.atomic.AtomicReference<String?>(parentId) }
+    val route = remember(index, workspace, parentId) { DirectoryRoute(index, parentId) }
+    val previous = remember(workspace) { java.util.concurrent.atomic.AtomicReference(route) }
     val initialOffset = remember(workspace, parentId) {
-        if (!active || previousParent.get() == parentId) 0f
-        else {
-            val fromDepth = previousParent.get()?.let { index.breadcrumbs(it).size } ?: 0
-            val toDepth = parentId?.let { index.breadcrumbs(it).size } ?: 0
-            if (toDepth < fromDepth) -0.08f else 0.08f
+        val origin = previous.get()
+        when {
+            !active || origin.id == parentId -> 0f
+            route.depth < origin.depth -> -0.08f
+            else -> 0.08f
         }
     }
-    SideEffect { previousParent.set(parentId) }
+    SideEffect { previous.set(route) }
     val motion = remember(workspace, parentId, initialOffset) { KnowledgeDirectoryMotion(initialOffset) }
-    LaunchedEffect(motion, active) { motion.settle(active) }
+    val view = androidx.compose.ui.platform.LocalView.current
+    LaunchedEffect(motion, active, view) { motion.settle(active, view) }
     // The document transition frame owns the opaque window background.
     val viewport = Modifier.fillMaxSize().clipToBounds()
     Box(if (active) viewport else viewport.clearAndSetSemantics {}) {
         KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,
-            titleMotion = motion.titleLayer,
+            route = route, titleMotion = motion.titleLayer,
             onBack = onBack, onBrowse = onBrowse, onOpen = onOpen, onRequest = onRequest)
         if (!active) DocumentEditorInputBarrier()
     }
@@ -1821,7 +1898,7 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
 @Composable
 private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: String?, busy: Boolean,
     message: String, currentScope: () -> KnowledgeDirectoryOrderScope?,
-    titleMotion: Modifier,
+    route: DirectoryRoute, titleMotion: Modifier,
     onBack: () -> Unit, onBrowse: (String?) -> Unit,
     onOpen: (KnowledgeHierarchyNode) -> Unit, onRequest: (KnowledgeHierarchyRequest) -> Unit) {
     val workspace = LocalNoteMediaWorkspaceKey.current
@@ -2104,7 +2181,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                         }
                     }
                 }
-                if (parentId != null) KnowledgeBreadcrumbs(index, parentId) {
+                if (parentId != null) KnowledgeBreadcrumbs(route) {
                     navigation { onBrowse(it) }
                 }
                 Spacer(Modifier.height(8.dp))

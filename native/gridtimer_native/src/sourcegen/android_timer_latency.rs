@@ -361,23 +361,6 @@ fn screen(base: &str) -> Result<String, String> {
         "private fun TimerHomeScreen(\n    appData: AppData,\n    uiIndex: AppDataUiIndex,\n    tickEnabled: Boolean,")?;
     let old = section(
         &source,
-        "private fun TimerHomeScreen(",
-        "private fun TimerTile(",
-    )?
-    .to_owned();
-    let mut new = old.clone();
-    replace(&mut new, "    val summaryNow = rememberCurrentTimeMillis(tickMillis = 60_000L)",
-        "    val summaryNow = rememberCurrentTimeMillis(tickMillis = 60_000L, enabled = tickEnabled)")?;
-    replace(&mut source, &old, &new)?;
-    let old = section(
-        &source,
-        "    val latestSession = remember(sessions) {",
-        "    val configuration = LocalConfiguration.current",
-    )?
-    .to_owned();
-    replace(&mut source, &old, DETAIL_STATS)?;
-    let old = section(
-        &source,
         "    val archivedSearchIndex = remember(appData.archivedTasks, appData.categories)",
         "    val filteredSessions = filteredSessionHistory.sessions",
     )?
@@ -395,24 +378,6 @@ fn screen(base: &str) -> Result<String, String> {
     source.push_str(ASYNC_COMPUTATION);
     Ok(source)
 }
-
-const DETAIL_STATS: &str = r####"    val detailRequest = remember(TimerReferenceKey(sessions), currentDayWindow) { Any() }
-    val detailScope = remember(workspaceKey, slot.id, currentDayWindow, sessions.isEmpty()) { Any() }
-    val detailStats = rememberTimerComputation(detailRequest, EmptyTimerDetailStats, retentionScope = detailScope) {
-        TimerDetailStats(
-            sessions.maxByOrNull(TimerSession::endedAtEpochMillis),
-            sessions.maxByOrNull(TimerSession::durationMillis),
-            timerSessionWindowSummary(sessions, currentDayWindow.first, currentDayWindow.second),
-            sessions.sortedByDescending(TimerSession::endedAtEpochMillis).take(20)
-        )
-    }
-    val latestSession = detailStats.latest
-    val longestSession = detailStats.longest
-    val todaySummary = detailStats.today
-    val todayDuration = todaySummary.totalDurationMillis
-    val todaySessionCount = todaySummary.sessionCount
-    val recentSessions = detailStats.recent
-"####;
 
 const HISTORY_SEARCH: &str = r####"    val historyWorkspaceScope = remember(workspaceKey) { Any() }
     val historyFilterScope = remember(historyWorkspaceScope, filterCategoryId, filterSlotId, trimmedSearchQuery) { Any() }
@@ -445,11 +410,6 @@ const HISTORY_SEARCH: &str = r####"    val historyWorkspaceScope = remember(work
 
 const ASYNC_COMPUTATION: &str = r####"
 
-private class TimerReferenceKey(private val value: Any) {
-    override fun equals(other: Any?): Boolean = other is TimerReferenceKey && value === other.value
-    override fun hashCode(): Int = System.identityHashCode(value)
-}
-
 private class TimerComputed<T>(val scope: Any, val result: T)
 
 @Composable
@@ -465,13 +425,6 @@ private fun <T> rememberTimerComputation(
     return if (result?.scope === retentionScope) result.result else empty
 }
 
-private data class TimerDetailStats(
-    val latest: TimerSession?, val longest: TimerSession?,
-    val today: TimerSessionWindowSummary, val recent: List<TimerSession>
-)
-private val EmptyTimerDetailStats = TimerDetailStats(
-    null, null, TimerSessionWindowSummary(0L, 0, null, 0L, null, null), emptyList()
-)
 private val EmptyArchivedSearchIndex = HistoryArchivedSearchIndex(emptyList(), emptyArray(), intArrayOf(), emptyArray())
 private val EmptySessionSearchIndex = HistorySessionSearchIndex(emptyList(), emptyArray(), intArrayOf(), longArrayOf(), longArrayOf(), emptyArray())
 private val EmptyFilteredSessionHistory = FilteredSessionHistory(emptyList(), 0L, 0L)

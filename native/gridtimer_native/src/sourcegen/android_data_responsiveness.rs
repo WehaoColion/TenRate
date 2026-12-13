@@ -1,14 +1,12 @@
 // v2.22.30 - Keep parsing, publishing and history indexing off the UI thread.
 
 const REPOSITORY_PATH: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
-const INDEX_PATH: &str = "com/ofairyo/gridtimer/ui/UiIndexes.kt";
 const LOG_PATH: &str = "com/ofairyo/gridtimer/diagnostics/DiagnosticLogStore.kt";
 const CRASH_PATH: &str = "com/ofairyo/gridtimer/diagnostics/CrashLogStore.kt";
 
 pub fn render(path: &str, base: &str) -> Result<String, String> {
     match path {
         REPOSITORY_PATH => render_repository(base),
-        INDEX_PATH => render_index(base),
         LOG_PATH => render_diagnostic_log(base),
         CRASH_PATH => render_crash_log(base),
         _ => Ok(base.to_owned()),
@@ -279,61 +277,6 @@ fn render_crash_log(base: &str) -> Result<String, String> {
         "            throwable = throwable\n        )\n        val content = buildString {",
         "            throwable = throwable\n        )\n        DiagnosticLogStore.flushPendingWrites()\n        val content = buildString {",
         "bounded crash diagnostic flush",
-    )?;
-    Ok(rendered)
-}
-
-fn render_index(base: &str) -> Result<String, String> {
-    let mut rendered = base.to_owned();
-    replace(
-        &mut rendered,
-        "import androidx.compose.runtime.remember",
-        "import androidx.compose.runtime.remember\nimport androidx.compose.runtime.produceState\nimport kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.withContext",
-        "background UI history index imports",
-    )?;
-    replace(
-        &mut rendered,
-        r####"@Composable
-internal fun rememberAppDataUiIndex(appData: AppData): AppDataUiIndex {
-    return remember(appData) {
-        buildAppDataUiIndex(appData)
-    }
-}"####,
-        r####"// Identity keys avoid a full history equals/hashCode scan on the UI thread.
-// AppData is immutable; TimerRepository retains equal domains after sanitization.
-private class UiIndexIdentityKey(private val value: Any) {
-    override fun equals(other: Any?): Boolean = other is UiIndexIdentityKey && value === other.value
-    override fun hashCode(): Int = System.identityHashCode(value)
-}
-
-private val EmptyAppDataUiIndex = AppDataUiIndex(
-    categoriesById = emptyMap(), sessionsBySlotId = emptyMap(),
-    latestSessionBySlotId = emptyMap(), sessionCountBySlotId = emptyMap(),
-    archivedCountBySlotId = emptyMap(), latestSession = null, peakSession = null
-)
-
-private class IndexedAppData(val scope: Any, val historySize: Int, val index: AppDataUiIndex)
-
-@Composable
-internal fun rememberAppDataUiIndex(appData: AppData): AppDataUiIndex {
-    val slotIds = appData.slots.map { it.id }
-    // The caller keys the whole composition by workspace. A pause prepends a
-    // session without changing the category, archive or slot domains.
-    val scope = remember(
-        UiIndexIdentityKey(appData.categories), UiIndexIdentityKey(appData.archivedTasks), slotIds
-    ) { Any() }
-    val indexed = produceState<IndexedAppData?>(
-        initialValue = null, key1 = scope, key2 = UiIndexIdentityKey(appData.sessions)
-    ) {
-        value = withContext(Dispatchers.Default) {
-            IndexedAppData(scope, appData.sessions.size, buildAppDataUiIndex(appData))
-        }
-    }.value
-    return if (indexed?.scope === scope && indexed.historySize <= appData.sessions.size) {
-        indexed.index
-    } else EmptyAppDataUiIndex
-}"####,
-        "domain-cached background history index",
     )?;
     Ok(rendered)
 }
@@ -845,13 +788,18 @@ mod tests {
 
     #[test]
     fn history_index_is_background_and_cannot_reuse_a_previous_workspace() {
-        let rendered = super::render(super::INDEX_PATH, source(super::INDEX_PATH)).unwrap();
-        assert!(rendered.contains("value = withContext(Dispatchers.Default) {\n            IndexedAppData(scope, appData.sessions.size, buildAppDataUiIndex(appData))"));
-        assert!(rendered.contains("value === other.value"));
-        assert!(rendered.contains("indexed?.scope === scope && indexed.historySize <= appData.sessions.size"));
-        assert!(source("com/ofairyo/gridtimer/ui/GridTimerScreen.kt")
-            .contains("key(activeWorkspaceKey) { rememberAppDataUiIndex(appData) }"));
-        assert!(!rendered.contains("remember(appData)"));
+        // Equal-sized replacement, undo and workspace changes must retire
+        // the old holder. Ignore layout, comments and user-facing wording.
+        let index = source("com/ofairyo/gridtimer/ui/UiIndexes.kt")
+            .split_whitespace().collect::<String>();
+        let root = source("com/ofairyo/gridtimer/ui/GridTimerScreen.kt")
+            .split_whitespace().collect::<String>();
+        assert!(root.contains("rememberAppDataUiIndex(activeWorkspaceKey,appData,"));
+        assert!(index.contains("AppDataUiIndex=key(workspace){"));
+        assert!(index.contains("value===other.value"));
+        assert!(index.contains("key(TimerReferenceKey(sessions),TimerReferenceKey(archives),day){produceState"));
+        assert!(index.contains("value=withContext(Dispatchers.Default){loadTimerHistory("));
+        assert!(!index.contains("historySize<="));
     }
 
     #[test]

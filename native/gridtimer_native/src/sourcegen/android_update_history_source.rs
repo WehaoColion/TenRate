@@ -209,6 +209,54 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.51",
+        updatedAt = "",
+        summary = "优化顺序导入计时记录和工作台滑动绘制",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf(
+                "从早到晚导入时，优先读取最近的记录。并列时间沿用原顺序，统计仍包含全部记录。",
+                "滑动期间复用收起的概览和运行中的计时卡片，保留走秒、按钮和拖动反馈。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.50",
+        updatedAt = "",
+        summary = "减少按时间先后导入计时历史时的重复搬移",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf(
+                "从早到晚导入大量记录时，计算各格最近 20 条所需的工作量更少。结束时间相同的记录保留原顺序，完整历史不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.49",
+        updatedAt = "",
+        summary = "暂停计时保留读数，目录标题跟随绘制进度",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf(
+                "暂停只新增记录时，旧读数保留到本次统计完成，减少短暂归零。删除、替换、跨天或切换工作区时不沿用旧值。"
+            )),
+            AndroidUpdateSection("知识", listOf(
+                "切换目录时，标题会根据上一帧的实际提交进度更新。返回或再次切换目录会取消之前的动效。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.48",
+        updatedAt = "",
+        summary = "计时统计共用一次计算，深层知识目录按需显示路径",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf(
+                "首页、格子菜单和详情共用同一份历史统计。详情保留最近 20 条，最长记录和搜索仍覆盖全部历史。",
+                "切换工作区、替换历史或跨天时重新计算，避免沿用上一次的统计。"
+            )),
+            AndroidUpdateSection("知识", listOf(
+                "进入深层目录时按需显示路径按钮，仍可横向滑动并返回任意上级。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.47",
         updatedAt = "",
         summary = "恢复计时后可先操作，问答保留阅读位置",
