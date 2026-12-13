@@ -21,10 +21,20 @@ struct Slot {
 
 impl Slot {
     #[inline]
-    fn record(&mut self, index: usize, ended: &[i64], durations: &[i64]) {
+    fn record<const REVERSE: bool>(&mut self, index: usize, ended: &[i64], durations: &[i64]) {
         self.count += 1;
-        if self.peak.is_none_or(|old| durations[index] > durations[old]) {
+        // The first input row wins equal durations, regardless of scan order.
+        if self.peak.is_none_or(|old| {
+            if REVERSE { durations[index] >= durations[old] } else { durations[index] > durations[old] }
+        }) {
             self.peak = Some(index);
+        }
+        if REVERSE {
+            // Strictly increasing timestamps were verified before reversing.
+            if self.recent.len() < RECENT_LIMIT {
+                self.recent.push_back(index);
+            }
+            return;
         }
         // Ties must keep input order, including at the cutoff. Histories are
         // usually newest first, so most rows take just the tail comparison.
@@ -72,19 +82,39 @@ impl TimerProjection {
         if ids.len() != ended.len() || ids.len() != durations.len() || day.start > day.end {
             return None;
         }
+        // Reversed traversal is stable only in the absence of timestamp ties.
+        // A single inversion or tie uses the normal stable selection instead.
+        if ended.len() > RECENT_LIMIT && ended.is_sorted_by(|a, b| a < b) {
+            Some(Self::project::<true>(ids, ended, durations, archived, day))
+        } else {
+            Some(Self::project::<false>(ids, ended, durations, archived, day))
+        }
+    }
+
+    fn project<const REVERSE: bool>(
+        ids: &[i32],
+        ended: &[i64],
+        durations: &[i64],
+        archived: &[i32],
+        day: Range<i64>,
+    ) -> Self {
         // Current workspaces use ids 1..=14. Sparse ids in imported archives
         // remain valid, but must never size an allocation by an external id.
         let mut board: [Slot; 14] = std::array::from_fn(|_| Slot::default());
         let mut result = Self::default();
-        for (i, &id) in ids.iter().enumerate() {
+        for offset in 0..ids.len() {
+            let i = if REVERSE { ids.len() - 1 - offset } else { offset };
+            let id = ids[i];
             let slot = match board.get_mut(id.wrapping_sub(1) as usize) {
                 Some(slot) => slot,
                 None => result.slots.entry(id).or_default(),
             };
-            slot.record(i, ended, durations);
+            slot.record::<REVERSE>(i, ended, durations);
             if day.contains(&ended[i]) {
                 let elapsed = durations[i].clamp(0, crate::MAX_TRACKED_DURATION_MILLIS);
-                slot.first_today.get_or_insert(i);
+                if REVERSE || slot.first_today.is_none() {
+                    slot.first_today = Some(i);
+                }
                 slot.today_millis = slot.today_millis.saturating_add(elapsed);
                 slot.today_count += 1;
             }
@@ -107,7 +137,7 @@ impl TimerProjection {
             result.today_millis = result.today_millis.saturating_add(slot.today_millis);
             result.today_count += slot.today_count;
         }
-        Some(result)
+        result
     }
 
     fn busiest(&self) -> Option<(i32, i64)> {
@@ -216,6 +246,29 @@ mod tests {
         assert_eq!(p.latest, Some(127));
         assert_eq!(p.peak, Some(0));
         assert_eq!(p.today_count, rows);
+    }
+
+    #[test]
+    fn chronological_import_preserves_first_winners_and_excludes_the_day_end() {
+        let mut ids: Vec<_> = [14, 1].into_iter().cycle().take(64).collect();
+        // Slot 14 owns both edges of the day. Last appearances would break
+        // the tie in favour of slot 1 even though slot 14 appeared first.
+        ids.swap(58, 59);
+        let mut times: Vec<_> = (0..64).collect();
+        let build = |times: &[i64]| {
+            TimerProjection::build(&ids, times, &[7; 64], &[14], 10..60).unwrap()
+        };
+        let p = build(&times);
+        assert_eq!(p.busiest(), Some((14, 175)));
+        assert_eq!((p.peak, p.latest, p.today_count), (Some(0), Some(63), 50));
+        assert_eq!(p.slots[&1].peak, Some(1));
+        let newest = (0..ids.len()).rev().filter(|&i| ids[i] == 14).take(20);
+        assert!(p.slots[&14].recent.iter().copied().eq(newest));
+        // A late tie in the same slot must not reverse the winner.
+        times[61..].fill(63);
+        let tied = build(&times);
+        assert_eq!(tied.latest, Some(61));
+        assert_eq!(tied.slots[&1].recent.front(), Some(&61));
     }
 
     #[test]

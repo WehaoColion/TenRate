@@ -35688,6 +35688,7 @@ private fun TimerHomeScreen(
         ) {
             item(contentType = "timer-header", span = { GridItemSpan(maxLineSpan) }) {
                 HeaderBlock(
+                    gridState = gridState,
                     clock = boardClock,
                     activeCount = activeSlots.size,
                     todayTotal = todayTotal,
@@ -35719,6 +35720,7 @@ private fun TimerHomeScreen(
                 TimerTile(
                     modifier = Modifier.animateItemPlacement(animationSpec = timerTilePlacementAnimation),
                     slot = slot,
+                    gridState = gridState,
                     clock = boardClock,
                     summaryNow = summaryNow,
                     displayIndex = index + 1,
@@ -36279,6 +36281,7 @@ private fun DockNavigationButton(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HeaderBlock(
+    gridState: LazyGridState,
     clock: State<Long>,
     activeCount: Int,
     todayTotal: Long,
@@ -36307,7 +36310,14 @@ private fun HeaderBlock(
     // Lazy grid re-entry should never restart a fade on the controls.
     Box(modifier = Modifier.fillMaxWidth()) {
         HeaderCardFrame(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().graphicsLayer {
+                // A moving header can reuse its pixels between ticks. Do not
+                // allocate a long overview texture or retain it while idle.
+                compositingStrategy = if (!overviewExpanded && gridState.isScrollInProgress &&
+                    size.width * size.height <= 2_097_152f)
+                    androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                else androidx.compose.ui.graphics.CompositingStrategy.Auto
+            },
             compactLayout = compactLayout
         ) {
             HeaderPanelContent(
@@ -37694,6 +37704,7 @@ private fun SummaryCard(
 private fun TimerTile(
     modifier: Modifier = Modifier,
     slot: TimerSlot,
+    gridState: LazyGridState? = null,
     clock: State<Long>,
     summaryNow: Long,
     displayIndex: Int = slot.id,
@@ -37835,9 +37846,10 @@ private fun TimerTile(
         .fillMaxWidth()
         .heightIn(min = 300.dp)
         .graphicsLayer {
-            // Keep static tiles as bounded layers during scrolling. A dragged
-            // tile needs its exterior shadow and a running dial changes every second.
-            compositingStrategy = if (!isRunning && !isDragging && !isHiddenPlaceholder)
+            // Read scroll state in the layer, never on each grid offset in composition.
+            // The floating drag copy has no grid owner and keeps its exterior shadow.
+            compositingStrategy = if (!isDragging && !isHiddenPlaceholder &&
+                (!isRunning || gridState?.isScrollInProgress == true))
                 androidx.compose.ui.graphics.CompositingStrategy.Offscreen
             else androidx.compose.ui.graphics.CompositingStrategy.Auto
             alpha = visualAlpha
