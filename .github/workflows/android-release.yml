@@ -39,6 +39,8 @@ jobs:
           ./android_repository_contract
           rustc +stable --edition=2021 -D warnings --test tools/android_game_timer_mode_probe.rs -o android_game_probe_tests
           ./android_game_probe_tests
+          rustc +stable --edition=2021 -D warnings --test tools/android_knowledge_save_probe.rs -o android_save_probe_tests
+          ./android_save_probe_tests
 
   history-readback-probe:
     name: Build the read-only Android SQLite history verifier
@@ -434,18 +436,18 @@ jobs:
             adb push readback_probe/android_history_fixture /data/local/tmp/tenrate_history_readback
             test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             test "${{ matrix.history }}" != baseline || ./knowledge_save_probe pdf_attachment_evidence --pdf-attachment || touch pdf_attachment_failed
-            test "${{ matrix.history }}" != baseline || adb shell pm clear com.ofairyo.gridtimer
+            test "${{ matrix.history }}" != baseline || (timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe pdf_attachment_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer)
             test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             test "${{ matrix.history }}" != baseline || ./knowledge_save_probe word_evidence --word || touch word_failed
-            test "${{ matrix.history }}" != baseline || adb shell pm clear com.ofairyo.gridtimer
+            test "${{ matrix.history }}" != baseline || (timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe word_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer)
             ./document_typing_probe document_typing_evidence || touch document_typing_failed
-            adb shell pm clear com.ofairyo.gridtimer
+            (timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe document_typing_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer)
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             ./knowledge_save_probe sticky_newline_evidence --sticky-newlines || touch sticky_newlines_failed
-            adb shell pm clear com.ofairyo.gridtimer
+            (timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe sticky_newline_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer)
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             ./knowledge_save_probe knowledge_save_evidence || touch knowledge_save_failed
-            test "${{ matrix.history }}" != baseline || adb shell pm clear com.ofairyo.gridtimer
+            test "${{ matrix.history }}" != baseline || (timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe knowledge_save_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer)
             test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN
             test "${{ matrix.history }}" != baseline || ./knowledge_save_probe migration_evidence --storage-migration || touch migration_failed
             grep -Fx 'profile=${{ matrix.history }}' knowledge_save_evidence/stress_profile.txt

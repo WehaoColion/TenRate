@@ -32,7 +32,6 @@ mod android_ai_probe_text;
 #[cfg(test)]
 #[path = "android_locale_probe_text.rs"]
 mod android_locale_probe_text;
-#[cfg(test)]
 const AI_PROBE_SOURCE: &str = include_str!("android_ai_conversation_probe.rs");
 #[cfg(test)]
 const LOCALE_PROBE_SOURCE: &str = include_str!("android_locale_probe.rs");
@@ -383,8 +382,25 @@ fn require_pdf_semantics_opt_in(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn require_ai_launcher_readiness(source: &str) -> Result<(), String> {
+    let module = source
+        .find("mod android_launcher_ready;")
+        .ok_or("AI acceptance must reuse the bounded launcher readiness check")?;
+    let ready = source
+        .find("android_launcher_ready::await_home(dir)?;")
+        .ok_or("AI acceptance must await a stable launcher before starting the app")?;
+    let launch = source
+        .find(r#"cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;"#)
+        .ok_or("AI acceptance launch command is missing")?;
+    if !(module < ready && ready < launch) {
+        return Err("AI launcher readiness must run before the tested app starts".into());
+    }
+    Ok(())
+}
+
 fn check_repository() -> Result<(), String> {
     require_pdf_semantics_opt_in(PDF_MEDIA_SOURCE)?;
+    require_ai_launcher_readiness(AI_PROBE_SOURCE)?;
     require_history_reclaim_gate(WORKFLOW, HISTORY_MIGRATION_SOURCE)?;
     require_device_history_readback(WORKFLOW, SAVE_PROBE)?;
     ANDROID_RELEASE.require_history_head(HISTORY)?;
@@ -680,13 +696,14 @@ mod tests {
     }
 
     #[test]
-    fn sticky_long_input_is_paced_and_verified_before_version_creation() {
-        // API 35 artifact 15234674079 observed 247/249 bytes when a 40-digit
-        // row was sent in one shell command; API 36 artifact 15235331537 passed.
-        // Pace the same exact marker in chunks and verify each authored row.
+    fn sticky_long_input_uses_physical_keys_and_is_verified_before_version_creation() {
+        // API 36 artifact 16663896095 observed 125/126 bytes when the text
+        // subcommand acknowledged chunks before the busy IME consumed them.
+        // Keep one synchronous physical-key burst and verify every authored row.
         assert!(SAVE_PROBE.contains("ImeStableText::new(row)"));
-        assert!(SAVE_PROBE.contains("stable.chunks(10)"));
+        assert!(SAVE_PROBE.contains("stable.physical_keyevent_command()"));
         assert!(SAVE_PROBE.contains("verify_sticky_body_progress(&evidence, index, &expected)?;"));
+        assert!(!SAVE_PROBE.contains("stable.chunks(10)"));
         assert!(!SAVE_PROBE.contains("cmd(&[\"shell\",\"input\",\"text\",&sticky_authored_row(index)])?;"));
     }
 
@@ -820,5 +837,17 @@ mod tests {
         assert!(!prove_directory(&editor, Some(title)));
         assert!(prove_directory(&folder, Some(title)));
         assert!(!prove_directory(&folder.replace("[0,0][100,50]", "[0,0][0,0]"), Some(title)));
+    }
+
+    #[test]
+    fn ai_acceptance_cannot_start_before_launcher_readiness() {
+        assert!(require_ai_launcher_readiness(AI_PROBE_SOURCE).is_ok());
+        let missing = AI_PROBE_SOURCE.replace(
+            "android_launcher_ready::await_home(dir)?;",
+            "let _ = dir;",
+        );
+        assert!(require_ai_launcher_readiness(&missing)
+            .unwrap_err()
+            .contains("stable launcher"));
     }
 }
