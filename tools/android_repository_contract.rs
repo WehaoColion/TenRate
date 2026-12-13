@@ -196,9 +196,8 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         .map(|(drawing, _)| drawing)
         .ok_or("Keep the knowledge title drawing in KnowledgeDirectoryMotion")?;
     if !motion.contains("val titleLayer: Modifier = Modifier.graphicsLayer")
-        || !motion.contains("compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto")
         || motion.contains("drawWithContent") {
-        return Err("Use the retained title layer in KnowledgeDirectoryMotion.titleLayer; avoid per-frame draw recording and forced offscreen buffers".into());
+        return Err("Use the retained title layer in KnowledgeDirectoryMotion.titleLayer and avoid per-frame draw recording".into());
     }
     for required in [
         "size.width * translation.value",

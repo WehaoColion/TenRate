@@ -1828,7 +1828,9 @@ private class KnowledgeDirectoryMotion(initialOffset: Float) {
     // Move the cached title display list by a layer property. A draw modifier
     // re-recorded the surrounding content on the API 35 simulator.
     val titleLayer: Modifier = Modifier.graphicsLayer {
-        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
+        // This layer is bounded to the archive identity row. Rasterize it once
+        // while translating so glyphs and text are not resubmitted every frame.
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
         // Avoid resampling text at fractional positions on every spring frame.
         translationX = kotlin.math.round(size.width * translation.value)
     }

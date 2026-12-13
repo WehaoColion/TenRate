@@ -320,10 +320,24 @@ fn create_node(
         }
     }
     capture(root, "03_page_dialog");
-    let edit = elements(&dump()?).into_iter()
-        .find(|node| node.class_name.ends_with("EditText")
-            && node.bounds[2] - node.bounds[0] > 60)
-        .ok_or("New-page title field not accessible")?;
+    // A million authenticated history rows can finish recovery before Compose
+    // has published the dialog's next accessibility tree. The create action is
+    // sent exactly once; wait only for its editable field and never retry or
+    // confirm an unobserved dialog.
+    let dialog_started = std::time::Instant::now();
+    let edit = loop {
+        if let Some(edit) = elements(&dump()?).into_iter()
+            .find(|node| node.class_name.ends_with("EditText")
+                && node.bounds[2] - node.bounds[0] > 60)
+        {
+            break edit;
+        }
+        if dialog_started.elapsed() >= Duration::from_secs(15) {
+            capture(root, "03_page_dialog_not_accessible");
+            return Err("New-page title field not accessible after one create action and 15 seconds".into());
+        }
+        sleep(Duration::from_millis(250));
+    };
     tap(&edit)?;
     // Creation is not timed until confirmation. Observe the focused field after
     // each bounded digit chunk, never use Enter to implicitly submit a dialog.

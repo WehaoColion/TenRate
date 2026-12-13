@@ -1,3 +1,4 @@
+// v3.0.3.57 - Cache bounded static surfaces while they move and preserve exact large-history acceptance.
 // v3.0.3.54 - Keep timer scrolling on the direct render path and pace knowledge motion from one frame clock.
 // v3.0.3.53 - Index attachment deletions once per workspace.
 // v3.0.3.52 - Index revision metadata and stream authenticated history plans.
@@ -277,8 +278,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 34
-        versionCode 30190
-        versionName '3.0.3.56'
+        versionCode 30191
+        versionName '3.0.3.57'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'
