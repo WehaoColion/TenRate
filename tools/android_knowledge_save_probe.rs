@@ -1574,12 +1574,55 @@ fn wait_storage_body(expected: &str, started: std::time::Instant) -> Result<u128
     Err(format!("Fixed-length edit did not achieve exact UI and SQLite receipt within {EDIT_BUDGET_MS}ms"))
 }
 
-fn app_anrs(events: &str) -> Vec<&str> {
+fn application_events<'a>(events: &'a str, tag: &str) -> Vec<&'a str> {
     events.lines().filter(|line| {
-        line.split_once("am_anr").and_then(|(_, entry)| entry.split_once('['))
+        line.split_once(tag).and_then(|(_, entry)| entry.split_once('['))
             .and_then(|(_, fields)| fields.split(',').nth(2))
             .is_some_and(|process| process.trim().split(':').next() == Some(PACKAGE))
     }).collect()
+}
+
+fn app_anrs(events: &str) -> Vec<&str> {
+    application_events(events, "am_anr")
+}
+
+// Do not clear a fixture until a live emulator shell has answered and the
+// app's event buffer has been checked. No operation on application data here.
+fn check_fixture_events(root: &Path) -> Result<(), String> {
+    let events = cmd(&["-e", "logcat", "-d", "-b", "events", "-s", "am_anr:I", "am_crash:I"])?;
+    let summary = FixtureEvents::read(&events);
+    let counts = format!(
+        "app_anr={} app_crash={} pixel_launcher_anr={}",
+        summary.hangs, summary.crashes, summary.launcher_hangs
+    );
+    fs::write(root.join("before_reset.txt"), &counts).map_err(|e| e.to_string())?;
+    println!("{counts}");
+    if !summary.allows_reset() {
+        return Err("Application crash or ANR before scenario reset".into());
+    }
+    Ok(())
+}
+
+struct FixtureEvents {
+    hangs: usize,
+    crashes: usize,
+    launcher_hangs: usize,
+}
+
+impl FixtureEvents {
+    fn read(events: &str) -> Self {
+        Self {
+            hangs: app_anrs(events).len(),
+            crashes: application_events(events, "am_crash").len(),
+            launcher_hangs: events.lines().filter(|line| {
+                line.contains("am_anr") && line.contains(",com.google.android.apps.nexuslauncher,")
+            }).count(),
+        }
+    }
+
+    fn allows_reset(&self) -> bool {
+        self.hangs == 0 && self.crashes == 0
+    }
 }
 
 #[cfg(test)]
@@ -1590,6 +1633,10 @@ mod startup_events {
         let timer = "I am_anr  : [0,47,com.ofairyo.gridtimer,1,Broadcast of Intent { act=android.intent.action.BOOT_COMPLETED }]";
         let events = format!("{launcher}\n{timer}");
         assert_eq!(super::app_anrs(&events), vec![timer]);
+        assert!(super::FixtureEvents::read(launcher).allows_reset());
+        assert!(!super::FixtureEvents::read(&events).allows_reset());
+        let crash = "I am_crash : [0,47,com.ofairyo.gridtimer:worker,1,java.lang.Error]";
+        assert!(!super::FixtureEvents::read(crash).allows_reset());
     }
 }
 
@@ -1643,18 +1690,27 @@ fn main() {
     let path = env::args_os().nth(1).map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("knowledge_save_evidence"));
     fs::create_dir_all(&path).expect("evidence directory");
+    let mode = env::args().nth(2);
+    if mode.as_deref() == Some("--before-reset") {
+        if let Err(error) = check_fixture_events(&path) {
+            eprintln!("Cannot verify emulator before reset: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let workload = format!("profile={}\nhistory_rows={HISTORY_ROWS}\nhistory_padding_bytes={HISTORY_PADDING_BYTES}\nedit_rounds={EDIT_ROUNDS}\nburst_rounds={BURST_ROUNDS}\nsticky_rounds={STICKY_ROUNDS}\nsave_budget_ms={SAVE_BUDGET_MS}\nrecovery_budget_seconds={RECOVERY_BUDGET_SECONDS}\n", ACTIVE.name);
     fs::write(path.join("stress_profile.txt"), &workload).expect("workload evidence");
     println!("{workload}");
-    let mode = env::args().nth(2);
     let result = if mode.as_deref() == Some("--storage-growth") {
         storage_growth(&path)
     } else if mode.as_deref() == Some("--storage-migration") {
         android_storage_migration_probe::run(&path)
     } else if mode.as_deref() == Some("--pdf-attachment") {
-        android_word_acceptance::run_pdf_attachment(&path)
+        android_launcher_ready::await_home(&path)
+            .and_then(|_| android_word_acceptance::run_pdf_attachment(&path))
     } else if mode.as_deref() == Some("--word") {
-        android_word_acceptance::run(&path)
+        android_launcher_ready::await_home(&path)
+            .and_then(|_| android_word_acceptance::run(&path))
     } else if mode.as_deref() == Some("--sticky-newlines") {
         // Standalone signed APK regression on clean state, before heavy load.
         // Still exercises real editing, four version commits (one competing
