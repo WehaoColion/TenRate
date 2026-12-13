@@ -1828,9 +1828,7 @@ private class KnowledgeDirectoryMotion(initialOffset: Float) {
     // Move the cached title display list by a layer property. A draw modifier
     // re-recorded the surrounding content on the API 35 simulator.
     val titleLayer: Modifier = Modifier.graphicsLayer {
-        // This layer is bounded to the archive identity row. Rasterize it once
-        // while translating so glyphs and text are not resubmitted every frame.
-        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
         // Avoid resampling text at fractional positions on every spring frame.
         translationX = kotlin.math.round(size.width * translation.value)
     }
@@ -1910,6 +1908,9 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val haptic = LocalHapticFeedback.current
     val workerScope = key(workspace, parentId) { rememberCoroutineScope() }
     val listState = key(workspace, parentId) { rememberLazyListState() }
+    // Never reuse a child's action callbacks in the parent header. This
+    // Bundle-compatible key cannot collide with the String keys of documents.
+    val headerKey = remember(workspace, parentId) { arrayListOf(workspace, parentId) }
     val directoryScope = remember(index, workspace, parentId, active, busy) {
         knowledgeDirectoryOrderScope(index, workspace, parentId, active && !busy)
     }
@@ -1917,7 +1918,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val latestScope by rememberUpdatedState(directoryScope)
     val latestFreshScope by rememberUpdatedState(currentScope)
     val latestInteractive by rememberUpdatedState(active && !busy)
-    val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }
+    val callbacksAlive = remember(workerScope) { java.util.concurrent.atomic.AtomicBoolean(true) }
     // Empty and singleton directories have exactly one possible visible order.
     // A cardinality transition back to multiple children must acquire a fresh
     // durable order before any drag or accessibility reorder can be admitted.
@@ -2101,7 +2102,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             handleBounds.clear()
         }
     }
-    LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {
+    LaunchedEffect(callbacksAlive, needsStoredOrder, reload) {
         if (!needsStoredOrder) return@LaunchedEffect
         loading = true
         try {
@@ -2160,7 +2161,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         }) {
         LazyColumn(Modifier.fillMaxSize(), state = listState, userScrollEnabled = active && dragging == null && !saving,
             contentPadding = PaddingValues(bottom = 100.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item(key = 0L) {
+            item(key = headerKey) {
                 val archive = knowledgeArchivePalette()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {

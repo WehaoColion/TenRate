@@ -196,6 +196,8 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         .map(|(drawing, _)| drawing)
         .ok_or("Keep the knowledge title drawing in KnowledgeDirectoryMotion")?;
     if !motion.contains("val titleLayer: Modifier = Modifier.graphicsLayer")
+        || !motion.contains("compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto")
+        || motion.contains("CompositingStrategy.Offscreen")
         || motion.contains("drawWithContent") {
         return Err("Use the retained title layer in KnowledgeDirectoryMotion.titleLayer and avoid per-frame draw recording".into());
     }
@@ -645,6 +647,10 @@ mod tests {
 "#);
         let error = require_knowledge_motion_architecture(&historical).unwrap_err();
         assert!(error.contains("Use the retained title layer"));
+        let mut retained_texture = HIERARCHY_UI_SOURCE.to_owned();
+        retained_texture.replace_range(start..end, &HIERARCHY_UI_SOURCE[start..end]
+            .replace("CompositingStrategy.Auto", "CompositingStrategy.Offscreen"));
+        assert!(require_knowledge_motion_architecture(&retained_texture).is_err());
         let remount = HIERARCHY_UI_SOURCE.replace(
             "        KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,",
             "        key(workspace, parentId) { KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,");

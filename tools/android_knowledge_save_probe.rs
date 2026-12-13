@@ -297,44 +297,70 @@ fn create_folder(root: &Path, title: &str) -> Result<u128, String> {
     create_node(root, title, true, false, || Ok(()))
 }
 
+fn visible_app_nodes(xml: &str) -> Vec<Node> {
+    elements(xml).into_iter().filter(|n| n.package == PACKAGE &&
+        n.bounds[0] < n.bounds[2] && n.bounds[1] < n.bounds[3]).collect()
+}
+
+fn unique_label<'a>(nodes: &'a [Node], labels: &[&str]) -> Option<&'a Node> {
+    let mut matches = nodes.iter().filter(|n| labels.contains(&n.label.as_str())
+        || labels.contains(&n.description.as_str()));
+    let node = matches.next()?;
+    matches.next().is_none().then_some(node)
+}
+
+// Compose exposes the label as a TextView and its enclosing button as the
+// clickable node. A disabled button can still have an enabled label.
+fn enabled_control<'a>(nodes: &'a [Node], labels: &[&str]) -> Option<&'a Node> {
+    let label = unique_label(nodes, labels)?;
+    let [l, t, r, b] = label.bounds;
+    let control = nodes.iter().filter(|n| n.clickable && n.bounds[0] <= l && n.bounds[1] <= t
+        && n.bounds[2] >= r && n.bounds[3] >= b)
+        .min_by_key(|n| i64::from(n.bounds[2] - n.bounds[0]) * i64::from(n.bounds[3] - n.bounds[1]))?;
+    (control.enabled && label.enabled).then_some(label)
+}
+
+fn create_entry(xml: &str, folder: bool) -> Option<Node> {
+    if !prove_directory(xml, None) { return None; }
+    let labels = if folder { ["新建子文件夹", "New subfolder"] } else { ["新建子页面", "New subpage"] };
+    enabled_control(&visible_app_nodes(xml), &labels).cloned()
+}
+
+const CONFIRM: &[&str] = &["确定", "Confirm", "OK"];
+
+fn title_field(nodes: &[Node], folder: bool) -> Option<&Node> {
+    let titles = if folder { ["新建文件夹", "New folder"] } else { ["新建页面", "New page"] };
+    unique_label(nodes, &titles)?;
+    unique_label(nodes, CONFIRM)?;
+    unique_label(nodes, &["取消", "Cancel"])?;
+    let mut edits = nodes.iter().filter(|n| n.class_name.ends_with("EditText"));
+    let field = edits.next()?;
+    (edits.next().is_none() && field.enabled && field.bounds[2] - field.bounds[0] > 60).then_some(field)
+}
+
 fn create_node(
     root: &Path, page_name: &str, folder: bool, measure_receipt: bool,
     before_confirm: impl FnOnce() -> Result<(), String>,
 ) -> Result<u128, String> {
-    let labels: &[&str] = if folder {
-        &["新建子文件夹", "新建文件夹", "New subfolder"]
-    } else { &["新建子页面", "新建页面", "New subpage"] };
-    if !tap_any(labels)? {
+    let before = dump()?;
+    let Some(entry) = create_entry(&before, folder) else {
         capture(root, "03_no_create_action");
-        return Err("Knowledge directory has no accessible create-page control".into());
-    }
-    // Root screens may expose a direct button or a compact "新建" menu.
-    // Require the actual dialog, not merely the menu's accessibility label.
-    let before_dialog = dump()?;
-    let dialog_label = if folder { "新建文件夹" } else { "新建页面" };
-    let english_label = if folder { "New folder" } else { "New page" };
-    if !before_dialog.contains(dialog_label) && !before_dialog.contains(english_label) {
-        let menu: &[&str] = if folder { &["子文件夹", "Subfolder"] } else { &["子页面", "Subpage"] };
-        if !tap_any(menu)? {
-            return Err("Tapped create entry, but no requested action was offered".into());
-        }
-    }
-    capture(root, "03_page_dialog");
-    // A million authenticated history rows can finish recovery before Compose
-    // has published the dialog's next accessibility tree. The create action is
-    // sent exactly once; wait only for its editable field and never retry or
-    // confirm an unobserved dialog.
+        return Err("Expected a unique enabled create control in the current directory".into());
+    };
+    fs::write(root.join("03_before_create.xml"), before).map_err(|e| e.to_string())?;
+    // Both controls open a dialog directly. In particular, 子页面 is a
+    // substring of 新建子页面, not evidence of a second menu action.
+    send_tap(&entry)?;
     let dialog_started = std::time::Instant::now();
     let edit = loop {
-        if let Some(edit) = elements(&dump()?).into_iter()
-            .find(|node| node.class_name.ends_with("EditText")
-                && node.bounds[2] - node.bounds[0] > 60)
-        {
-            break edit;
-        }
+        let view = dump()?;
         if dialog_started.elapsed() >= Duration::from_secs(15) {
             capture(root, "03_page_dialog_not_accessible");
             return Err("New-page title field not accessible after one create action and 15 seconds".into());
+        }
+        if let Some(edit) = title_field(&visible_app_nodes(&view), folder) {
+            capture(root, "03_page_dialog");
+            break edit.clone();
         }
         sleep(Duration::from_millis(250));
     };
@@ -372,14 +398,15 @@ fn create_node(
     capture(root, "04_title_entered");
     let title_in_field = |view: &str| elements(view).iter()
         .any(|node| node.class_name.ends_with("EditText") && node.label == page_name);
-    if !title_in_field(&dump()?) {
+    let ready = visible_app_nodes(&dump()?);
+    if title_field(&ready, folder).map(|field| field.label.as_str()) != Some(page_name) {
         return Err("The IME did not commit the complete page name in the editable field".into());
     }
-    let confirmation = find(&["确定", "Confirm", "OK"])?
-        .ok_or("New-page confirmation is missing")?;
+    let confirmation = enabled_control(&ready, CONFIRM)
+        .ok_or("New-page confirmation is missing, ambiguous or disabled")?;
     before_confirm()?;
     let started = std::time::Instant::now();
-    send_tap(&confirmation)?;
+    send_tap(confirmation)?;
     let mut saved = false;
     let mut tick = 0;
     while if measure_receipt { started.elapsed().as_millis() <= SAVE_BUDGET_MS } else { tick < 28 } {
@@ -1482,9 +1509,16 @@ fn run(root: &Path) -> Result<String, String> {
         capture(&folder_evidence, "child_page_return_failed");
         return Err("New child page did not return to its parent directory".into());
     }
-    for _ in 0..2 {
+    for parent in [Some(ROOT_FOLDER), None] {
         if !tap_any(&["返回", "Back"])? {
             return Err("Could not navigate from created folder to its parent".into());
+        }
+        let view = dump()?;
+        let current = visible_app_nodes(&view);
+        if !prove_directory(&view, parent) || (parent.is_none()
+            && unique_label(&current, &["知识设置", "Knowledge settings"]).is_none()) {
+            capture(&folder_evidence, "wrong_parent_after_back");
+            return Err("Back did not reach the expected parent before the contended save".into());
         }
     }
     directory(root)?;
@@ -1659,6 +1693,27 @@ impl FixtureEvents {
     fn allows_reset(&self) -> bool {
         self.hangs == 0 && self.crashes == 0
     }
+}
+
+#[cfg(test)]
+#[test]
+fn create_controls_and_title_fields_are_not_interchangeable() {
+    let node = |text: &str, class: &str| format!(
+        r#"<node package="{PACKAGE}" class="{class}" enabled="true" text="{text}" bounds="[209,543][395,595]" />"#);
+    let label = |text| node(text, "android.widget.TextView");
+    let button = r#"<node package="com.ofairyo.gridtimer" enabled="true" clickable="true" bounds="[74,506][529,632]">"#;
+    let directory = format!("{button}{}</node>{}{}{}", label("新建子页面"), label("新建子文件夹"),
+        label("读取排序"), label("知识设置"));
+    assert!(create_entry(&directory, false).is_some());
+    assert!(create_entry(&directory.replacen("enabled=\"true\"", "enabled=\"false\"", 1), false).is_none());
+    assert!(create_entry(&(directory.clone() + &label("新建子页面")), false).is_none());
+    assert!(title_field(&visible_app_nodes(&directory), false).is_none());
+    let field = node("", "android.widget.EditText");
+    let dialog = format!("{}{field}{}{}", label("新建页面"), label("取消"), label("确定"));
+    assert!(title_field(&visible_app_nodes(&dialog), false).is_some());
+    assert!(title_field(&visible_app_nodes(&dialog), true).is_none());
+    assert!(title_field(&visible_app_nodes(&(dialog.clone() + &field)), false).is_none());
+    assert!(title_field(&visible_app_nodes(&dialog.replace(PACKAGE, "unrelated")), false).is_none());
 }
 
 #[cfg(test)]

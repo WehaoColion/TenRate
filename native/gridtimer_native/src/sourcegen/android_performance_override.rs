@@ -70,28 +70,6 @@ fn replace_section(
 fn render_screen(base: &str) -> Result<String, String> {
     let mut rendered = base.to_string();
 
-    // A stationary card should not allocate an offscreen texture. While the
-    // grid itself moves, however, the card contents are unchanged and a bounded
-    // retained texture avoids re-rasterizing all chrome and text on every
-    // scroll frame. The running card stays direct so its live reading remains
-    // independent from scroll-layer invalidation.
-    replace_once(
-        &mut rendered,
-        r#"            // Read scroll state in the layer, never on each grid offset in composition.
-            // The floating drag copy has no grid owner and keeps its exterior shadow.
-            compositingStrategy = if (!isDragging && !isHiddenPlaceholder &&
-                (!isRunning || gridState?.isScrollInProgress == true))
-                androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-            else androidx.compose.ui.graphics.CompositingStrategy.Auto"#,
-        r#"            // Cache only unchanged cards while the grid is moving.
-            // Live readings and all stationary cards stay on the direct path.
-            compositingStrategy = if (!isRunning && !isDragging && !isHiddenPlaceholder &&
-                gridState?.isScrollInProgress == true)
-                androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-            else androidx.compose.ui.graphics.CompositingStrategy.Auto"#,
-        "scroll-bounded timer-tile retained layer",
-    )?;
-
     // Knowledge covers the backdrop. The board uses an opaque fill so a tick
     // or a scroll does not blend three screen-sized gradients.
     replace_once(
