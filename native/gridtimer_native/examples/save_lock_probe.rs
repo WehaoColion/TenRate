@@ -30,7 +30,11 @@ impl DesktopSaveObserver for Measure {
         let start = Instant::now();
         let result = operation();
         let end = Instant::now();
-        if matches!(phase, DesktopSavePhase::OpenAndFullIntegrity) && self.acquired.is_none() {
+        if matches!(
+            phase,
+            DesktopSavePhase::OpenAndFullIntegrity | DesktopSavePhase::WriterReservation
+        ) && self.acquired.is_none()
+        {
             match self.other.execute_batch("BEGIN IMMEDIATE; ROLLBACK") {
                 Err(err) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
                     self.acquired = Some(end);
@@ -161,7 +165,7 @@ fn main() {
     for (name, values) in [
         ("lock_us", locks),
         ("save_us", totals),
-        ("begin_immediate_us", waits),
+        ("reserve_writer_us", waits),
     ] {
         report(name, values);
     }
