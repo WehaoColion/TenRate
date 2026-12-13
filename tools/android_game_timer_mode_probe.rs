@@ -16,6 +16,7 @@ mod android_fresh_hierarchy;
 mod android_launcher_overlay;
 mod android_timer_frames;
 mod android_frame_timings;
+mod android_board_acceptance;
 use android_release_identity::{installed_version, ANDROID_APP_VERSION as VERSION};
 const MODE_WORK_ID: &str = "game_timer_mode_work";
 const MODE_GAME_ID: &str = "game_timer_mode_game";
@@ -24,6 +25,7 @@ const GAME_ACTION: &str = "com.ofairyo.gridtimer.action.GAME_TIMER_REMINDER";
 #[derive(Clone, Debug)]
 struct Node {
     text: String,
+    editable: bool,
     description: String,
     resource_id: String,
     selected: bool,
@@ -81,6 +83,7 @@ fn nodes(xml: &str) -> Vec<Node> {
         }
         Some(Node {
             text: attr(head, "text"),
+            editable: attr(head, "class") == "android.widget.EditText",
             description,
             resource_id,
             selected: attr(head, "selected") == "true" || attr(head, "checked") == "true",
@@ -326,6 +329,7 @@ fn run(root: &Path) -> Result<(), String> {
     sleep(Duration::from_secs(2));
     capture_mode(root, "13_work_mode_after_restart", MODE_WORK_ID)?;
     let scroll = android_timer_frames::scroll(root);
+    let board = android_board_acceptance::exercise(root);
 
     let events = cmd(&["logcat", "-b", "events", "-d", "-s", "am_anr:I", "am_crash:I"])?;
     let failures: Vec<_> = events.lines().filter(|line| line.contains(PACKAGE)).collect();
@@ -336,6 +340,8 @@ fn run(root: &Path) -> Result<(), String> {
     if runtime.contains("FATAL EXCEPTION") {
         return Err("The game-mode exercise produced an AndroidRuntime fatal exception".into());
     }
+    if let Err(error) = &scroll { eprintln!("Scroll verification failed: {error}"); }
+    board?;
     scroll
 }
 
@@ -362,6 +368,8 @@ fn main() {
              on pause and work-mode switch; the background game notification coincided \
              with one successful BREAK SoundPool stream (no physical speaker test), the next \
              interval was armed and switching to work cleared the notification; work mode survived restart. \
+             The Chinese board showed slots 01 through 14 in order. Timer detail opened and closed. \
+             A synthetic income of 12.34 was visible after force-stop and restart in risk control. \
              Screenshots, accessibility hierarchies, alarm dumps and runtime logs are attached.\n"
         ),
         Err(error) => format!(
