@@ -1,5 +1,6 @@
 # Android 3.0.3.55 候选
 
+当前状态为合并前候选，尚未公开安装包。
 编辑器使用 Compose 1.8 稳定版中对输入法光标信息空值的防护，修复高压连续编辑时偶发的 `CursorAnchorInfoController` 崩溃。修复依据为 [Android Issue 313010266](https://issuetracker.google.com/issues/313010266) 与 [Compose 1.8 官方发布说明](https://android-developers.googleblog.com/2025/04/whats-new-in-jetpack-compose-april-25.html)。知识目录恢复上一版已经验证过的提交节拍，不保留 3.0.3.54 中导致 P95 由 33.835 毫秒恶化到 103.206 毫秒的帧时钟改动。
 
 验收探针不再把一整行数字交给单次多按键命令。每个数字由独立、同步的物理按键命令发送，并在每行创建版本前核对完整内容；漏字不会重试或补写，而是直接判定失败。保存按键到提交、强制停止后重开和独立数据库基准继续分别记录。
