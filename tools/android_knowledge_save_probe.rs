@@ -48,7 +48,7 @@ use std::{
     time::Duration,
 };
 mod android_save_exit_policy;
-use android_save_exit_policy::should_send_editor_exit_back;
+use android_save_exit_policy::{keyboard_dismissal_recorded, should_send_editor_exit_back};
 
 const PACKAGE: &str = "com.ofairyo.gridtimer";
 const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
@@ -553,8 +553,18 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
     // The toolbar is hidden while the IME is visible. Back first dismisses
     // the keyboard; never reuse a coordinate captured before the long edit.
     cmd(&["shell", "input", "keyevent", "4"])?;
-    // First Back dismisses the IME. Allow the editor to settle before the second Back.
-    sleep(Duration::from_millis(250));
+    // Do not guess when the asynchronous IME dismissal has finished. Sending
+    // the only editor-exit Back before this app receipt can consume it as a
+    // second keyboard dismissal and leave the editor open. Read-only log
+    // polling remains inside the original eight-second wall-clock budget.
+    loop {
+        let trace = cmd(&["logcat", "-d", "-s", "NoteSaveLatency:I"])?;
+        if keyboard_dismissal_recorded(&trace) { break; }
+        if started.elapsed() >= Duration::from_millis(1_500) {
+            return Err("Keyboard dismissal was not confirmed before editor exit".into());
+        }
+        sleep(Duration::from_millis(50));
+    }
     let mut exited = false;
     let mut back_sent = false;
     let exit_expected = format!("{expected}{burst}");
