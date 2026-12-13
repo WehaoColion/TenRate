@@ -177,6 +177,20 @@ fn elements(xml: &str) -> Vec<Node> {
 mod android_fresh_hierarchy;
 mod android_launcher_overlay;
 mod android_launcher_ready;
+
+fn send_physical_keys(stable: ImeStableText<'_>) -> Result<u128, String> {
+    let started = std::time::Instant::now();
+    let mut commands = stable.physical_keyevent_commands().peekable();
+    while let Some(command) = commands.next() {
+        // Each command is a distinct, synchronous physical event. Never retry
+        // or repair a missing key: the existing exact UI check must fail closed.
+        cmd(&["shell", &command])?;
+        if commands.peek().is_some() {
+            sleep(Duration::from_millis(12));
+        }
+    }
+    Ok(started.elapsed().as_millis())
+}
 fn dump() -> Result<String, String> {
     android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/knowledge_appearance.xml", 6)
 }
@@ -535,21 +549,18 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
         }
     }
     ensure_append_caret(root, &expected, "burst")?;
-    // Send all authored markers as one key burst, without restarting Android's
-    // input command for each row. There is no autosave wait between markers.
+    // Send every authored marker as a separately acknowledged physical key.
+    // There is no autosave wait between markers.
     let mut burst = (0..BURST_ROUNDS).map(|i| format!("943{i:02}")).collect::<String>();
     let burst_digits = burst.len();
     burst.push_str(EDIT_EXIT_MARKER);
     // Preserve the immediate final edit/Back sequence: clear the diagnostic
     // buffer BEFORE the burst, never between the final key and Back.
     cmd(&["logcat", "-c"])?;
-    let command = ImeStableText::new(&burst)
-        .map_err(str::to_owned)?
-        .physical_keyevent_command();
-    let burst_started = std::time::Instant::now();
-    cmd(&["shell", &command])?;
+    let injection_ms = send_physical_keys(
+        ImeStableText::new(&burst).map_err(str::to_owned)?
+    )?;
     let started = std::time::Instant::now();
-    let injection_ms = burst_started.elapsed().as_millis();
     // The toolbar is hidden while the IME is visible. Back first dismisses
     // the keyboard; never reuse a coordinate captured before the long edit.
     cmd(&["shell", "input", "keyevent", "4"])?;
@@ -1007,13 +1018,10 @@ fn sticky_body_text(xml: &str) -> Option<String> {
 
 fn type_sticky_row(row: &str) -> Result<(), String> {
     let stable = ImeStableText::new(row).map_err(str::to_owned)?;
-    // Keep the exact authored pressure payload on the physical key path. The
-    // text subcommand can acknowledge a chunk before a busy IME has consumed
-    // every byte, which produced a real 126/125-byte pre-version mismatch.
-    // One synchronous key burst preserves order and still fails closed on the
-    // row-level UI comparison below. Never repair or retry missing input.
-    let command = stable.physical_keyevent_command();
-    cmd(&["shell", &command])?;
+    // Keep the exact authored pressure payload on separate physical key
+    // invocations. The row-level UI comparison below remains the authority;
+    // never repair or retry missing input.
+    send_physical_keys(stable)?;
     sleep(Duration::from_millis(60));
     Ok(())
 }
