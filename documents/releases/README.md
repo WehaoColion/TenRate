@@ -1,3 +1,5 @@
+[Android 3.0.3.60 合并目录动效帧时钟](android/release_notes_v3.0.3.60.md)。
+
 [Android 3.0.3.59 目录重返生命周期与连续输入证据](android/release_notes_v3.0.3.59.md)。
 
 [Android 3.0.3.58 便签连续换行与知识目录返回](android/release_notes_v3.0.3.58.md)。

@@ -1779,49 +1779,6 @@ private data class KnowledgeDirectoryDragVisual(
     val heightPx: Int
 )
 
-// Back pressure for this title alone. Register inside the parent frame
-// callback, before draw dispatch. A fast renderer can deliver every vsync.
-// A slow renderer gets the next real spring position, never a queue of old
-// positions. No listener survives a cancelled navigation.
-@androidx.annotation.RequiresApi(29)
-private class DirectoryCommitClock(
-    private val view: android.view.View,
-    private val upstream: MonotonicFrameClock,
-    private val position: () -> Float
-) : MonotonicFrameClock {
-    override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
-        val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val callback = Runnable { committed.complete(Unit) }
-        var pending: android.view.ViewTreeObserver? = null
-        try {
-            val result = upstream.withFrameNanos { time ->
-                val before = position()
-                val sample = onFrame(time)
-                val after = position()
-                if (after != before && after != 0f && view.isAttachedToWindow && view.isHardwareAccelerated) {
-                    val observer = view.viewTreeObserver
-                    if (observer.isAlive) {
-                        observer.registerFrameCommitCallback(callback)
-                        pending = observer
-                    }
-                }
-                sample
-            }
-            // The platform need not commit an occluded or unchanged window.
-            // Suspend only this animation, never the UI thread or another clock.
-            if (pending != null && !committed.isCompleted) {
-                kotlinx.coroutines.withTimeoutOrNull(48L) { committed.await() }
-            }
-            return result
-        } finally {
-            val observer = pending
-            if (observer != null && observer.isAlive && !committed.isCompleted) {
-                observer.unregisterFrameCommitCallback(callback)
-            }
-        }
-    }
-}
-
 private class KnowledgeDirectoryMotion(initialOffset: Float) {
     private val translation = Animatable(initialOffset)
 
@@ -1833,16 +1790,15 @@ private class KnowledgeDirectoryMotion(initialOffset: Float) {
         translationX = kotlin.math.round(size.width * translation.value)
     }
 
-    suspend fun settle(active: Boolean, view: android.view.View) {
+    suspend fun settle(active: Boolean) {
         if (!active) translation.snapTo(0f)
         else if (translation.value != 0f) {
             // Wait for the incoming directory's first layout before moving its title.
             withFrameNanos { }
-            val parent = kotlin.coroutines.coroutineContext[MonotonicFrameClock]
-            if (android.os.Build.VERSION.SDK_INT >= 29 && parent != null && view.isHardwareAccelerated) {
-                val clock = DirectoryCommitClock(view, parent) { translation.value }
-                kotlinx.coroutines.withContext(clock) { animateTitle() }
-            } else animateTitle()
+            // Compose 1.8 already conflates animation work to its current frame.
+            // Waiting for a View frame-commit callback here adds another render
+            // fence after every sample and turns 16.7 ms motion into 32-50 ms.
+            animateTitle()
         }
     }
 
@@ -1882,8 +1838,7 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
     }
     SideEffect { previous.set(route) }
     val motion = remember(workspace, parentId, initialOffset) { KnowledgeDirectoryMotion(initialOffset) }
-    val view = androidx.compose.ui.platform.LocalView.current
-    LaunchedEffect(motion, active, view) { motion.settle(active, view) }
+    LaunchedEffect(motion, active) { motion.settle(active) }
     // The document transition frame owns the opaque window background.
     val viewport = Modifier.fillMaxSize().clipToBounds()
     Box(if (active) viewport else viewport.clearAndSetSemantics {}) {

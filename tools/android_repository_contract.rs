@@ -191,6 +191,12 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         .map(|index| start + index)
         .ok_or("Knowledge hierarchy CONTENTS terminator is missing")?;
     let contents = &source[start..end];
+    if contents.contains("DirectoryCommitClock")
+        || contents.contains("registerFrameCommitCallback")
+        || contents.contains("withTimeoutOrNull(48L)")
+    {
+        return Err("Use Compose's conflated frame clock directly; a second platform commit wait makes directory motion miss the next vsync".into());
+    }
     let motion = contents.split_once("private class KnowledgeDirectoryMotion(")
         .and_then(|(_, tail)| tail.split_once("suspend fun settle("))
         .map(|(drawing, _)| drawing)
@@ -677,6 +683,10 @@ mod tests {
             "    // Empty and singleton directories have exactly one possible visible order.",
             "    val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }\n    // Empty and singleton directories have exactly one possible visible order.");
         assert!(require_knowledge_motion_architecture(&stale_lifetime).unwrap_err().contains("permanently loading"));
+        let second_commit_clock = HIERARCHY_UI_SOURCE.replace(
+            "private class KnowledgeDirectoryMotion(initialOffset: Float)",
+            "private class DirectoryCommitClock { fun registerFrameCommitCallback() = Unit }\n\nprivate class KnowledgeDirectoryMotion(initialOffset: Float)");
+        assert!(require_knowledge_motion_architecture(&second_commit_clock).unwrap_err().contains("second platform commit"));
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(

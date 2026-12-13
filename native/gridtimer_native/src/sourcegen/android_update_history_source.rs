@@ -209,6 +209,20 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.60",
+        updatedAt = "",
+        summary = "让知识目录动效直接使用 Compose 合并帧时钟",
+        sections = listOf(
+            AndroidUpdateSection("知识动效", listOf(
+                "目录标题继续使用原弹簧、方向和位移，不再在每个动画帧后额外等待一次平台提交。",
+                "保留单个目录框架和局部标题图层，目录卡片、按钮和正文列表保持静止。"
+            )),
+            AndroidUpdateSection("验收要求", listOf(
+                "继续以真实完整帧 P95 不超过 16.7 毫秒验收，不减少动作、样本或视觉效果。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.59",
         updatedAt = "",
         summary = "修复目录重返后的操作生命周期并完善连续输入验收",
