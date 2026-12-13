@@ -697,11 +697,12 @@ mod tests {
 
     #[test]
     fn sticky_long_input_uses_physical_keys_and_is_verified_before_version_creation() {
-        // API 36 artifact 16663896095 observed 125/126 bytes when the text
-        // subcommand acknowledged chunks before the busy IME consumed them.
-        // Keep one synchronous physical-key burst and verify every authored row.
+        // API 36 artifact 16663896095 and API 35 job 151079655409 observed
+        // 125/126 bytes from batched commands. Keep separately acknowledged
+        // physical keys and verify every authored row before version creation.
         assert!(SAVE_PROBE.contains("ImeStableText::new(row)"));
-        assert!(SAVE_PROBE.contains("stable.physical_keyevent_command()"));
+        assert!(SAVE_PROBE.contains("send_physical_keys(stable)?"));
+        assert!(SAVE_PROBE.contains("physical_keyevent_commands().peekable()"));
         assert!(SAVE_PROBE.contains("verify_sticky_body_progress(&evidence, index, &expected)?;"));
         assert!(!SAVE_PROBE.contains("stable.chunks(10)"));
         assert!(!SAVE_PROBE.contains("cmd(&[\"shell\",\"input\",\"text\",&sticky_authored_row(index)])?;"));

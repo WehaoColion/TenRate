@@ -4,8 +4,9 @@ mod digits;
 use digits::is_ime_stable_marker;
 
 /// Runtime-checked numeric text for paced Android IME automation.
-/// Long rows are sent in bounded chunks so the input channel cannot silently
-/// outrun a busy editor while still preserving an exact, non-autocorrectable payload.
+/// Every digit is emitted as its own synchronous physical key command. This
+/// preserves ordering without trusting a multi-key command that can acknowledge
+/// completion before a busy editor has consumed every event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ImeStableText<'a>(&'a str);
 
@@ -18,16 +19,15 @@ impl<'a> ImeStableText<'a> {
         }
     }
 
-    /// Use one synchronous Android input command for the complete key burst.
-    /// A 1 ms hold lets the next key get a fresh uptime tick, even when the
-    /// same digit repeats. Each KEYCODE still takes the physical input path.
-    pub fn physical_keyevent_command(&self) -> String {
-        let mut command = String::from("input keyevent --duration 1");
-        for digit in self.0.bytes() {
-            command.push_str(" KEYCODE_");
+    /// Produce one synchronous Android input command per physical digit.
+    /// Separate invocations prevent repeated or adjacent keys from sharing an
+    /// event batch while keeping the payload on the non-autocorrectable path.
+    pub fn physical_keyevent_commands(&self) -> impl Iterator<Item = String> + '_ {
+        self.0.bytes().map(|digit| {
+            let mut command = String::from("input keyevent --duration 1 KEYCODE_");
             command.push(char::from(digit));
-        }
-        command
+            command
+        })
     }
 
     /// Require an exact authored prefix in the uniquely focused field.
@@ -58,10 +58,16 @@ mod tests {
     }
 
     #[test]
-    fn physical_digit_command_preserves_repeated_keys_and_order() {
-        let text = ImeStableText::new("0098776543210").unwrap();
-        let command = text.physical_keyevent_command();
-        assert_eq!(command, "input keyevent --duration 1 KEYCODE_0 KEYCODE_0 KEYCODE_9 KEYCODE_8 KEYCODE_7 KEYCODE_7 KEYCODE_6 KEYCODE_5 KEYCODE_4 KEYCODE_3 KEYCODE_2 KEYCODE_1 KEYCODE_0");
+    fn physical_digit_commands_preserve_repeated_keys_and_order() {
+        let commands = ImeStableText::new("00987").unwrap()
+            .physical_keyevent_commands().collect::<Vec<_>>();
+        assert_eq!(commands, [
+            "input keyevent --duration 1 KEYCODE_0",
+            "input keyevent --duration 1 KEYCODE_0",
+            "input keyevent --duration 1 KEYCODE_9",
+            "input keyevent --duration 1 KEYCODE_8",
+            "input keyevent --duration 1 KEYCODE_7",
+        ]);
         assert!(ImeStableText::new("1; input keyevent 4").is_err());
     }
 

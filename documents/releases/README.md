@@ -1,3 +1,5 @@
+[Android 3.0.3.55 修复编辑器偶发退出并恢复知识目录稳定动效](android/release_notes_v3.0.3.55.md)。
+
 [Android 3.0.3.54 减少工作台和知识目录渲染排队](android/release_notes_v3.0.3.54.md)。
 
 [Android 3.0.3.53 按附件编号核对图片删除记录](android/release_notes_v3.0.3.53.md)。

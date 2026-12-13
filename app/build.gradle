@@ -277,8 +277,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 34
-        versionCode 30188
-        versionName '3.0.3.54'
+        versionCode 30189
+        versionName '3.0.3.55'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'
@@ -439,7 +439,7 @@ gradle.taskGraph.whenReady { graph ->
 }
 
 dependencies {
-    def composeBom = platform('androidx.compose:compose-bom:2024.06.00')
+    def composeBom = platform('androidx.compose:compose-bom:2025.04.01')
     implementation composeBom
     androidTestImplementation composeBom
     implementation 'androidx.core:core-ktx:1.13.1'

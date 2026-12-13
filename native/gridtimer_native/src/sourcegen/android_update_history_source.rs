@@ -209,6 +209,17 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.55",
+        updatedAt = "",
+        summary = "修复编辑器偶发退出并恢复知识目录稳定动效",
+        sections = listOf(
+            AndroidUpdateSection("知识与编辑", listOf(
+                "更新编辑输入基础组件，避免输入法光标信息更新时偶发退出。",
+                "知识目录恢复经过验证的提交节拍；验收输入按独立物理按键逐个确认，漏字会在保存前失败。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.54",
         updatedAt = "",
         summary = "减少工作台滑动和知识目录动效的渲染排队",
