@@ -1,3 +1,4 @@
+// v3.0.3.63 - Present only the latest knowledge spring position at each display frame.
 // v3.0.3.33 - Guard game reminders when exact-alarm access is unavailable.
 // v3.0.3.32 - Add independent work/game timer modes and a ten-minute game rest reminder.
 // v3.0.3.31 - Drive knowledge-page return transitions from explicit nested navigation history.

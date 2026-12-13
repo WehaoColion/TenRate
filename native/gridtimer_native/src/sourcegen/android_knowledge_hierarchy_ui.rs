@@ -1780,47 +1780,24 @@ private data class KnowledgeDirectoryDragVisual(
 )
 
 // The spring simulation keeps real elapsed time, while this presenter exposes
-// only the latest position after the previous visible frame has committed.
-// A conflated mailbox therefore drops stale intermediate positions instead of
-// either pausing the spring or allowing Compose to flood the render queue.
-@androidx.annotation.RequiresApi(29)
-private class DirectoryLatestFramePresenter(
-    private val view: android.view.View,
+// at most one latest position per display frame. Draining the conflated mailbox
+// inside that frame drops stale samples without serializing UI production on a
+// GPU frame-commit callback, whose delayed receipt can itself force 30 Hz.
+private class DirectoryLatestVsyncPresenter(
     private val presentedPosition: androidx.compose.runtime.MutableFloatState
 ) {
-    private suspend fun present(position: Float) {
-        if (!view.isAttachedToWindow || !view.isHardwareAccelerated) {
-            withFrameNanos { presentedPosition.floatValue = position }
-            return
-        }
-        val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
-        var observer: android.view.ViewTreeObserver? = null
-        var callback: Runnable? = null
-        try {
-            withFrameNanos {
-                presentedPosition.floatValue = position
-                val candidate = view.viewTreeObserver
-                if (candidate.isAlive) {
-                    val registered = Runnable { committed.complete(Unit) }
-                    candidate.registerFrameCommitCallback(registered)
-                    observer = candidate
-                    callback = registered
-                } else committed.complete(Unit)
-            }
-            // Occlusion and lifecycle transitions must not hold the latest
-            // position forever. The next receive always supersedes this value.
-            kotlinx.coroutines.withTimeoutOrNull(34L) { committed.await() }
-        } finally {
-            val registeredObserver = observer
-            val registeredCallback = callback
-            if (registeredObserver?.isAlive == true && registeredCallback != null && !committed.isCompleted) {
-                registeredObserver.unregisterFrameCommitCallback(registeredCallback)
-            }
-        }
-    }
-
     suspend fun consume(positions: kotlinx.coroutines.channels.ReceiveChannel<Float>) {
-        for (position in positions) present(position)
+        while (true) {
+            var latest = positions.receiveCatching().getOrNull() ?: break
+            withFrameNanos {
+                while (true) {
+                    val pending = positions.tryReceive()
+                    if (!pending.isSuccess) break
+                    latest = pending.getOrThrow()
+                }
+                presentedPosition.floatValue = latest
+            }
+        }
     }
 }
 
@@ -1844,7 +1821,7 @@ private class KnowledgeDirectoryMotion(initialOffset: Float) {
         else if (translation.value != 0f) {
             // Wait for the incoming directory's first layout before moving its title.
             withFrameNanos { }
-            if (android.os.Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated) {
+            if (view.isHardwareAccelerated) {
                 val positions = kotlinx.coroutines.channels.Channel<Float>(
                     capacity = kotlinx.coroutines.channels.Channel.CONFLATED
                 )
@@ -1856,7 +1833,7 @@ private class KnowledgeDirectoryMotion(initialOffset: Float) {
                             positions.close()
                         }
                     }
-                    DirectoryLatestFramePresenter(view, presentedPosition).consume(positions)
+                    DirectoryLatestVsyncPresenter(presentedPosition).consume(positions)
                     simulation.join()
                 }
             } else animateTitle { presentedPosition.floatValue = it }

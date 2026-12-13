@@ -194,21 +194,25 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     let contents = &source[start..end];
     if contents.contains("private class DirectoryCommitClock(")
         || contents.contains("private class DirectoryCommitPipelineClock(")
+        || contents.contains("private class DirectoryLatestFramePresenter(")
         || contents.contains("java.util.ArrayDeque<Ticket>")
+        || contents.contains("registerFrameCommitCallback(")
+        || contents.contains("withTimeoutOrNull(34L)")
         || contents.contains("withTimeoutOrNull(48L)") {
-        return Err("Keep spring simulation independent from a commit-paced latest-frame presenter; blocking the spring misses vsync and queued tickets flood the render queue".into());
+        return Err("Keep spring simulation independent from GPU commit callbacks; commit-paced presentation forces 30 Hz while queued tickets flood the render queue".into());
     }
     for required in [
-        "private class DirectoryLatestFramePresenter(",
+        "private class DirectoryLatestVsyncPresenter(",
         "kotlinx.coroutines.channels.ReceiveChannel<Float>",
         "kotlinx.coroutines.channels.Channel.CONFLATED",
         "animateTitle { positions.trySend(it) }",
         "positions.close()",
-        "kotlinx.coroutines.withTimeoutOrNull(34L)",
-        "registeredObserver.unregisterFrameCommitCallback(registeredCallback)",
+        "positions.receiveCatching().getOrNull()",
+        "positions.tryReceive()",
+        "presentedPosition.floatValue = latest",
     ] {
         if !contents.contains(required) {
-            return Err(format!("Directory motion must conflate stale spring samples behind one visible commit; missing {required}"));
+            return Err(format!("Directory motion must conflate stale spring samples into one latest value per vsync; missing {required}"));
         }
     }
     let motion = contents.split_once("private class KnowledgeDirectoryMotion(")
