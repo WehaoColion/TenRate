@@ -132,6 +132,38 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
 
+class SnapshotStorageDigestTest {
+    @Test fun digestMatchesIndependentUtf8ProtocolVectors() {
+        val raw = "{\"schemaVersion\":15,\"notes\":[{\"text\":\"知识🙂é\\r\\n\\u0000\"}]}"
+        val owner = "访客/资料-é🙂"
+        val digests = SnapshotStorageDigests
+        // Independently hashed UTF-8 bytes: envelope prefix ends in a literal NUL;
+        // the quoted JSON retains its literal backslash escape bytes.
+        assertEquals("fcf54f7daaf08ef961aaf3d9f5e5b6a2f78fe945e0c9894872078303d105e7c5", digests.payload(raw))
+        assertEquals(
+            "84aa347812618e406aeebf16123648045b371746b08c85529becafc1170d9768",
+            digests.envelope("snapshot_history", Long.MAX_VALUE.toString(), owner,
+                15, Long.MAX_VALUE - 1, Int.MAX_VALUE, raw, 1_700_000_000_000L)
+        )
+    }
+
+    @Test fun streamedEnvelopeMatchesLegacyBytesAcrossUtf16Boundaries() {
+        val high = '\uD83D'
+        val low = '\uDE42'
+        val owner = "账户$high"
+        for (raw in listOf("", "$low 末尾$high", "\u0000\r\n\t🙂e\u0301", "保存资料正文".repeat(10_000))) {
+            val canonical = listOf("gridtimer-snapshot-envelope-v1", "current_snapshot", owner, owner,
+                "15", "42", "1", "99", raw).joinToString("\u0000")
+            assertEquals(legacyDigest(raw), SnapshotStorageDigests.payload(raw))
+            assertEquals(legacyDigest(canonical),
+                SnapshotStorageDigests.envelope("current_snapshot", owner, owner, 15, 42, 1, raw, 99))
+        }
+    }
+
+    private fun legacyDigest(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
 class TenfoldEditingTest {
 
     @Test fun hardwareBackDismissesOnlyOneKeyboardWithoutInterceptingComposition() {

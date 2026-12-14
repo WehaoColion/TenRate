@@ -15005,6 +15005,50 @@ internal data class SnapshotPrivacyRewrite(
     val changed: Boolean
 )
 
+// Local SQLite v1 digest protocol. Keep payload and envelope SHA-256 independent.
+internal object SnapshotStorageDigests {
+    fun payload(value: String): String =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).toHex()
+
+    fun envelope(
+        sourceTable: String,
+        sourceRowId: String,
+        workspaceKey: String,
+        schemaVersion: Int,
+        revision: Long,
+        itemCount: Int,
+        appDataJson: String,
+        timestamp: Long
+    ): String {
+        val prefix = listOf(
+            "gridtimer-snapshot-envelope-v1",
+            sourceTable,
+            sourceRowId,
+            workspaceKey,
+            schemaVersion.toString(),
+            revision.toString(),
+            itemCount.toString(),
+            timestamp.toString()
+        ).joinToString(separator = "\u0000", postfix = "\u0000")
+        // The split is after a NUL, so it never splits a UTF-16 surrogate pair.
+        // No concatenated copy of the JSON is needed under the writer lock.
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(prefix.toByteArray(Charsets.UTF_8))
+        return digest.digest(appDataJson.toByteArray(Charsets.UTF_8)).toHex()
+    }
+
+    private fun ByteArray.toHex(): String {
+        val alphabet = "0123456789abcdef"
+        val hex = CharArray(size * 2)
+        for (index in indices) {
+            val value = this[index].toInt() and 0xff
+            hex[index * 2] = alphabet[value ushr 4]
+            hex[index * 2 + 1] = alphabet[value and 15]
+        }
+        return String(hex)
+    }
+}
+
 internal class AppStateDatabase(context: Context) :
     SQLiteOpenHelper(
         context.applicationContext,
@@ -16448,26 +16492,11 @@ internal class AppStateDatabase(context: Context) :
         itemCount: Int,
         appDataJson: String,
         timestamp: Long
-    ): String {
-        val canonical = listOf(
-            "gridtimer-snapshot-envelope-v1",
-            sourceTable,
-            sourceRowId,
-            workspaceKey,
-            schemaVersion.toString(),
-            revision.toString(),
-            itemCount.toString(),
-            timestamp.toString(),
-            appDataJson
-        ).joinToString(separator = "\u0000")
-        return sha256(canonical)
-    }
+    ): String = SnapshotStorageDigests.envelope(
+        sourceTable, sourceRowId, workspaceKey, schemaVersion, revision, itemCount, appDataJson, timestamp
+    )
 
-    private fun sha256(value: String): String {
-        return MessageDigest.getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8))
-            .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
-    }
+    private fun sha256(value: String): String = SnapshotStorageDigests.payload(value)
 
     internal companion object {
         const val DATABASE_NAME = "app_state.db"
