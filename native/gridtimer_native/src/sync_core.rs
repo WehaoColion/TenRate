@@ -66,11 +66,12 @@ use crate::app_data;
 use crate::product_identity;
 #[cfg(not(target_os = "android"))]
 use crate::server_store::{
-    valid_media_attachment_id, valid_media_mime_type, AuthenticatedToken,
-    BoundSnapshotImportOutcome, DiscoveryTokenKeyLookup, MediaMetadata, MediaUpsertOutcome,
-    NewStoredUser, PendingTokenActivation, ServerStoreOpenOptions, SnapshotHistoryQuotaStatus,
-    SqliteServerStore, StoreError, StoredUser, SyncRequestOutcome, TokenAuthentication,
-    ACCOUNT_APP_DATA_HARD_LIMIT_BYTES, DEFAULT_LEGACY_TOKEN_TTL_MILLIS, MAX_MEDIA_BYTES,
+    publish_new_sqlite_file, sqlite_sidecars_present, valid_media_attachment_id,
+    valid_media_mime_type, AuthenticatedToken, BoundSnapshotImportOutcome, DiscoveryTokenKeyLookup,
+    MediaMetadata, MediaUpsertOutcome, NewStoredUser, PendingTokenActivation,
+    ServerStoreOpenOptions, SnapshotHistoryQuotaStatus, SqliteServerStore, StoreError, StoredUser,
+    SyncRequestOutcome, TokenAuthentication, ACCOUNT_APP_DATA_HARD_LIMIT_BYTES,
+    DEFAULT_LEGACY_TOKEN_TTL_MILLIS, MAX_MEDIA_BYTES,
 };
 pub use crate::sync_identity::{account_namespace_identifier, ACCOUNT_NAMESPACE_DOMAIN};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -1460,13 +1461,11 @@ fn recover_missing_sqlite_store_if_needed(
     now: i64,
 ) -> io::Result<Option<PathBuf>> {
     backup_privacy::resume(sqlite_path, runtime_backup_directory)?;
-    if sqlite_path.exists() {
+    if sqlite_path.try_exists()? {
         return Ok(None);
     }
     let parent = sqlite_path.parent().unwrap_or_else(|| Path::new("."));
-    let stale_wal = sync_sqlite_sidecar_path(sqlite_path, "-wal");
-    let stale_shm = sync_sqlite_sidecar_path(sqlite_path, "-shm");
-    if stale_wal.exists() || stale_shm.exists() {
+    if sqlite_sidecars_present(sqlite_path)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -1637,7 +1636,7 @@ fn restore_verified_backup_to_missing_database(
     expected_size_bytes: u64,
     now: i64,
 ) -> io::Result<()> {
-    if sqlite_path.exists() {
+    if sqlite_path.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "refusing to overwrite an existing sync database during recovery",
@@ -1653,31 +1652,31 @@ fn restore_verified_backup_to_missing_database(
     }
     let parent = sqlite_path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    let file_name = sqlite_path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("server_store.sqlite3");
-    let temp_path = (0..10_000_u32)
-        .map(|sequence| {
-            parent.join(format!(
-                ".{file_name}.restore_incomplete_{now}_{sequence}.sqlite3"
-            ))
-        })
-        .find(|candidate| !candidate.exists())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "could not allocate a temporary sync database recovery path",
-            )
-        })?;
-
+    let temp_path = parent.join(format!(
+        ".restore_incomplete_{now}_{}.sqlite3",
+        random_token(8)
+    ));
+    if sqlite_sidecars_present(&temp_path)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "recovery staging path has SQLite sidecars",
+        ));
+    }
+    let input = fs::File::open(backup_path)?;
+    // Reserve before entering cleanup. A failed create_new never grants
+    // ownership of another recovery's staging file.
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)?;
     let recovery_result = (|| -> io::Result<()> {
-        let mut input = fs::File::open(backup_path)?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)?;
-        io::copy(&mut input, &mut output)?;
+        let mut bounded = input.take(expected_size_bytes.saturating_add(1));
+        if io::copy(&mut bounded, &mut output)? != expected_size_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "verified backup size changed during recovery",
+            ));
+        }
         output.sync_all()?;
         drop(output);
         let copied = SqliteServerStore::verify_existing_backup(&temp_path, backup_timestamp)
@@ -1694,13 +1693,7 @@ fn restore_verified_backup_to_missing_database(
             backup_timestamp,
         )
         .map_err(store_io_error)?;
-        if sqlite_path.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "sync database appeared during recovery; refusing to overwrite it",
-            ));
-        }
-        fs::rename(&temp_path, sqlite_path)?;
+        publish_new_sqlite_file(&temp_path, sqlite_path)?;
         let published = SqliteServerStore::verify_existing_backup(sqlite_path, backup_timestamp)
             .map_err(store_io_error)?;
         if published.sha256 != protected.sha256 || published.size_bytes != protected.size_bytes {
@@ -2571,25 +2564,9 @@ fn write_startup_backup_state(sqlite_path: &Path, state: &StartupBackupState) ->
     let destination = startup_backup_state_path(sqlite_path);
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    let raw = serde_json::to_vec_pretty(state).map_err(io::Error::other)?;
-    let temp = parent.join(format!(
-        ".{STARTUP_BACKUP_STATE_FILE}.{}.tmp",
-        std::process::id()
-    ));
-    let mut file = fs::File::create(&temp)?;
-    file.write_all(&raw)?;
-    file.sync_all()?;
-    drop(file);
-    if destination.exists() {
-        fs::remove_file(&destination)?;
-    }
-    match fs::rename(&temp, &destination) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = fs::remove_file(&temp);
-            Err(error)
-        }
-    }
+    // Share the privacy rewrite's atomic replacement of this same pointer.
+    // Never unlink the last valid state or truncate a sibling writer's temp.
+    backup_privacy::write_metadata(&destination, state)
 }
 
 #[cfg(not(target_os = "android"))]

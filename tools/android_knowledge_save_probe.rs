@@ -415,16 +415,22 @@ fn create_node(
         if !measure_receipt && (tick == 2 || tick == 10) { capture(root, &format!("05_saving_{tick}")); }
         let confirmation_open = title_in_field(&current) && elements(&current).iter()
             .any(|node| ["确定", "Confirm", "OK"].contains(&node.label.as_str()));
-        let visible_title = elements(&current).into_iter().any(|node| node.package == PACKAGE &&
-            (node.label == page_name || node.description == page_name) &&
-            node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1]);
+        let visible_title = if folder {
+            prove_directory(&current, Some(page_name))
+        } else {
+            elements(&current).into_iter().any(|node| node.package == PACKAGE &&
+                (node.label == page_name || node.description == page_name) &&
+                node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1])
+        };
         if !confirmation_open && visible_title && !current.contains("正在保存") &&
             !current.contains("等待前序保存") && !current.contains("正在写入本地数据") {
             let container = if folder { "=" } else { "!=" };
             let receipt = format!("SELECT count(*) FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n \
                 WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{page_name}' \
                 AND coalesce(json_extract(n.value,'$.document.knowledge.properties.__tenrate_container_kind.value'),'') {container} 'folder';");
-            if !measure_receipt || live_sqlite(&receipt)?.trim() == "1" {
+            // Folder setup in the growth probe also needs an independent durable
+            // receipt before it can create a page or begin measuring saves.
+            if !(folder || measure_receipt) || read_live_sqlite(&receipt)?.trim() == "1" {
                 saved = true;
                 break;
             }
@@ -463,8 +469,7 @@ fn nested_body_has(marker: &str) -> Result<bool, String> {
     // Evidence must not open a writable SQLite connection or run recovery as a writer.
     // Preserve the exact full-body predicate and original acceptance deadline.
     let statement = nested_body_query(marker)?;
-    let result = cmd(&["shell", &format!("sqlite3 -readonly -batch -cmd '.timeout 8000' {DATABASE} \"{statement}\"")])?;
-    Ok(result.trim() == "1")
+    Ok(read_live_sqlite(&statement)?.trim() == "1")
 }
 // Evidence only, invoked after a failed timed burst. Hex avoids ambiguity
 // from embedded separators, whitespace, or unexpected nonnumeric characters.
@@ -973,6 +978,10 @@ fn inspect_preflight_logs(root: &Path) -> Result<&'static str, String> {
     } else {
         Err(format!("The measured save did not use current-only preflight: {last}"))
     }
+}
+
+fn read_live_sqlite(statement: &str) -> Result<String, String> {
+    cmd(&["shell", &format!("sqlite3 -readonly -batch -cmd '.timeout 8000' {DATABASE} \"{statement}\"")])
 }
 
 fn live_sqlite(statement: &str) -> Result<String, String> {
