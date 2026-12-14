@@ -1,3 +1,5 @@
+[Android 3.0.3.76 区分模拟器断连与界面未通过](android/release_notes_v3.0.3.76.md)。
+
 [Android 3.0.3.75 减少历史恢复重复工作](android/release_notes_v3.0.3.75.md)。
 
 [Android 3.0.3.74 计时取证命令限时修复](android/release_notes_v3.0.3.74.md)。

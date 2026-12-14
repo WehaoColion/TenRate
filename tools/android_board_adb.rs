@@ -3,9 +3,27 @@ use std::{process::Output, time::Duration};
 
 const DEADLINE: &str = "Board ADB deadline";
 const EVIDENCE: &str = "Board ADB evidence failed";
+const MISSING: &str = "Board ADB device disconnected";
 
 pub fn is_terminal(error: &str) -> bool {
-    error.starts_with(DEADLINE) || error.starts_with(EVIDENCE)
+    error.starts_with(DEADLINE) || error.starts_with(EVIDENCE) || is_disconnected(error)
+}
+
+pub fn is_disconnected(error: &str) -> bool {
+    error.starts_with(MISSING)
+}
+
+fn disconnected_stderr(stderr: &str) -> bool {
+    stderr.lines().map(str::trim).any(|line| {
+        let Some(message) = line.strip_prefix("adb: ").or_else(|| line.strip_prefix("error: ")) else {
+            return false;
+        };
+        if message == "no devices/emulators found" {
+            return true;
+        }
+        message.strip_prefix("device '").and_then(|s| s.strip_suffix("' not found"))
+            .is_some_and(|serial| !serial.is_empty() && !serial.contains('\''))
+    })
 }
 
 pub fn output(stage: &str, args: &[&str]) -> Result<Output, String> {
@@ -20,7 +38,9 @@ fn invoke(stage: &str, program: &str, args: &[&str], limit: Duration, kill_after
     eprintln!("Board verification: {stage}: adb {args:?}");
     let output = platform_output(stage, program, args, limit, kill_after)?;
     if !output.status.success() {
-        return Err(format!("{stage}: adb {args:?} ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let diagnosis = if disconnected_stderr(&stderr) { format!("{MISSING}: ") } else { String::new() };
+        return Err(format!("{diagnosis}{stage}: adb {args:?} ({}): {}", output.status, stderr.trim()));
     }
     Ok(output)
 }
@@ -257,6 +277,14 @@ case "$*" in
         printf 'transport rejected' >&2
         exit 23
         ;;
+    'shell dump-missing')
+        printf "adb: device 'emulator-5554' not found\n" >&2
+        exit 1
+        ;;
+    'shell dump-not-ready')
+        printf 'ERROR: could not get idle state\n' >&2
+        exit 1
+        ;;
     'shell input swipe 540 1700 540 850 600')
         test "$#" = 8
         trap '' TERM
@@ -384,6 +412,19 @@ esac
             assert!(Instant::now() < until, "original child process(es) survived the deadline: {alive:?}");
             sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn adb_reports_confirmed_missing_device_separately_from_retryable_dump() {
+        let adb = FakeAdb::new();
+        let call = |cmd| adb.invoke("board", &["shell", cmd], Duration::from_secs(2), Duration::from_millis(50));
+        let missing = call("dump-missing").unwrap_err();
+        assert!(is_disconnected(&missing) && is_terminal(&missing));
+        assert!(missing.contains("adb: device 'emulator-5554' not found"));
+        assert!(!is_terminal(&call("dump-not-ready").unwrap_err()));
+        assert!(disconnected_stderr("error: no devices/emulators found\r\n"));
+        assert!(!disconnected_stderr("adb: device offline\nremote file not found\n"));
+        assert!(!disconnected_stderr("shell log adb: device 'emulator-5554' not found"));
     }
 
     #[test]
