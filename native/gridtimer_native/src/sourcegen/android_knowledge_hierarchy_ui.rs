@@ -2214,7 +2214,11 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     var reload by remember(workspace, parentId) { mutableIntStateOf(0) }
     var orderMessage by remember(workspace, parentId, needsStoredOrder) { mutableStateOf("") }
     var pendingIds by remember(workspace, parentId) { mutableStateOf<List<String>?>(null) }
-    var previewIds by remember(workspace, parentId) { mutableStateOf<List<String>?>(null) }
+    var previewIds by remember(workspace, parentId) {
+        // Each position change publishes a distinct immutable projected list.
+        // Structural equality would walk an entire long prefix on each move.
+        mutableStateOf<List<String>?>(null, androidx.compose.runtime.referentialEqualityPolicy())
+    }
     var dragging by remember(workspace, parentId) { mutableStateOf<KnowledgeDirectoryDragVisual?>(null) }
     var autoScrollJob by remember(workspace, parentId) { mutableStateOf<Job?>(null) }
     var autoScrollGeneration by remember(workspace, parentId) { mutableIntStateOf(0) }
@@ -2225,7 +2229,9 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val normalIds = remember(directoryScope, savedIds) { knowledgeDirectoryOrderedIds(directoryScope, savedIds) }
     val draggableIds = remember(directoryScope) { directoryScope.items.filter { it.canDrag }.mapTo(hashSetOf()) { it.id } }
     val displayedIds = pendingIds ?: previewIds ?: normalIds
-    val latestDisplayedIds by rememberUpdatedState(displayedIds)
+    // Admission rejects both active dragging and pending saves, so only
+    // the normal order is needed here; do not compare preview Lists in State.
+    val latestNormalIds by rememberUpdatedState(normalIds)
     val edgePx = with(density) { 64.dp.toPx() }
     val maxScrollPx = with(density) { 18.dp.toPx() }
     val hysteresisPx = with(density) { 5.dp.toPx() }
@@ -2293,13 +2299,12 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             orderMessage = "目录内容或权限已变化，请重新拖动。"
             return
         }
-        val ids = visual.session.previewIds
-        val positions = ids.withIndex().associate { it.value to it.index }
-        val sourceIndex = positions[visual.session.draggedId] ?: return
+        val sourceIndex = visual.session.indexInPreview(visual.session.draggedId)
+        if (sourceIndex < 0) return
         val center = pointerY - visual.pointerOffsetY + visual.heightPx / 2f
         val target = listState.layoutInfo.visibleItemsInfo.filter { item ->
             val id = item.key as? String
-            val position = positions[id] ?: -1
+            val position = id?.let(visual.session::indexInPreview) ?: -1
             val midpoint = item.offset + item.size / 2f
             position >= 0 && id != visual.session.draggedId &&
                 ((position > sourceIndex && center > midpoint + hysteresisPx) ||
@@ -2353,7 +2358,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         if (!loaded || loading || saving || dragging != null) return false
         val current = freshScope() ?: return false
         if (!latestScope.isSameSnapshot(current)) return false
-        val session = KnowledgeDirectoryDragSession.start(current, latestDisplayedIds, id) ?: return false
+        val session = KnowledgeDirectoryDragSession.start(current, latestNormalIds, id) ?: return false
         val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id } ?: return false
         val node = latestIndex.nodes[id] ?: return false
         dragging = KnowledgeDirectoryDragVisual(session, node, pointer.y,
@@ -2368,7 +2373,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         if (!loaded || loading || saving || dragging != null) return false
         val current = freshScope() ?: return false
         if (!latestScope.isSameSnapshot(current)) return false
-        val ids = latestDisplayedIds
+        val ids = latestNormalIds
         val sourceIndex = ids.indexOf(id)
         val target = ids.getOrNull(sourceIndex + direction) ?: return false
         val session = KnowledgeDirectoryDragSession.start(current, ids, id) ?: return false
@@ -3070,5 +3075,32 @@ mod retained_directory_identity_tests {
         let animate = bind.find("motion.bind(view, active)").unwrap();
         assert!(wait < animate);
         assert_eq!(CONTENTS.matches("motion.bind(view, active)").count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod directory_drag_preview_contract_tests {
+    use super::CONTENTS;
+
+    #[test]
+    fn drag_scores_only_visible_rows_and_keeps_independent_scope_guards() {
+        let update = CONTENTS
+            .split_once("    fun updateDrag(pointerY: Float)")
+            .unwrap().1
+            .split_once("    fun autoScrollStep(")
+            .unwrap().0;
+        assert!(update.contains("expectedScope.isSameSnapshot(current)"));
+        assert!(update.contains("listState.layoutInfo.visibleItemsInfo.filter"));
+        assert!(update.contains("indexInPreview(") && update.contains("::indexInPreview"));
+        assert!(update.contains("center > midpoint + hysteresisPx"));
+        assert!(update.contains("center < midpoint - hysteresisPx"));
+        assert!(update.contains(".minByOrNull { abs(center - (it.offset + it.size / 2f)) }"));
+        assert!(!update.contains(".associate") && !update.contains(".withIndex"));
+        assert!(CONTENTS.contains("mutableStateOf<List<String>?>(null, androidx.compose.runtime.referentialEqualityPolicy())"));
+        assert!(CONTENTS.contains("val latestNormalIds by rememberUpdatedState(normalIds)"));
+        assert!(!CONTENTS.contains("rememberUpdatedState(displayedIds)"));
+        assert!(CONTENTS.contains("KnowledgeDirectoryDragSession.start(current, latestNormalIds, id)"));
+        assert!(CONTENTS.contains("val proposed = visual.session.finish(current) ?: return"));
+        assert!(CONTENTS.contains("expected.isSameSnapshot(current)"));
     }
 }
