@@ -168,6 +168,18 @@ class TenfoldEditingTest {
         assertNull(edit(value = '9'.code))
         assertNull(edit(keyCode = android.view.KeyEvent.KEYCODE_A, value = 'a'.code))
         assertNull(edit(selection.copy(composition = TextRange(1, 3))))
+        val firstEnter = requireNotNull(edit(TextFieldValue(""),
+            keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
+        val secondEnter = requireNotNull(edit(firstEnter,
+            keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
+        val thirdEnter = requireNotNull(edit(secondEnter,
+            keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
+        assertEquals("\n\n\n", thirdEnter.text)
+        assertEquals(TextRange(3), thirdEnter.selection)
+        assertNull(edit(TextFieldValue(""), virtual = false,
+            keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
+        assertNull(edit(TextFieldValue(""), soft = true,
+            keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
     }
 
     @Test fun onlyAnOpaqueSettledNotebookCanCoverTheHomeBackdrop() {

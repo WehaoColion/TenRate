@@ -27,6 +27,7 @@ const KOTLIN_SOURCES_SOURCE: &str = include_str!("../native/gridtimer_native/src
 const DOCUMENT_TRANSITION_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_document_transition.rs");
 const PERFORMANCE_OVERRIDE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_performance_override.rs");
 const SNAPSHOT_WRITE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_timer_latency.rs");
+const DOCUMENT_TYPING_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_document_typing_stability.rs");
 #[cfg(test)]
 #[path = "android_ai_probe_text.rs"]
 mod android_ai_probe_text;
@@ -313,8 +314,10 @@ fn require_timer_scroll_render_pipeline(source: &str) -> Result<(), String> {
         .ok_or("Missing timer tile source")?;
     if tile.contains("gridState: LazyGridState?")
         || tile.contains("CompositingStrategy.Offscreen")
-        || !tile.contains("compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto") {
-        return Err("Keep transforms on each LazyGrid tile RenderNode; per-tile offscreen textures overload render queue, draw and swap during scroll".into());
+        || !tile.contains("compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto")
+        || !tile.contains("visualAlpha != 1f || tileLift != 0f || tileScale != 1f")
+        || !tile.contains("neutralSurfaceModifier.graphicsLayer") {
+        return Err("Ordinary LazyGrid tiles must stay on their neutral surface; create a transform RenderNode only for real press, drag or placeholder transforms".into());
     }
     Ok(())
 }
@@ -823,6 +826,23 @@ mod tests {
         assert!(!observation.contains("send_physical_keys"));
         assert!(!SAVE_PROBE.contains("stable.chunks(10)"));
         assert!(!SAVE_PROBE.contains("cmd(&[\"shell\",\"input\",\"text\",&sticky_authored_row(index)])?;"));
+    }
+
+    #[test]
+    fn blank_line_input_and_neutral_timer_tiles_cannot_reintroduce_the_observed_losses() {
+        assert!(DOCUMENT_TYPING_SOURCE.contains(
+            "val unclassifiedEnter = source == android.view.InputDevice.SOURCE_UNKNOWN && virtual && enter"));
+        assert!(KOTLIN_SOURCES_SOURCE.contains(
+            "previous.text.all { it == '\\n' } && updated.text.all { it == '\\n' }"));
+        let dropped_enter = DOCUMENT_TYPING_SOURCE.replace(
+            "val unclassifiedEnter = source == android.view.InputDevice.SOURCE_UNKNOWN && virtual && enter",
+            "val unclassifiedEnter = false");
+        assert!(!dropped_enter.contains(
+            "val unclassifiedEnter = source == android.view.InputDevice.SOURCE_UNKNOWN && virtual && enter"));
+        let neutral_layer = KOTLIN_SOURCES_SOURCE.replace(
+            "visualAlpha != 1f || tileLift != 0f || tileScale != 1f",
+            "true");
+        assert!(require_timer_scroll_render_pipeline(&neutral_layer).is_err());
     }
 
     #[test]
