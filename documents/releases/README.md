@@ -1,3 +1,5 @@
+[Android 3.0.3.80 减少知识目录拖动重复计算](android/release_notes_v3.0.3.80.md)。
+
 [Android 3.0.3.79 逐字节核对便签救援草稿](android/release_notes_v3.0.3.79.md)。
 
 [Android 3.0.3.78 复用计时盘静态刻度](android/release_notes_v3.0.3.78.md)。
