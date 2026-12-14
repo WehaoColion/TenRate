@@ -37841,18 +37841,24 @@ private fun TimerTile(
             }
         )
 
-    val baseSurfaceModifier = Modifier
+    val neutralSurfaceModifier = Modifier
         .fillMaxWidth()
         .heightIn(min = 300.dp)
-        .graphicsLayer {
-            // LazyGrid owns each tile's retained RenderNode. Keep transforms on
-            // that node instead of allocating a second texture for every tile.
+    // The ordinary board owns no transform. Add a RenderNode only for the
+    // short press/drag/placeholder interval that actually changes its values.
+    val baseSurfaceModifier = if (
+        visualAlpha != 1f || tileLift != 0f || tileScale != 1f
+    ) {
+        neutralSurfaceModifier.graphicsLayer {
             compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
             alpha = visualAlpha
             translationY = tileLift
             scaleX = tileScale
             scaleY = tileScale
         }
+    } else {
+        neutralSurfaceModifier
+    }
     val taggedSurfaceModifier = if (testTag != null) {
         baseSurfaceModifier.testTag(testTag)
     } else {
@@ -46145,7 +46151,7 @@ internal fun NoteEditorContent(
                 onTextChanged = { updated ->
                     activeTextBlockId = block.id
                     val previous = textFieldStates[block.id] ?: TextFieldValue(block.text)
-                    val newlineEdit = committedSingleNewlineEdit(updated)
+                    val newlineEdit = committedSingleNewlineEdit(previous, updated)
                     when {
                         markdownPreview && updated.composition == null && previous.text == updated.text -> {
                             // Finishing IME composition while entering preview must not split existing lines.
@@ -46607,8 +46613,14 @@ private fun applyTextMutation(
     return updatedBlocks to (targetId to updatedField)
 }
 
-private fun committedSingleNewlineEdit(updated: TextFieldValue): Pair<String, Int>? {
+private fun committedSingleNewlineEdit(
+    previous: TextFieldValue,
+    updated: TextFieldValue
+): Pair<String, Int>? {
     if (updated.composition != null) return null
+    // Empty authored lines are content. Keep consecutive Enter presses in the
+    // same field so a focus hand-off cannot discard a later physical key.
+    if (previous.text.all { it == '\n' } && updated.text.all { it == '\n' }) return null
     val newlineOffset = updated.text.indexOf('\n')
     if (newlineOffset < 0 || updated.text.indexOf('\n', newlineOffset + 1) >= 0) return null
     return updated.text.removeRange(newlineOffset, newlineOffset + 1) to newlineOffset
@@ -63378,7 +63390,8 @@ mod tests {
         assert!(main.contains("DocumentBlockActionDialog("));
         assert!(main.contains("titleFocusRequester.requestFocus()"));
         assert!(main.contains(".imePadding()"));
-        assert!(main.contains("val newlineEdit = committedSingleNewlineEdit(updated)"));
+        assert!(main.contains("val newlineEdit = committedSingleNewlineEdit(previous, updated)"));
+        assert!(editor.contains("previous.text.all { it == '\\n' } && updated.text.all { it == '\\n' }"));
         assert!(main.contains("committedText = newlineEdit.first"));
         assert!(main.contains("onMergeBackward = { mergeTextBlockBackward(block.id) }"));
         assert!(main.contains("now - lastTextEditAtMillis > 800L"));

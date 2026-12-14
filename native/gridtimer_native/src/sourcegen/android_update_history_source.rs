@@ -1,3 +1,4 @@
+// v3.0.3.70 - Preserve consecutive blank lines and omit neutral timer tile transform layers.
 // v3.0.3.69 - Remove residual per-tile timer readout and hand layers during board scrolling.
 // v3.0.3.68 - Draw the knowledge identity once on an independent transparent surface.
 // v3.0.3.67 - Replace the nested identity Compose scene with native display primitives.
@@ -215,6 +216,20 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.70",
+        updatedAt = "",
+        summary = "连续空行完整保存并减少计时卡片中性图层",
+        sections = listOf(
+            AndroidUpdateSection("保存可靠性", listOf(
+                "连续按下回车时，每一次物理按键都先进入当前正文状态；纯空行不再经过异步焦点切换，三次回车可按原样进入版本、强停和重启后的持久化内容。"
+            )),
+            AndroidUpdateSection("计时性能", listOf(
+                "普通滑动时卡片不再创建数值均为中性的变换 RenderNode；只有按压、拖动或占位透明度真实变化时才临时启用原变换层。",
+                "计时视觉、固定14格顺序、真实时间、BREAK 声音及60Hz滑动 P95 16.7毫秒预算不变。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.69",
         updatedAt = "",

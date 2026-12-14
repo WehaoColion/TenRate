@@ -1,3 +1,4 @@
+// v3.0.3.70 - Allocate a timer tile transform RenderNode only while it is transformed.
 // v3.0.3.69 - Keep timer readouts and moving hands on their parent grid RenderNodes.
 // v2.22.30 - Stop perpetual decorative frames and isolate the dial's static face.
 
@@ -326,6 +327,8 @@ mod tests {
             .next()
             .unwrap();
         assert!(!dial.contains(".graphicsLayer { }"));
+        assert!(screen.contains("visualAlpha != 1f || tileLift != 0f || tileScale != 1f"));
+        assert!(screen.contains("neutralSurfaceModifier.graphicsLayer"));
         let face = screen
             .split("private fun TimerDialFace(")
             .nth(1)
