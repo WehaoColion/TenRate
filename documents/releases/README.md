@@ -1,3 +1,5 @@
+[Android 3.0.3.78 复用计时盘静态刻度](android/release_notes_v3.0.3.78.md)。
+
 [Android 3.0.3.77 减少存档校验开销](android/release_notes_v3.0.3.77.md)。
 
 [Android 3.0.3.76 区分模拟器断连与界面未通过](android/release_notes_v3.0.3.76.md)。
