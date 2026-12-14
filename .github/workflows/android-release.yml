@@ -1352,7 +1352,7 @@ jobs:
             adb shell settings put global transition_animation_scale 1.0
             adb shell settings put global animator_duration_scale 1.0
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
-            ./knowledge_motion_probe knowledge_motion_evidence
+            if test "$GITHUB_REF" = "refs/heads/diag/directory-buffer-3.0.3.76"; then TENRATE_DIRECTORY_DIAGNOSTIC=1 bash tools/android_directory_motion_post_gate.sh; else ./knowledge_motion_probe knowledge_motion_evidence; fi
       - name: Record simulator result
         if: always()
         shell: bash
@@ -1369,6 +1369,17 @@ jobs:
           name: knowledge-motion-api35-evidence-${{ github.sha }}
           path: knowledge_motion_evidence/
           if-no-files-found: warn
+          retention-days: 21
+
+
+      - name: Archive the unscored directory-only display experiment
+        continue-on-error: true
+        if: always() && github.ref == 'refs/heads/diag/directory-buffer-3.0.3.76'
+        uses: actions/upload-artifact@v4
+        with:
+          name: knowledge-directory-unscored-api35-${{ github.sha }}
+          path: knowledge_directory_unscored/
+          if-no-files-found: ignore
           retention-days: 21
 
 

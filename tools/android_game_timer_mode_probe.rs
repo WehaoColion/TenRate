@@ -336,6 +336,13 @@ fn run(root: &Path) -> Result<(), String> {
     if let Err(error) = &scroll { eprintln!("Scroll verification failed: {error}"); }
     let board = android_board_acceptance::exercise(root);
     if let Err(error) = &board { eprintln!("Board verification failed: {error}"); }
+    if let Err(error) = &board {
+        if android_board_adb::is_disconnected(error) {
+            // A different transport after disconnect cannot complete this
+            // run's evidence. Keep the first explicit loss and prior files.
+            return Err(error.clone());
+        }
+    }
     let runtime = verify_runtime(root);
     if let Err(error) = &runtime { eprintln!("Android runtime verification failed: {error}"); }
     board?;
@@ -370,8 +377,10 @@ fn main() {
         if !android_board_adb::is_terminal(error) {
             let _ = android_board_acceptance::board_capture(&root, "failure");
         }
-        if let Ok(events) = android_board_adb::text("failure ANR events", &["logcat", "-b", "events", "-d", "-s", "am_anr:I"]) {
-            let _ = fs::write(root.join("failure_anrs.txt"), events);
+        if !android_board_adb::is_disconnected(error) {
+            if let Ok(events) = android_board_adb::text("failure ANR events", &["logcat", "-b", "events", "-d", "-s", "am_anr:I"]) {
+                let _ = fs::write(root.join("failure_anrs.txt"), events);
+            }
         }
     }
     let report = match &result {

@@ -19,7 +19,7 @@ fn visible(node: &str) -> bool {
 // description ("title, count"), not a TextView for just the title. Only
 // its passive, visible child inside the Compose AndroidView host is a
 // candidate; do not match a title prefix in arbitrary descriptions.
-fn native_directory_identity(xml: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn native_directory_identity(xml: &str) -> impl Iterator<Item = &str> {
     let mut identity_host = false;
     xml.split("<node ").skip(1)
         .filter_map(|entry| entry.split_once('>'))
@@ -38,7 +38,7 @@ fn native_directory_identity(xml: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-fn identity_title(description: &str) -> Option<&str> {
+pub(crate) fn identity_title(description: &str) -> Option<&str> {
     let (title, count_label) = description.rsplit_once(", ")?;
     let (count, unit) = count_label.split_once(' ')?;
     if count.is_empty() || !count.bytes().all(|digit| digit.is_ascii_digit())

@@ -12,6 +12,7 @@ const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
 #[path = "../native/gridtimer_native/src/android_release_identity.rs"]
 mod android_release_identity;
 mod android_directory_evidence;
+mod android_knowledge_motion_replay;
 use android_release_identity::installed_version;
 use android_directory_evidence::prove_directory;
 const FOLDER: &str = "KnowledgeDesignFolder";
@@ -356,14 +357,7 @@ fn open_folder_with_motion(root: &Path) -> Result<Option<String>, String> {
     let rx = ((row.bounds[0] + row.bounds[2]) / 2).to_string();
     let ry = ((row.bounds[1] + row.bounds[3]) / 2).to_string();
     cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "reset"])?;
-    for _ in 0..6 {
-        cmd(&["shell", "input", "tap", &rx, &ry])?;
-        sleep(Duration::from_millis(900));
-        cmd(&["shell", "input", "keyevent", "4"])?;
-        sleep(Duration::from_millis(900));
-    }
-    cmd(&["shell", "input", "tap", &rx, &ry])?;
-    sleep(Duration::from_millis(900));
+    android_knowledge_motion_replay::replay(&rx, &ry, |args| cmd(args).map(|_| ()), sleep)?;
     let timing = cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "framestats"])?;
     fs::write(root.join("motion_unrecorded_framestats.txt"), &timing).map_err(|e| e.to_string())?;
     let metric = |prefix: &str| timing.lines().find_map(|line|
