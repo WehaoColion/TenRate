@@ -1834,6 +1834,11 @@ private class KnowledgeDirectoryMotion(
                     .translationX(0f)
                     .setDuration(SETTLE_MILLIS)
                     .setInterpolator(criticallyDampedSpring)
+                    // Cache only this 46dp identity row while it moves. The
+                    // directory card and full viewport remain ordinary display
+                    // lists; ViewPropertyAnimator restores the old layer type
+                    // after completion or cancellation.
+                    .withLayer()
                     .withEndAction {
                         if (boundView === view && generation == ticket) view.translationX = 0f
                     }

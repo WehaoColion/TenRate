@@ -1,3 +1,5 @@
+[Android 3.0.3.66 缓存目录动效的独立身份表面](android/release_notes_v3.0.3.66.md)。
+
 [Android 3.0.3.65 将无回弹目录弹簧移入渲染线程](android/release_notes_v3.0.3.65.md)。
 
 [Android 3.0.3.64 目录独立渲染与计时环境光缓存](android/release_notes_v3.0.3.64.md)。

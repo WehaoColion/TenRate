@@ -1,3 +1,4 @@
+// v3.0.3.66 - Cache only the animated knowledge identity surface.
 // v3.0.3.65 - Run the critically damped knowledge spring on the RenderThread.
 // v3.0.3.64 - Move knowledge motion to a platform RenderNode and retain the timer glow.
 // v3.0.3.63 - Present only the latest knowledge spring position at each display frame.
@@ -211,6 +212,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.66",
+        updatedAt = "",
+        summary = "目录弹簧只合成缓存后的身份表面",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "保留渲染线程中的无回弹中等刚度弹簧、原方向和百分之八位移；动画开始时仅缓存标题、图标和子项数所在的独立身份视图。",
+            "每个动画帧只变换这张小型身份表面，结束或取消时由平台恢复原图层类型。目录卡片、列表、操作按钮和全屏背景不建立离屏纹理，16.7毫秒预算不变。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.65",
         updatedAt = "",

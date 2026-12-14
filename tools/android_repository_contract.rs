@@ -208,6 +208,7 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         "private fun knowledgeIdentityComposeView(",
         "view.animate()",
         ".translationX(0f)",
+        ".withLayer()",
         "android.view.animation.PathInterpolator(path)",
         "SPRING_SAMPLES = 32",
         "DAMPING_RATIO_NO_BOUNCY == 1f",
@@ -735,6 +736,8 @@ mod tests {
             "view.animate()",
             "Animatable(0f)");
         assert!(require_knowledge_motion_architecture(&direct_render).is_err());
+        let uncached_identity = HIERARCHY_UI_SOURCE.replace(".withLayer()", ".start()");
+        assert!(require_knowledge_motion_architecture(&uncached_identity).is_err());
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(
