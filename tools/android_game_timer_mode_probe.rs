@@ -367,7 +367,7 @@ fn main() {
     if let Err(error) = &result {
         // After a transport deadline, do not repeat the blocked snapshot.
         // Other failures still get a fresh, bounded screen if available.
-        if !android_board_adb::is_deadline(error) {
+        if !android_board_adb::is_terminal(error) {
             let _ = android_board_acceptance::board_capture(&root, "failure");
         }
         if let Ok(events) = android_board_adb::text("failure ANR events", &["logcat", "-b", "events", "-d", "-s", "am_anr:I"]) {
