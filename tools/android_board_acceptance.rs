@@ -9,7 +9,7 @@ fn board_dump(stage: &str) -> Result<String, String> {
         |args| android_board_adb::text(stage, args),
         "/sdcard/game_mode.xml",
         5,
-        |error| !android_board_adb::is_deadline(error),
+        |error| !android_board_adb::is_terminal(error),
     )
 }
 
