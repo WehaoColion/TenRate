@@ -711,6 +711,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUp
@@ -1834,11 +1835,6 @@ private class KnowledgeDirectoryMotion(
                     .translationX(0f)
                     .setDuration(SETTLE_MILLIS)
                     .setInterpolator(criticallyDampedSpring)
-                    // Cache only this 46dp identity row while it moves. The
-                    // directory card and full viewport remain ordinary display
-                    // lists; ViewPropertyAnimator restores the old layer type
-                    // after completion or cancellation.
-                    .withLayer()
                     .withEndAction {
                         if (boundView === view && generation == ticket) view.translationX = 0f
                     }
@@ -1875,54 +1871,121 @@ private data class KnowledgeIdentityModel(
     val folder: Boolean,
     val title: String,
     val itemCount: String,
-    val archive: KnowledgeArchivePalette,
-    val colors: androidx.compose.material3.ColorScheme,
-    val typography: androidx.compose.material3.Typography,
-    val shapes: androidx.compose.material3.Shapes
+    val titleColor: Int,
+    val subtitleColor: Int,
+    val dark: Boolean,
+    val titleSizeSp: Float,
+    val labelSizeSp: Float
 )
 
-private class KnowledgeIdentityHost(initial: KnowledgeIdentityModel) {
-    val model = androidx.compose.runtime.mutableStateOf(initial)
+private class KnowledgeIdentityGlyph(context: android.content.Context) : android.view.View(context) {
+    var folder = true
+        set(value) { if (field != value) { field = value; invalidate() } }
+    var dark = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val path = android.graphics.Path()
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        val unit = kotlin.math.min(width, height) / 32f
+        val ox = (width - 32f * unit) / 2f
+        val oy = (height - 32f * unit) / 2f
+        fun x(value: Float) = ox + value * unit
+        fun y(value: Float) = oy + value * unit
+        path.reset()
+        paint.style = android.graphics.Paint.Style.FILL
+        if (folder) {
+            path.moveTo(x(3f), y(25f)); path.lineTo(x(3f), y(8f))
+            path.quadTo(x(3f), y(6f), x(5.5f), y(6f))
+            path.lineTo(x(12f), y(6f)); path.lineTo(x(15.5f), y(9f))
+            path.lineTo(x(26f), y(9f)); path.quadTo(x(29f), y(9f), x(29f), y(12f))
+            path.lineTo(x(29f), y(25f)); path.close()
+            paint.color = if (dark) 0xFF927554.toInt() else 0xFFD6AC74.toInt()
+            canvas.drawPath(path, paint)
+            paint.color = if (dark) 0xFF987951.toInt() else 0xFFDEC18D.toInt()
+            canvas.drawRoundRect(x(2f), y(13f), x(30f), y(29f), 3f * unit, 3f * unit, paint)
+            paint.color = if (dark) 0xFFC7A57B.toInt() else 0xFFF4D7A1.toInt()
+            canvas.drawRoundRect(x(2f), y(12f), x(30f), y(26f), 3f * unit, 3f * unit, paint)
+        } else {
+            path.moveTo(x(7f), y(3f)); path.lineTo(x(23f), y(3f))
+            path.lineTo(x(29f), y(9f)); path.lineTo(x(29f), y(26f))
+            path.quadTo(x(29f), y(28f), x(27f), y(28f)); path.lineTo(x(9f), y(28f))
+            path.quadTo(x(7f), y(28f), x(7f), y(26f)); path.close()
+            paint.color = if (dark) 0xFF626A74.toInt() else 0xFFFFFFFF.toInt()
+            canvas.drawPath(path, paint)
+            paint.color = if (dark) 0xFFACB4BE.toInt() else 0xFFB8AFA3.toInt()
+            path.reset(); path.moveTo(x(23f), y(3f)); path.lineTo(x(23f), y(9f))
+            path.lineTo(x(29f), y(9f)); path.close(); canvas.drawPath(path, paint)
+            for (row in 0..2) {
+                val top = y(14f + row * 4f)
+                canvas.drawRect(x(11f), top, x(if (row == 2) 21f else 25f), top + unit, paint)
+            }
+            paint.color = if (dark) 0xFF454D58.toInt() else 0xFFE4DCD0.toInt()
+            canvas.drawRoundRect(x(9f), y(26f), x(27f), y(27f), unit, unit, paint)
+        }
+    }
+}
+
+private class KnowledgeIdentityHost(
+    val glyph: KnowledgeIdentityGlyph,
+    val title: android.widget.TextView,
+    val subtitle: android.widget.TextView
+) {
+    var model: KnowledgeIdentityModel? = null
     var motion: KnowledgeDirectoryMotion? = null
 }
 
-private fun knowledgeIdentityComposeView(
-    context: android.content.Context,
-    initial: KnowledgeIdentityModel
-): androidx.compose.ui.platform.ComposeView {
-    val host = KnowledgeIdentityHost(initial)
-    return androidx.compose.ui.platform.ComposeView(context).apply {
-        tag = host
-        setViewCompositionStrategy(
-            androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
-        )
-        setContent {
-            val current = host.model.value
-            MaterialTheme(
-                colorScheme = current.colors,
-                typography = current.typography,
-                shapes = current.shapes
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    KnowledgeObjectGlyph(current.folder, Modifier.size(46.dp))
-                    Column(Modifier.weight(1f)) {
-                        MaterialText(current.title,
-                            maxLines = 2,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.SemiBold, color = current.archive.ink))
-                        Text(current.itemCount,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = current.archive.ink.copy(alpha = 0.70f))
-                    }
-                }
-            }
-        }
+private fun knowledgeIdentityPlatformView(
+    context: android.content.Context
+): android.widget.LinearLayout {
+    val dp = context.resources.displayMetrics.density
+    val glyph = KnowledgeIdentityGlyph(context)
+    val title = android.widget.TextView(context).apply {
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        includeFontPadding = false
+        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
     }
+    val subtitle = android.widget.TextView(context).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        includeFontPadding = false
+        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+    }
+    val labels = android.widget.LinearLayout(context).apply {
+        orientation = android.widget.LinearLayout.VERTICAL
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        addView(title, android.widget.LinearLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(subtitle, android.widget.LinearLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+    return android.widget.LinearLayout(context).apply {
+        orientation = android.widget.LinearLayout.HORIZONTAL
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        addView(glyph, android.widget.LinearLayout.LayoutParams((46f * dp).roundToInt(), (46f * dp).roundToInt()))
+        addView(labels, android.widget.LinearLayout.LayoutParams(0,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = (12f * dp).roundToInt()
+            })
+        tag = KnowledgeIdentityHost(glyph, title, subtitle)
+    }
+}
+
+private fun KnowledgeIdentityHost.update(next: KnowledgeIdentityModel) {
+    if (model == next) return
+    model = next
+    glyph.folder = next.folder
+    glyph.dark = next.dark
+    title.text = next.title
+    title.setTextColor(next.titleColor)
+    title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, next.titleSizeSp)
+    subtitle.text = next.itemCount
+    subtitle.setTextColor(next.subtitleColor)
+    subtitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, next.labelSizeSp)
 }
 
 @Composable
@@ -1935,16 +1998,21 @@ private fun KnowledgeAnimatedIdentityRow(
     archive: KnowledgeArchivePalette,
     active: Boolean
 ) {
-    val model = KnowledgeIdentityModel(
-        routeKey, folder, title, itemCount, archive,
-        MaterialTheme.colorScheme, MaterialTheme.typography, MaterialTheme.shapes
-    )
+    val titleSize = MaterialTheme.typography.titleLarge.fontSize.value
+        .takeIf { it.isFinite() && it > 0f } ?: 22f
+    val labelSize = MaterialTheme.typography.labelMedium.fontSize.value
+        .takeIf { it.isFinite() && it > 0f } ?: 12f
+    val model = KnowledgeIdentityModel(routeKey, folder, title, itemCount,
+        archive.ink.toArgb(), archive.ink.copy(alpha = 0.70f).toArgb(),
+        MaterialTheme.colorScheme.background.luminance() < 0.5f, titleSize, labelSize)
     androidx.compose.ui.viewinterop.AndroidView(
         modifier = Modifier.fillMaxWidth(),
-        factory = { context -> knowledgeIdentityComposeView(context, model) },
+        factory = { context -> knowledgeIdentityPlatformView(context).also {
+            (it.tag as KnowledgeIdentityHost).update(model)
+        } },
         update = { view ->
             val host = view.tag as KnowledgeIdentityHost
-            if (host.model.value != model) host.model.value = model
+            host.update(model)
             if (host.motion !== motion) {
                 host.motion?.release(view)
                 host.motion = motion

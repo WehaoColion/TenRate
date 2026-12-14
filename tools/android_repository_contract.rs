@@ -205,10 +205,11 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     }
     for required in [
         "private class KnowledgeIdentityHost(",
-        "private fun knowledgeIdentityComposeView(",
+        "private fun knowledgeIdentityPlatformView(",
+        "private class KnowledgeIdentityGlyph(",
+        "android.widget.TextView(context)",
         "view.animate()",
         ".translationX(0f)",
-        ".withLayer()",
         "android.view.animation.PathInterpolator(path)",
         "SPRING_SAMPLES = 32",
         "DAMPING_RATIO_NO_BOUNCY == 1f",
@@ -227,7 +228,9 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     if motion.contains("Modifier.graphicsLayer")
         || motion.contains("MutableFloatState")
         || motion.contains("Animatable(")
-        || motion.contains("SpringAnimation(") {
+        || motion.contains("SpringAnimation(")
+        || contents.contains("androidx.compose.ui.platform.ComposeView")
+        || contents.contains(".withLayer()") {
         return Err("Do not drive directory motion through Compose snapshots or a Compose graphicsLayer; bind the platform spring directly to the identity View".into());
     }
     for required in [
@@ -736,8 +739,10 @@ mod tests {
             "view.animate()",
             "Animatable(0f)");
         assert!(require_knowledge_motion_architecture(&direct_render).is_err());
-        let uncached_identity = HIERARCHY_UI_SOURCE.replace(".withLayer()", ".start()");
-        assert!(require_knowledge_motion_architecture(&uncached_identity).is_err());
+        let nested_compose = HIERARCHY_UI_SOURCE.replace(
+            "private fun knowledgeIdentityPlatformView(",
+            "private val stale = androidx.compose.ui.platform.ComposeView(context)\nprivate fun knowledgeIdentityPlatformView(");
+        assert!(require_knowledge_motion_architecture(&nested_compose).is_err());
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(

@@ -1,3 +1,5 @@
+[Android 3.0.3.67 目录身份行改用轻量原生显示基元](android/release_notes_v3.0.3.67.md)。
+
 [Android 3.0.3.66 缓存目录动效的独立身份表面](android/release_notes_v3.0.3.66.md)。
 
 [Android 3.0.3.65 将无回弹目录弹簧移入渲染线程](android/release_notes_v3.0.3.65.md)。
