@@ -1,8 +1,25 @@
 //! Verify the fresh emulator's default layout and disposable ledger after the live reminder.
 use super::{
-    capture, cmd, dump, find_node, nodes, sleep, tap, tap_id, Duration, Node, Path, ACTIVITY,
-    PACKAGE,
+    android_board_adb, android_fresh_hierarchy, cmd, find_node, fs, nodes, sleep, tap, tap_id,
+    write_screenshot, Duration, Node, Path, ACTIVITY, PACKAGE,
 };
+
+fn board_dump(stage: &str) -> Result<String, String> {
+    android_fresh_hierarchy::fresh_hierarchy_while(
+        |args| android_board_adb::text(stage, args),
+        "/sdcard/game_mode.xml",
+        5,
+        |error| !android_board_adb::is_deadline(error),
+    )
+}
+
+pub(super) fn board_capture(root: &Path, name: &str) -> Result<String, String> {
+    let xml = board_dump(&format!("{name}: hierarchy"))?;
+    fs::write(root.join(format!("{name}.xml")), &xml).map_err(|e| e.to_string())?;
+    let image = android_board_adb::output(&format!("{name}: PNG"), &["exec-out", "screencap", "-p"])?;
+    write_screenshot(root, name, image)?;
+    Ok(xml)
+}
 
 fn label(xml: &str, text: &str) -> Option<Node> {
     nodes(xml)
@@ -12,8 +29,8 @@ fn label(xml: &str, text: &str) -> Option<Node> {
 
 fn wait_for(root: &Path, name: &str, verify: impl Fn(&str) -> bool) -> Result<String, String> {
     for _ in 0..8 {
-        if verify(&dump()?) {
-            let xml = capture(root, name)?;
+        if verify(&board_dump(&format!("{name}: wait for state"))?) {
+            let xml = board_capture(root, name)?;
             if verify(&xml) {
                 return Ok(xml);
             }
@@ -23,7 +40,7 @@ fn wait_for(root: &Path, name: &str, verify: impl Fn(&str) -> bool) -> Result<St
     Err(format!("Expected screen state not observed: {name}"))
 }
 
-fn swipe(xml: &str, down: bool) -> Result<(), String> {
+fn swipe(xml: &str, down: bool, step: &str) -> Result<(), String> {
     let bounds = nodes(xml)
         .into_iter()
         .map(|n| n.bounds)
@@ -32,7 +49,8 @@ fn swipe(xml: &str, down: bool) -> Result<(), String> {
     let x = ((bounds[0] + bounds[2]) / 2).to_string();
     let y = |pct: i32| (bounds[1] + (bounds[3] - bounds[1]) * pct / 100).to_string();
     let (from, to) = if down { (y(70), y(34)) } else { (y(25), y(80)) };
-    cmd(&["shell", "input", "swipe", &x, &from, &x, &to, "600"])?;
+    let direction = if down { "down" } else { "up" };
+    android_board_adb::text(&format!("{step}: swipe {direction}"), &["shell", "input", "swipe", &x, &from, &x, &to, "600"])?;
     sleep(Duration::from_millis(700));
     Ok(())
 }
@@ -76,23 +94,25 @@ fn extend_order(order: &mut Vec<usize>, visible: &[usize]) -> Result<(), String>
 fn check_grid(root: &Path) -> Result<(), String> {
     let mut order = Vec::new();
     for step in 0..14 {
-        let xml = capture(root, &format!("grid_{step:02}"))?;
+        let name = format!("grid_{step:02}");
+        let xml = board_capture(root, &name)?;
         extend_order(&mut order, &visible_slots(&xml))?;
         if order.len() == 14 {
             break;
         }
-        swipe(&xml, true)?;
+        swipe(&xml, true, &name)?;
     }
     println!("Observed timer dials in display order: {order:?}");
     if order.len() != 14 {
         return Err("Incomplete fourteen-slot evidence".into());
     }
-    for _ in 0..12 {
-        let xml = dump()?;
+    for step in 0..12 {
+        let name = format!("return_to_timer_{step:02}");
+        let xml = board_dump(&format!("{name}: hierarchy"))?;
         if find_node(&xml, "focus_timer_pause").is_some() {
             return Ok(());
         }
-        swipe(&xml, false)?;
+        swipe(&xml, false, &name)?;
     }
     Err("Could not return to the running work timer".into())
 }

@@ -1,3 +1,5 @@
+[Android 3.0.3.73 知识目录表面复用与计时取证防挂起](android/release_notes_v3.0.3.73.md)。
+
 [Android 3.0.3.72 实体回车输入与目录验收修订](android/release_notes_v3.0.3.72.md)。
 
 [Android 3.0.3.71 便签排序、历史恢复与同步数据库保护](android/release_notes_v3.0.3.71.md)。
