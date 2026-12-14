@@ -17,6 +17,7 @@ mod android_launcher_overlay;
 mod android_timer_frames;
 mod android_frame_timings;
 mod android_board_acceptance;
+mod android_board_adb;
 use android_release_identity::{installed_version, ANDROID_APP_VERSION as VERSION};
 const MODE_WORK_ID: &str = "game_timer_mode_work";
 const MODE_GAME_ID: &str = "game_timer_mode_game";
@@ -104,7 +105,10 @@ fn capture(root: &Path, name: &str) -> Result<String, String> {
 }
 
 fn screenshot(root: &Path, name: &str) -> Result<(), String> {
-    let image = adb(&["exec-out", "screencap", "-p"])?;
+    write_screenshot(root, name, adb(&["exec-out", "screencap", "-p"])?)
+}
+
+fn write_screenshot(root: &Path, name: &str, image: Output) -> Result<(), String> {
     if !image.status.success() || !image.stdout.starts_with(b"\x89PNG") {
         return Err(format!("{name}: screenshot not available"));
     }
@@ -329,20 +333,27 @@ fn run(root: &Path) -> Result<(), String> {
     sleep(Duration::from_secs(2));
     capture_mode(root, "13_work_mode_after_restart", MODE_WORK_ID)?;
     let scroll = android_timer_frames::scroll(root);
+    if let Err(error) = &scroll { eprintln!("Scroll verification failed: {error}"); }
     let board = android_board_acceptance::exercise(root);
+    if let Err(error) = &board { eprintln!("Board verification failed: {error}"); }
+    let runtime = verify_runtime(root);
+    if let Err(error) = &runtime { eprintln!("Android runtime verification failed: {error}"); }
+    board?;
+    runtime?;
+    scroll
+}
 
-    let events = cmd(&["logcat", "-b", "events", "-d", "-s", "am_anr:I", "am_crash:I"])?;
+fn verify_runtime(root: &Path) -> Result<(), String> {
+    let events = android_board_adb::text("post-board ANR or crash events", &["logcat", "-b", "events", "-d", "-s", "am_anr:I", "am_crash:I"])?;
     let failures: Vec<_> = events.lines().filter(|line| line.contains(PACKAGE)).collect();
     fs::write(root.join("app_anr_crash_events.txt"), failures.join("\n")).map_err(|e| e.to_string())?;
     if !failures.is_empty() { return Err("Android recorded an app crash or ANR".into()); }
-    let runtime = cmd(&["logcat", "-d", "-s", "AndroidRuntime:E"])?;
+    let runtime = android_board_adb::text("post-board runtime log", &["logcat", "-d", "-s", "AndroidRuntime:E"])?;
     fs::write(root.join("android_runtime.log"), &runtime).map_err(|e| e.to_string())?;
     if runtime.contains("FATAL EXCEPTION") {
         return Err("The game-mode exercise produced an AndroidRuntime fatal exception".into());
     }
-    if let Err(error) = &scroll { eprintln!("Scroll verification failed: {error}"); }
-    board?;
-    scroll
+    Ok(())
 }
 
 fn main() {
@@ -353,9 +364,13 @@ fn main() {
         std::process::exit(2);
     }
     let result = run(&root);
-    if result.is_err() {
-        let _ = capture(&root, "failure");
-        if let Ok(events) = cmd(&["logcat", "-b", "events", "-d", "-s", "am_anr:I"]) {
+    if let Err(error) = &result {
+        // After a transport deadline, do not repeat the blocked snapshot.
+        // Other failures still get a fresh, bounded screen if available.
+        if !android_board_adb::is_deadline(error) {
+            let _ = android_board_acceptance::board_capture(&root, "failure");
+        }
+        if let Ok(events) = android_board_adb::text("failure ANR events", &["logcat", "-b", "events", "-d", "-s", "am_anr:I"]) {
             let _ = fs::write(root.join("failure_anrs.txt"), events);
         }
     }
