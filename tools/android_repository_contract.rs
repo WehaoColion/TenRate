@@ -27,6 +27,7 @@ const KOTLIN_SOURCES_SOURCE: &str = include_str!("../native/gridtimer_native/src
 const DOCUMENT_TRANSITION_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_document_transition.rs");
 const PERFORMANCE_OVERRIDE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_performance_override.rs");
 const SNAPSHOT_WRITE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_timer_latency.rs");
+#[cfg(test)]
 const DOCUMENT_TYPING_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_document_typing_stability.rs");
 #[cfg(test)]
 #[path = "android_ai_probe_text.rs"]
