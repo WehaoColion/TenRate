@@ -17447,6 +17447,27 @@ internal object AtomicFileStore {
     private const val TAG = "AtomicFileStore"
 }
 
+// The final file must match this write, not merely form a self-consistent record.
+internal fun readBackNoteDraftJournalWrite(target: File, expected: ByteArray): String {
+    val mismatch = "Note draft journal readback differs from the prepared record."
+    val chunk = ByteArray(minOf(expected.size, 32 * 1024))
+    java.io.DataInputStream(target.inputStream()).use { input ->
+        var offset = 0
+        while (offset < expected.size) {
+            val count = minOf(chunk.size, expected.size - offset)
+            input.readFully(chunk, 0, count)
+            for (index in 0 until count) {
+                check(chunk[index] == expected[offset + index]) { mismatch }
+            }
+            offset += count
+        }
+        check(input.read() == -1) { mismatch }
+    }
+    // Byte equality against the independently opened final file is proven;
+    // decode those same bytes without a second full-size buffer.
+    return expected.toString(Charsets.UTF_8)
+}
+
 @Serializable
 internal data class NoteDraftJournalRecord(
     val formatVersion: Int = 2,
@@ -17558,12 +17579,13 @@ internal object NoteDraftJournal {
                     versions = emptyList()
                 )
             )
-            val encoded = json.encodeToString(record)
-            check(encoded.toByteArray(Charsets.UTF_8).size.toLong() <= MAX_RECORD_BYTES) {
+            val encoded = json.encodeToString(record).toByteArray(Charsets.UTF_8)
+            check(encoded.size.toLong() <= MAX_RECORD_BYTES) {
                 "Note draft journal record is too large."
             }
-            AtomicFileStore.writeText(target, encoded)
-            val verified = json.decodeFromString<NoteDraftJournalRecord>(target.readText())
+            AtomicFileStore.writeBytes(target, encoded)
+            val readBack = readBackNoteDraftJournalWrite(target, encoded)
+            val verified = json.decodeFromString<NoteDraftJournalRecord>(readBack)
             check(
                 verified.formatVersion == FORMAT_VERSION &&
                     verified.workspaceKey == workspaceKey &&
