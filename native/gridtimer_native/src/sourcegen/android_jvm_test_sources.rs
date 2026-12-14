@@ -132,6 +132,41 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
 
+class NoteDraftJournalWriteReceiptTest {
+    @Test fun writtenDraftIsReadBackWithExactUtf8Bytes() {
+        val target = java.io.File.createTempFile("note-draft", ".json")
+        try {
+            val content = "{\"draft\":\"便签🙂\\r\\n\\u0000" + "资料".repeat(10_000) + "\"}"
+            val prepared = content.toByteArray(Charsets.UTF_8)
+            target.writeBytes(prepared)
+            assertEquals(content, readBackNoteDraftJournalWrite(target, prepared))
+            val different = prepared.copyOf()
+            different[32 * 1024] = (different[32 * 1024].toInt() xor 1).toByte()
+            target.writeBytes(different)
+            assertTrue(runCatching { readBackNoteDraftJournalWrite(target, prepared) }.isFailure)
+            assertArrayEquals(different, target.readBytes())
+        } finally {
+            target.delete()
+        }
+    }
+
+    @Test fun differentAndIncompleteReadbacksLeaveTheObservedFileUntouched() {
+        val target = java.io.File.createTempFile("note-draft", ".json")
+        try {
+            val prepared = "{\"draft\":\"new\"}".toByteArray(Charsets.UTF_8)
+            val previous = "{\"draft\":\"old\"}".toByteArray(Charsets.UTF_8)
+            assertEquals(prepared.size, previous.size)
+            for (observed in listOf(previous, prepared.copyOf(prepared.size - 1), prepared + 0.toByte())) {
+                target.writeBytes(observed)
+                assertTrue(runCatching { readBackNoteDraftJournalWrite(target, prepared) }.isFailure)
+                assertArrayEquals(observed, target.readBytes())
+            }
+        } finally {
+            target.delete()
+        }
+    }
+}
+
 class SnapshotStorageDigestTest {
     @Test fun digestMatchesIndependentUtf8ProtocolVectors() {
         val raw = "{\"schemaVersion\":15,\"notes\":[{\"text\":\"知识🙂é\\r\\n\\u0000\"}]}"
