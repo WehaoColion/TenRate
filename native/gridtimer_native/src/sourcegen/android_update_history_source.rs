@@ -1,3 +1,4 @@
+// v3.0.3.69 - Remove residual per-tile timer readout and hand layers during board scrolling.
 // v3.0.3.68 - Draw the knowledge identity once on an independent transparent surface.
 // v3.0.3.67 - Replace the nested identity Compose scene with native display primitives.
 // v3.0.3.66 - Cache only the animated knowledge identity surface.
@@ -214,6 +215,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.69",
+        updatedAt = "",
+        summary = "计时滑动不再合成逐卡空图层",
+        sections = listOf(AndroidUpdateSection("计时性能", listOf(
+            "计时读数和表盘指针继续按真实时间更新，但直接复用 LazyGrid 卡片已有的 RenderNode，不再为每个可见计时卡片额外建立空 graphicsLayer。",
+            "表盘刻度、渐变、指针、字体、14格顺序、BREAK 声音、普通计时和游戏计时行为保持不变，60Hz 滑动 P95 上限仍为16.7毫秒。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.68",
         updatedAt = "",
