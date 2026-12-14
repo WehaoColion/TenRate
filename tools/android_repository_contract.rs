@@ -771,7 +771,7 @@ mod tests {
         let tile = historical[tile_start..tile_end]
             .replace("CompositingStrategy.Auto", "CompositingStrategy.Offscreen");
         historical.replace_range(tile_start..tile_end, &tile);
-        assert!(require_timer_scroll_render_pipeline(&historical).unwrap_err().contains("per-tile offscreen"));
+        assert!(require_timer_scroll_render_pipeline(&historical).unwrap_err().contains("Ordinary LazyGrid tiles"));
         let styled = KOTLIN_SOURCES_SOURCE.replace("RoundedCornerShape(26.dp)", "RoundedCornerShape(27.dp)");
         assert!(require_timer_scroll_render_pipeline(&styled).is_ok());
     }
