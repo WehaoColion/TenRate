@@ -1,3 +1,5 @@
+[Android 3.0.3.69 计时滑动移除逐卡空图层](android/release_notes_v3.0.3.69.md)。
+
 [Android 3.0.3.68 目录身份一次绘制到独立透明表面](android/release_notes_v3.0.3.68.md)。
 
 [Android 3.0.3.67 目录身份行改用轻量原生显示基元](android/release_notes_v3.0.3.67.md)。

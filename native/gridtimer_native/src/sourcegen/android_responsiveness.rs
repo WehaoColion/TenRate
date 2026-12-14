@@ -1,3 +1,4 @@
+// v3.0.3.69 - Keep timer readouts and moving hands on their parent grid RenderNodes.
 // v2.22.30 - Stop perpetual decorative frames and isolate the dial's static face.
 
 pub fn render(path: &str, base: &str) -> Result<String, String> {
@@ -156,7 +157,6 @@ private fun TimerReadout(
         Canvas(
             modifier = Modifier
                 .size(with(density) { layout.size.width.toDp() }, with(density) { layout.size.height.toDp() })
-                .graphicsLayer { }
                 .semantics { timerText = androidx.compose.ui.text.AnnotatedString(reading.value) }
         ) {
             val live = measurer.measure(
@@ -213,7 +213,7 @@ private fun TimerDial(
     val dialHighlight = MaterialTheme.colorScheme.topHighlight
     Box(modifier = modifier) {
         TimerDialFace(accent, isRunning, Modifier.matchParentSize())
-        Canvas(modifier = Modifier.matchParentSize().graphicsLayer { }) {
+        Canvas(modifier = Modifier.matchParentSize()) {
             val secondFraction = ((elapsedMillis.value % 60_000L).toFloat() / 60_000f).coerceIn(0f, 1f)
             val sweepAngle = secondFraction * 360f
             val radius = min(size.width, size.height) / 2f
@@ -310,6 +310,22 @@ mod tests {
         assert!(!screen.contains("emphasis.snapTo("));
         assert!(screen.contains("repeatOnLifecycle(Lifecycle.State.STARTED)"));
         assert!(screen.contains("enabled = tickEnabled && activeSlots.isNotEmpty()"));
+        let readout = screen
+            .split("private fun TimerReadout(")
+            .nth(1)
+            .unwrap()
+            .split("@Composable\nprivate fun TimerDial(")
+            .next()
+            .unwrap();
+        assert!(!readout.contains(".graphicsLayer { }"));
+        let dial = screen
+            .split("private fun TimerDial(")
+            .nth(1)
+            .unwrap()
+            .split("@Composable\nprivate fun TimerDialFace(")
+            .next()
+            .unwrap();
+        assert!(!dial.contains(".graphicsLayer { }"));
         let face = screen
             .split("private fun TimerDialFace(")
             .nth(1)
