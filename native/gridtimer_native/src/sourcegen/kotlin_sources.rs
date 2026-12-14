@@ -63391,7 +63391,7 @@ mod tests {
         assert!(main.contains("titleFocusRequester.requestFocus()"));
         assert!(main.contains(".imePadding()"));
         assert!(main.contains("val newlineEdit = committedSingleNewlineEdit(previous, updated)"));
-        assert!(main.contains("previous.text.all { it == '\\n' } && updated.text.all { it == '\\n' }"));
+        assert!(editor.contains("previous.text.all { it == '\\n' } && updated.text.all { it == '\\n' }"));
         assert!(main.contains("committedText = newlineEdit.first"));
         assert!(main.contains("onMergeBackward = { mergeTextBlockBackward(block.id) }"));
         assert!(main.contains("now - lastTextEditAtMillis > 800L"));
