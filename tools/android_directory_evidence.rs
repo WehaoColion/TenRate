@@ -25,7 +25,9 @@ fn native_directory_identity(xml: &str) -> impl Iterator<Item = &str> {
         .filter_map(|entry| entry.split_once('>'))
         .filter_map(move |(node, tail)| {
             let is_identity = identity_host && visible(node)
-                && attr(node, "class") == "android.view.View"
+                // The same native child is exposed as View on API 35 and
+                // SurfaceView on API 36; both must still have the exact host.
+                && matches!(attr(node, "class"), "android.view.View" | "android.view.SurfaceView")
                 && attr(node, "enabled") == "true"
                 && attr(node, "clickable") == "false"
                 && attr(node, "text").is_empty();
@@ -89,6 +91,13 @@ mod tests {
         let parent = "7391804025006004";
         let folder = format!("{host}{identity}</node>{controls}");
         assert!(prove_directory(&folder, Some(parent)));
+        // Replay the class published by all three failed API 36 proofs in #145.
+        let surface = folder.replace(r#"class="android.view.View""#, r#"class="android.view.SurfaceView""#);
+        assert!(prove_directory(&surface, Some(parent)));
+        assert!(prove_directory(&surface.replace("0 个子项", "0 items"), Some(parent)));
+        assert!(!prove_directory(&surface.replace("ViewFactoryHolder", "View"), Some(parent)));
+        assert!(!prove_directory(&surface.replace("clickable=\"false\"", "clickable=\"true\""), Some(parent)));
+        assert!(!prove_directory(&surface, Some("739180402500600")));
         assert!(prove_directory(&folder.replace("0 个子项", "0 items"), Some(parent)));
         assert!(prove_directory(&folder.replace("0 个子项", "1 item"), Some(parent)));
         assert!(!prove_directory(&folder, Some("739180402500600")));
@@ -106,5 +115,7 @@ mod tests {
         let old_style_text = format!(r#"<node text="{parent}" package="com.ofairyo.gridtimer" bounds="[205,860][589,909]"/>"#);
         let another = folder.replace(parent, "7391804025006005") + &old_style_text;
         assert!(!prove_directory(&another, Some(parent)));
+        let another_surface = surface.replace(parent, "7391804025006005") + &old_style_text;
+        assert!(!prove_directory(&another_surface, Some(parent)));
     }
 }

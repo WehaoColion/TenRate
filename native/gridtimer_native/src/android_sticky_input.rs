@@ -63,25 +63,92 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repeated_enter_advances_each_time_and_leaves_composition_and_shortcuts_alone() {
-        // API 36 returned 125 units instead of 126 after three consecutive Enters.
-        let mut caret = 123;
+    fn a_physical_press_inserts_only_on_down_and_key_repeats_are_kept() {
+        const ACTION_UP: i32 = 1;
+        const FLAG_LONG_PRESS: i32 = 0x80;
+        let insert = |caret: i32, action, flags| {
+            line_break_cursor(
+                action,
+                KEYCODE_ENTER,
+                flags,
+                true,
+                false,
+                (caret, caret),
+                caret,
+            )
+        };
+        let mut caret = 0;
+        // Three individually injected physical Enter presses. The release
+        // never inserts another LF, even when the body contains only breaks.
         for _ in 0..3 {
-            for action in [ACTION_DOWN, 1] {
-                if let Some(next) = line_break_cursor(action, 66, 0, true, false, (caret, caret), caret) {
-                    caret = next;
-                }
-            }
+            caret = insert(caret, ACTION_DOWN, 0).unwrap();
+            assert_eq!(insert(caret, ACTION_UP, 0), None);
         }
-        assert_eq!(caret, 126);
-        // A reversed selection following a surrogate pair starts at offset two.
-        assert_eq!(line_break_cursor(0, 66, 0, true, false, (5, 2), 5), Some(3));
+        assert_eq!(caret, 3);
+
+        // An Android auto-repeat sends additional down events before one up.
+        caret = insert(caret, ACTION_DOWN, 0).unwrap();
+        for _ in 0..4 {
+            caret = insert(caret, ACTION_DOWN, FLAG_LONG_PRESS).unwrap();
+        }
+        assert_eq!(insert(caret, ACTION_UP, 0), None);
+        assert_eq!(caret, 8);
+    }
+
+    #[test]
+    fn ime_composition_soft_keys_and_shortcuts_keep_their_original_handlers() {
         for (key, flags, plain, composing) in [
-            (66, 0, true, true), (66, 0, false, false), (66, 2, true, false),
-            (66, 32, true, false), (67, 0, true, false),
+            (KEYCODE_ENTER, 0, true, true),
+            (KEYCODE_ENTER, 0, false, false),
+            (KEYCODE_ENTER, FLAG_SOFT_KEYBOARD, true, false),
+            (KEYCODE_ENTER, FLAG_CANCELED, true, false),
+            (
+                KEYCODE_ENTER,
+                FLAG_CANCELED | FLAG_SOFT_KEYBOARD,
+                true,
+                true,
+            ),
+            (67, 0, true, false),
         ] {
-            assert_eq!(line_break_cursor(0, key, flags, plain, composing, (2, 2), 2), None);
+            assert_eq!(
+                line_break_cursor(ACTION_DOWN, key, flags, plain, composing, (2, 2), 2),
+                None
+            );
         }
-        assert_eq!(line_break_cursor(0, 66, 0, true, false, (2, 3), 2), None);
+    }
+
+    #[test]
+    fn reversed_unicode_selection_returns_the_correct_utf16_cursor() {
+        let original = "甲😃乙";
+        let mut utf16: Vec<u16> = original.encode_utf16().collect();
+        let selection = (3, 1);
+        let cursor = line_break_cursor(
+            ACTION_DOWN,
+            KEYCODE_ENTER,
+            0,
+            true,
+            false,
+            selection,
+            utf16.len() as i32,
+        )
+        .unwrap();
+        utf16.splice(
+            selection.1 as usize..selection.0 as usize,
+            [u16::from(b'\n')],
+        );
+        assert_eq!(String::from_utf16(&utf16).unwrap(), "甲\n乙");
+        assert_eq!(cursor, 2);
+        assert_eq!(
+            line_break_cursor(
+                ACTION_DOWN,
+                KEYCODE_ENTER,
+                0,
+                true,
+                false,
+                (0, 5),
+                utf16.len() as i32
+            ),
+            None
+        );
     }
 }
