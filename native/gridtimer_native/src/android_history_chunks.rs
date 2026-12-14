@@ -256,6 +256,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
     supported: i32,
 ) -> jni::sys::jbyteArray {
     use jni::objects::{JByteArray, JValue};
+    use jni::signature::ReturnType;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let raw_bytes = usize::try_from(raw_bytes).ok()?;
         let ids_len = usize::try_from(env.get_array_length(&ordered_ids).ok()?).ok()?;
@@ -270,13 +271,31 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
         let prefix = env.get_string(&prefix).map(String::from).ok()?;
         let expected = env.get_string(&expected).map(String::from).ok()?;
         let envelope = env.get_string(&envelope).map(String::from).ok()?;
+        // One workspace and one receiver class for this restore only. Lazy
+        // setup keeps rejected manifests from making any reader lookups.
+        let mut callback = None;
         let raw = restore_authenticated_history(&manifest, &prefix, &expected, &envelope, supported, |owner, id| {
+            if callback.is_none() {
+                let setup = (|| -> jni::errors::Result<_> {
+                    let owner = env.auto_local(env.new_string(owner)?);
+                    let class = env.get_object_class(&reader)?;
+                    let class = env.auto_local(class);
+                    let method = env.get_method_id(&class, "readChunk", "(Ljava/lang/String;[B)[B")?;
+                    Ok((owner, class, method))
+                })().map_err(|_| ChunkError::Storage)?;
+                callback = Some(setup);
+            }
+            let (owner, _class_ref, method) = callback.as_ref().ok_or(ChunkError::Storage)?;
             // Local references are bounded even for a 128 MiB history row.
             env.with_local_frame(8, |env| -> jni::errors::Result<Option<Vec<u8>>> {
-                let owner = env.new_string(owner)?;
                 let digest = env.byte_array_from_slice(id)?;
-                let object = env.call_method(&reader, "readChunk", "(Ljava/lang/String;[B)[B",
-                    &[JValue::Object(owner.as_ref()), JValue::Object(digest.as_ref())])?.l()?;
+                let args = [JValue::Object(owner.as_ref()).as_jni(), JValue::Object(digest.as_ref()).as_jni()];
+                // SAFETY: GetMethodID checked the exact instance descriptor
+                // on this receiver's retained class. The immutable String
+                // and fresh byte[] are live in the outer/inner JNI frames.
+                let object = unsafe {
+                    env.call_method_unchecked(&reader, *method, ReturnType::Array, &args)
+                }?.l()?;
                 if object.is_null() { return Ok(None); }
                 let array = JByteArray::from(object);
                 let length = env.get_array_length(&array)?;
