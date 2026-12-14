@@ -1,3 +1,4 @@
+// v3.0.3.67 - Replace the nested identity Compose scene with native display primitives.
 // v3.0.3.66 - Cache only the animated knowledge identity surface.
 // v3.0.3.65 - Run the critically damped knowledge spring on the RenderThread.
 // v3.0.3.64 - Move knowledge motion to a platform RenderNode and retain the timer glow.
@@ -212,6 +213,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.67",
+        updatedAt = "",
+        summary = "目录身份行改用轻量原生显示基元",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "移除标题区域内嵌的第二个 Compose 场景，使用原生线性布局、文本视图和自绘档案图标复现原字体层级、颜色、两行省略和子项数。",
+            "无回弹中等刚度弹簧仍在 RenderThread 上直接驱动身份行位移；不再创建临时离屏图层，目录卡片、列表、按钮和数据行为保持不变，16.7毫秒预算不变。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.66",
         updatedAt = "",
