@@ -2602,6 +2602,82 @@ fn auth_rate_limiter_combines_register_and_login_budget() {
 }
 
 #[test]
+fn recovery_sidecars_block_both_empty_initialization_and_verified_restore() {
+    let fixture = account_test_store("orphaned-sidecars", note_app_data("preserve", 100));
+    let backup = fixture
+        .store
+        .create_verified_backup(fixture.directory.join("source.sqlite3"), 150)
+        .unwrap();
+    let target = fixture.directory.join("missing.sqlite3");
+    let runtime = fixture.directory.join("runtime");
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let sidecar = sync_sqlite_sidecar_path(&target, suffix);
+        let evidence = format!("orphaned {suffix}");
+        fs::write(&sidecar, &evidence).unwrap();
+        let error = recover_missing_sqlite_store_if_needed(&target, &runtime, 200)
+            .expect_err("a database with an orphaned sidecar is not a first run");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let error = restore_verified_backup_to_missing_database(
+            &backup.destination,
+            &target,
+            150,
+            &backup.sha256,
+            backup.size_bytes,
+            200,
+        )
+        .expect_err("a sidecar must still block publication after a backup was chosen");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(SqliteServerStore::open(&target, None).is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), evidence);
+        assert!(!fs::read_dir(&fixture.directory).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".restore_incomplete_")));
+        fs::remove_file(sidecar).unwrap();
+    }
+    restore_verified_backup_to_missing_database(
+        &backup.destination,
+        &target,
+        150,
+        &backup.sha256,
+        backup.size_bytes,
+        200,
+    )
+    .unwrap();
+    let restored = SqliteServerStore::verify_existing_backup(&target, 150).unwrap();
+    assert_eq!(restored.sha256, backup.sha256);
+}
+
+#[test]
+fn recovery_publication_has_one_winner_without_overwriting_either_image() {
+    let fixture = sqlite_test_store(ServerStore::default());
+    let target = fixture.directory.join("restored.sqlite3");
+    let candidates = ["first", "second"].map(|name| fixture.directory.join(name));
+    for (i, path) in candidates.iter().enumerate() {
+        fs::write(path, [i as u8]).unwrap();
+    }
+    let barrier = std::sync::Barrier::new(2);
+    let publish = |path: &Path| {
+        barrier.wait();
+        publish_new_sqlite_file(path, &target)
+    };
+    let results = thread::scope(|scope| {
+        let workers = candidates
+            .each_ref()
+            .map(|path| scope.spawn(move || publish(path)));
+        workers.map(|worker| worker.join().unwrap())
+    });
+    let winner = results.iter().position(Result::is_ok).unwrap();
+    let other = 1 - winner;
+    assert!(results[other].is_err());
+    assert_eq!(fs::read(&target).unwrap(), [winner as u8]);
+    assert!(!candidates[winner].exists());
+    assert_eq!(fs::read(&candidates[other]).unwrap(), [other as u8]);
+}
+
+#[test]
 fn missing_live_database_is_restored_from_verified_startup_backup_before_open() {
     let test_store = account_test_store("missing-live-token", app_data::default_app_data_json(100));
     let sqlite_path = test_store.store.database_path().to_path_buf();
@@ -3165,6 +3241,24 @@ fn startup_backup_pruning_matches_only_owned_files_and_uses_both_limits() {
         None,
         startup_backup_timestamp(protected_near_match.file_name().unwrap())
     );
+}
+
+#[test]
+fn recovery_startup_state_does_not_truncate_an_existing_staging_file() {
+    let fixture = account_test_store("state-publication", note_app_data("state", 100));
+    let database = fixture.store.database_path();
+    let previous = ensure_startup_backup(&fixture.store, database, 1000, true).unwrap();
+    let staging = fixture.directory.join(format!(
+        ".{STARTUP_BACKUP_STATE_FILE}.{}.tmp",
+        std::process::id()
+    ));
+    fs::write(&staging, b"other in-progress state").unwrap();
+    let next = ensure_startup_backup(&fixture.store, database, 2000, true).unwrap();
+    assert_ne!(previous, next);
+    assert_eq!(fs::read(&staging).unwrap(), b"other in-progress state");
+    let (_, selected) = load_valid_startup_backup_state(database).unwrap().unwrap();
+    assert_eq!(selected, next);
+    assert!(previous.exists());
 }
 
 #[test]

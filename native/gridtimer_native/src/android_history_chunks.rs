@@ -11,7 +11,7 @@
 //! the manifest and referenced chunks in the same transaction. A stored row's
 //! independently authenticated digest remains authoritative. Never remove a
 //! legacy payload until the new representation has been read back and verified.
-use ring::digest::{digest, Context, SHA256};
+use ring::digest::{digest, SHA256};
 
 pub const MAX_RAW_BYTES: usize = 128 * 1024 * 1024;
 const MIN_CHUNK: usize = 256;
@@ -132,7 +132,19 @@ fn visit_chunks(
 pub fn decode(
     manifest: &Manifest,
     expected: ChunkId,
+    get: impl FnMut(&ChunkId) -> Result<Option<Vec<u8>>, ChunkError>,
+) -> Result<Vec<u8>, ChunkError> {
+    decode_with_row_check(manifest, expected, get, |raw| sha256(raw) == expected)
+}
+
+// Both callers authenticate the complete byte sequence against the row's
+// independent digest. A sealed row's verifier additionally checks its envelope
+// and schema, so it need not hash the payload a second time here.
+fn decode_with_row_check(
+    manifest: &Manifest,
+    expected: ChunkId,
     mut get: impl FnMut(&ChunkId) -> Result<Option<Vec<u8>>, ChunkError>,
+    verify_row: impl FnOnce(&[u8]) -> bool,
 ) -> Result<Vec<u8>, ChunkError> {
     if !valid_chunk_count(manifest.raw_bytes, manifest.chunks.len()) {
         return Err(ChunkError::Length);
@@ -142,7 +154,6 @@ pub fn decode(
     }
     let mut out = Vec::new();
     // Do not allocate the entire declared row before the first valid chunk.
-    let mut full = Context::new(&SHA256);
     for (i, id) in manifest.chunks.iter().enumerate() {
         let bytes = get(id)?.ok_or(ChunkError::Missing)?;
         if bytes.is_empty()
@@ -171,13 +182,12 @@ pub fn decode(
             let target = manifest.raw_bytes.min(required.max(out.capacity().saturating_mul(2)).max(64 * 1024));
             out.try_reserve_exact(target - out.len()).map_err(|_| ChunkError::Storage)?;
         }
-        full.update(&bytes);
         out.extend_from_slice(&bytes);
     }
     if out.len() != manifest.raw_bytes {
         return Err(ChunkError::Length);
     }
-    if full.finish().as_ref() != expected.as_slice() {
+    if !verify_row(&out) {
         return Err(ChunkError::Digest);
     }
     Ok(out)
@@ -221,11 +231,12 @@ pub fn restore_authenticated_history(
         let pair = std::str::from_utf8(pair).map_err(|_| ChunkError::Digest)?;
         digest[i] = u8::from_str_radix(pair, 16).map_err(|_| ChunkError::Digest)?;
     }
-    let raw = decode(manifest, digest, |id| get(owner, id))?;
-    if !crate::android_snapshot_verifier::verify_snapshot(&raw, prefix, expected, envelope, supported) {
-        return Err(ChunkError::Digest);
-    }
-    Ok(raw)
+    decode_with_row_check(
+        manifest,
+        digest,
+        |id| get(owner, id),
+        |raw| crate::android_snapshot_verifier::verify_snapshot(raw, prefix, expected, envelope, supported),
+    )
 }
 
 /// The production adapter must provide a readChunk(String, byte[]) callback
@@ -558,6 +569,37 @@ mod tests {
             bytes[0] ^= 1;
             Ok(Some(bytes))
         }).is_err());
+    }
+
+    #[test]
+    fn recovery_recomputes_the_full_row_digest_and_checks_the_json_schema() {
+        let prefix = "gridtimer-snapshot-envelope-v1\0snapshot_history\x001\0owner\x0015\x007\x001\x0099\0";
+        let hex = |value: ChunkId| value.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let mut pool = BTreeMap::new();
+        let raw = fixture(7, &"知识".repeat(1500));
+        let mut manifest = save(&raw, &mut pool).unwrap();
+        let envelope = hex(sha256(&[prefix.as_bytes(), &raw].concat()));
+        let get = |id: &ChunkId| Ok(pool.get(id).cloned());
+        // The row and manifest agree, every chunk is authentic, and even the
+        // envelope is valid. Only a full payload check can detect this forgery.
+        manifest.raw_digest[0] ^= 1;
+        let forged = manifest.raw_digest;
+        assert_eq!(decode(&manifest, forged, get), Err(ChunkError::Digest));
+        assert_eq!(
+            restore_authenticated_history(&manifest, prefix, &hex(forged), &envelope, 15, |_, id| get(id)),
+            Err(ChunkError::Digest),
+        );
+
+        // Correct hashes and a supported row header cannot authorize future JSON.
+        let future = br#"{"schemaVersion":16}"#;
+        let manifest = save(future, &mut pool).unwrap();
+        let envelope = hex(sha256(&[prefix.as_bytes(), future].concat()));
+        assert_eq!(
+            restore_authenticated_history(
+                &manifest, prefix, &hex(manifest.raw_digest), &envelope, 15, |_, id| Ok(pool.get(id).cloned()),
+            ),
+            Err(ChunkError::Digest),
+        );
     }
 
     #[test]

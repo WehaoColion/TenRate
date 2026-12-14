@@ -683,7 +683,12 @@ impl SqliteServerStore {
         if let Some(parent) = options.database_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let database_existed = options.database_path.exists();
+        let database_existed = options.database_path.try_exists()?;
+        if !database_existed && sqlite_sidecars_present(&options.database_path)? {
+            return Err(StoreError::Integrity(
+                "missing database has orphaned SQLite sidecars".to_string(),
+            ));
+        }
         if database_existed && options.database_path.metadata()?.len() == 0 {
             return Err(StoreError::Integrity(format!(
                 "existing database is empty: {}",
@@ -11896,6 +11901,70 @@ fn sqlite_sidecar_path(database_path: &Path, suffix: &str) -> PathBuf {
     let mut path = database_path.as_os_str().to_os_string();
     path.push(suffix);
     PathBuf::from(path)
+}
+
+pub(crate) fn sqlite_sidecars_present(database_path: &Path) -> io::Result<bool> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        match fs::symlink_metadata(sqlite_sidecar_path(database_path, suffix)) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
+/// Publish a fully flushed database only if its name is still vacant. An
+/// existence check followed by rename could replace a concurrent recovery.
+pub(crate) fn publish_new_sqlite_file(temporary: &Path, destination: &Path) -> io::Result<()> {
+    let invalid = |reason: &'static str| io::Error::new(io::ErrorKind::InvalidInput, reason);
+    let parent = destination
+        .parent()
+        .ok_or_else(|| invalid("missing parent directory"))?;
+    if temporary.parent() != Some(parent) {
+        return Err(invalid("publication must stay in the database directory"));
+    }
+    if sqlite_sidecars_present(destination)? || sqlite_sidecars_present(temporary)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SQLite sidecars prevent publishing a new database",
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let source = fs::canonicalize(temporary)?;
+        let target = source
+            .parent()
+            .ok_or_else(|| invalid("temporary database has no parent"))?
+            .join(
+                destination
+                    .file_name()
+                    .ok_or_else(|| invalid("database has no name"))?,
+            );
+        let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+        let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+        // WRITE_THROUGH only: replacing an existing database is forbidden.
+        if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0x8) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let directory = fs::File::open(if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        })?;
+        fs::hard_link(temporary, destination)?;
+        // Flush directory entries even if removing the staging name failed.
+        fs::remove_file(temporary).and(directory.sync_all())
+    }
 }
 
 fn sha256_file(path: &Path) -> StoreResult<String> {

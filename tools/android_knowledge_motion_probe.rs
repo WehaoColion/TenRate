@@ -323,13 +323,20 @@ fn open_folder_with_motion(root: &Path) -> Result<Option<String>, String> {
         capture_motion_frame(root, "06_folder_reentered");
         Ok(())
     })();
-    let frames = cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "framestats"])?;
-    fs::write(root.join("knowledge_motion_framestats.txt"), &frames).map_err(|e| e.to_string())?;
-    let status = recording.wait().map_err(|e| e.to_string())?;
-    if !status.success() { return Err("Android screenrecord failed".into()); }
+    let frames = cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "framestats"]).and_then(|frames| {
+        fs::write(root.join("knowledge_motion_framestats.txt"), &frames).map_err(|e| e.to_string())?;
+        Ok(frames)
+    });
+    let status = recording.wait().map_err(|e| e.to_string());
     let file = root.join("knowledge_folder_motion.mp4");
-    let local = file.to_str().ok_or("Invalid evidence path")?;
-    cmd(&["pull", "/sdcard/knowledge_motion.mp4", local])?;
+    let pulled = file.to_str().ok_or_else(|| "Invalid evidence path".to_owned())
+        .and_then(|local| cmd(&["pull", "/sdcard/knowledge_motion.mp4", local]));
+    // Preserve both artifacts even after a failed navigation. A short video
+    // with no transitions is then a symptom, not the reported root cause.
+    result?;
+    if !status?.success() { return Err("Android screenrecord failed".into()); }
+    pulled?;
+    let frames = frames?;
     if fs::metadata(&file).map_err(|e| e.to_string())?.len() < 100_000 {
         return Err("Motion recording is missing or too small".into());
     }
@@ -341,7 +348,6 @@ fn open_folder_with_motion(root: &Path) -> Result<Option<String>, String> {
     fs::write(root.join("motion_metrics.txt"), frames.lines().filter(|line|
         line.contains("Total frames rendered:") || line.contains("Janky frames:") ||
         line.contains("percentile:")).collect::<Vec<_>>().join("\n")).map_err(|e| e.to_string())?;
-    result?;
     // Separate performance from screen recording and accessibility dumps. Both
     // stress SwiftShader and can hide the real application animation behavior.
     cmd(&["shell", "input", "keyevent", "4"])?;
