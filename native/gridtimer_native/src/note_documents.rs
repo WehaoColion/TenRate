@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoteDocumentTextInput {
     pub rich_text_enabled: bool,
@@ -257,9 +259,46 @@ fn join_storage_sections(sections: &[String]) -> String {
 /// Plain Android documents need only the body for storage. Share the exact same
 /// section and separator rules as rich and mixed documents.
 pub fn text_blocks_storage_content(blocks: &[String]) -> String {
-    let sections = blocks.iter().map(|block| text_section(block, true))
-        .filter(|text| !text.is_empty()).collect::<Vec<_>>();
-    join_storage_sections(&sections)
+    let mut output = String::new();
+    for block in blocks {
+        let mut section_started = false;
+        let mut pending_breaks = 0;
+        // lines() recognizes CRLF; the same per-line trim also removes any
+        // CR left by nested CR/CRLF. Other embedded CR characters stay intact.
+        for raw in block.lines() {
+            let line = storage_display_line(raw);
+            let line = if section_started { line.as_ref() } else { line.trim_start() };
+            if line.is_empty() {
+                if section_started { pending_breaks = 2; }
+                continue;
+            }
+            if section_started {
+                output.push_str(if pending_breaks == 2 { "\n\n" } else { "\n" });
+            } else {
+                if !output.is_empty() { output.push_str("\n\n"); }
+                section_started = true;
+            }
+            output.push_str(line);
+            pending_breaks = 1;
+        }
+        // Trim only the section edge. Whitespace revealed by removing markup
+        // from an interior line must still separate its neighboring line feeds.
+        output.truncate(output.trim_end().len());
+    }
+    output
+}
+
+fn storage_display_line(line: &str) -> Cow<'_, str> {
+    let trimmed = line.trim();
+    if matches!(trimmed.chars().next(), Some('#' | '-' | '>' | '[' | '【'))
+        || trimmed.contains("**")
+        || trimmed.contains("__")
+    {
+        // Every possibly formatted line still uses the established renderer.
+        Cow::Owned(display_note_line(trimmed, true))
+    } else {
+        Cow::Borrowed(trimmed)
+    }
 }
 
 fn display_note_line(line: &str, preserve_structure: bool) -> String {
@@ -394,6 +433,35 @@ mod tests {
             }).collect(),
         };
         assert_eq!(super::text_blocks_storage_content(&texts), old.plain_text(true));
+    }
+
+    #[test]
+    fn streamed_storage_matches_the_legacy_sections_for_crlf_and_inline_markup() {
+        fn legacy(blocks: &[String]) -> String {
+            let sections: Vec<String> = blocks.iter().map(|b| super::text_section(b, true))
+                .filter(|section| !section.is_empty()).collect();
+            super::join_storage_sections(&sections)
+        }
+
+        let cases = ["", " ", "\r", "\r\n", "\n\n", "正文🙂", " \u{3000}正文  ", "甲\r乙",
+            "[ **正文** ]", "[]", "【居中】 正文", "# 标题", "#\t标题", "## 标题", " - [X] 完成 ",
+            "- [ ] 待办", " - 列表", "> 引用", "**  **", "**  正文 __", "a**b__c", "\u{a0}é",
+            "\u{2003}", "a\u{2028}b", "[  ]", "**", "\0甲", "**【居中】正文**"];
+        for a in cases {
+            for b in cases {
+                for sep in ["\n", "\r\n", "\r\r\n", "\n\n\n", "\r\n\n\n", "\r", ""] {
+                    let single = vec![format!("{a}{sep}{b}{sep}")];
+                    let multiple = vec![a.to_owned(), String::new(), b.to_owned(), sep.to_owned()];
+                    for input in [single, multiple] {
+                        assert_eq!(super::text_blocks_storage_content(&input), legacy(&input), "{input:?}");
+                    }
+                }
+            }
+        }
+        let large = vec![" 普通中文🙂 ".repeat(100_000), "**  **\r\n\r\n下一块\n\n".to_owned()];
+        assert_eq!(super::text_blocks_storage_content(&large), legacy(&large));
+        assert_eq!(super::text_blocks_storage_content(&["a\n** **\n\n\n b\n".into(), " c ".into()]),
+            "a\n \n\nb\n\nc");
     }
 
     #[test]
