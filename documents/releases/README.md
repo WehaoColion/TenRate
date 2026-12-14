@@ -1,3 +1,5 @@
+[Android 3.0.3.72 实体回车输入与目录验收修订](android/release_notes_v3.0.3.72.md)。
+
 [Android 3.0.3.71 便签排序、历史恢复与同步数据库保护](android/release_notes_v3.0.3.71.md)。
 
 [Android 3.0.3.70 连续空行可靠保存与计时中性图层收敛](android/release_notes_v3.0.3.70.md)。

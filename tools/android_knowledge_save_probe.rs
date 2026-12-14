@@ -1264,6 +1264,23 @@ fn sticky_blank_body(root: &Path) -> Result<(), String> {
     }
     if !confirmed || started.elapsed().as_millis()>STICKY_BUDGET_MS {
         capture(&evidence,"blank_body_failure");
+        // Read the exact same synthetic note only after the deadline fails.
+        // Bounded byte evidence distinguishes dropped input from a missing
+        // version or a slow receipt, without another keypress or write.
+        let body_receipt = format!(
+            "SELECT json_object( \
+               'current_bytes', length(CAST(json_extract(n.value,'$.document.blocks[0].text') AS BLOB)), \
+               'current_prefix_hex', hex(substr(CAST(json_extract(n.value,'$.document.blocks[0].text') AS BLOB),1,16)), \
+               'version_count', json_array_length(n.value,'$.versions'), \
+               'versions', json((SELECT json_group_array(json_array( \
+                 length(CAST(json_extract(v.value,'$.document.blocks[0].text') AS BLOB)), \
+                 hex(substr(CAST(json_extract(v.value,'$.document.blocks[0].text') AS BLOB),1,16)))) \
+                 FROM (SELECT value FROM json_each(n.value,'$.versions') LIMIT 4) v))) \
+             FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n \
+             WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{TITLE}' LIMIT 2;"
+        );
+        let receipt = read_live_sqlite(&body_receipt).unwrap_or_else(|error| format!("read-only receipt failed: {error}"));
+        let _ = fs::write(evidence.join("blank_body_sqlite_failure.txt"), receipt);
         return Err("Three blank authored lines did not survive version creation within budget".into());
     }
     capture(&evidence,"blank_body_committed");

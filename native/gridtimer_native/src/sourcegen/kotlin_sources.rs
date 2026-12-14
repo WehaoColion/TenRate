@@ -55731,6 +55731,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -56018,7 +56019,7 @@ internal fun SmartisanNoteCollectionContent(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun SmartisanNoteEditorContent(
     note: NoteEntry,
@@ -57355,6 +57356,24 @@ internal fun SmartisanNoteEditorContent(
                                     if (textChanged) journalLatestDraft(plainBodyOverride = safeValue.text)
                                 }
                             }
+                            val handlePhysicalEnter: (androidx.compose.ui.input.key.KeyEvent, String) -> Boolean = enter@ { event, route ->
+                                val key = event.nativeKeyEvent
+                                if (key.keyCode != android.view.KeyEvent.KEYCODE_ENTER ||
+                                    key.action != android.view.KeyEvent.ACTION_DOWN) return@enter false
+                                val live = bodyFieldState.value
+                                val composing = live.composition != null
+                                val cursor = NativeOptimizerBridge.stickyEnterCursor(key, composing,
+                                    live.selection.start, live.selection.end, live.text.length)
+                                if (com.ofairyo.gridtimer.EmulatorNumericInputAudit.enabled) {
+                                    android.util.Log.i("NoteSaveLatency",
+                                        "phase=sticky_enter route=$route consumed=${cursor >= 0} composing=$composing")
+                                }
+                                if (cursor < 0) return@enter false
+                                acceptBodyEdit(TextFieldValue(
+                                    live.text.replaceRange(live.selection.min, live.selection.max, "\n"),
+                                    TextRange(cursor)))
+                                true
+                            }
                             BasicTextField(
                             value = bodyFieldValue,
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),
@@ -57369,18 +57388,10 @@ internal fun SmartisanNoteEditorContent(
                                 .fillMaxWidth()
                                 .focusRequester(bodyFocusRequester)
                                 .bringIntoViewRequester(editorBodyBringIntoViewRequester)
-                                .onPreviewKeyEvent { event ->
-                                    if (event.nativeKeyEvent.keyCode != android.view.KeyEvent.KEYCODE_ENTER)
-                                        return@onPreviewKeyEvent false
-                                    val live = bodyFieldState.value
-                                    val cursor = NativeOptimizerBridge.stickyEnterCursor(event.nativeKeyEvent,
-                                        live.composition != null, live.selection.start, live.selection.end, live.text.length)
-                                    if (cursor < 0) return@onPreviewKeyEvent false
-                                    acceptBodyEdit(TextFieldValue(
-                                        live.text.replaceRange(live.selection.min, live.selection.max, "\n"),
-                                        TextRange(cursor)))
-                                    true
-                                }
+                                // Some IMEs can consume a physical Enter before preview dispatch.
+                                // A handled pre-IME event never goes through the preview fallback.
+                                .onPreInterceptKeyBeforeSoftKeyboard { handlePhysicalEnter(it, "pre_ime") }
+                                .onPreviewKeyEvent { handlePhysicalEnter(it, "post_ime") }
                                 .onFocusChanged {
                                     bodyFieldFocused = it.isFocused
                                     if (it.isFocused) {

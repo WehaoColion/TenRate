@@ -1133,6 +1133,20 @@ mod tests {
             assert!(dock.contains("activeCount > 0 && selectedDestination != HomeNavigationDestination.NOTEBOOK"));
             let sticky = fs::read_to_string(root.join("com/ofairyo/gridtimer/ui/SmartisanNoteUi.kt"))?;
             assert!(sticky.contains("fun authoredBody(document: NoteDocument)"));
+            let (handler, body) = sticky.split_once("val handlePhysicalEnter:")
+                .unwrap().1.split_once("BasicTextField(").unwrap();
+            assert!(handler.contains("val live = bodyFieldState.value"));
+            assert!(handler.contains("stickyEnterCursor(key, composing,"));
+            assert!(handler.contains("return@enter false"));
+            assert!(handler.contains("key.action != android.view.KeyEvent.ACTION_DOWN"));
+            assert!(handler.contains("val composing = live.composition != null"));
+            assert!(!handler.contains("repeatCount"));
+            assert!(handler.contains("EmulatorNumericInputAudit.enabled"));
+            assert_eq!(handler.matches("acceptBodyEdit(TextFieldValue(").count(), 1);
+            let before_ime = body.find(r#".onPreInterceptKeyBeforeSoftKeyboard { handlePhysicalEnter(it, "pre_ime") }"#).unwrap();
+            let fallback = body.find(r#".onPreviewKeyEvent { handlePhysicalEnter(it, "post_ime") }"#).unwrap();
+            assert_eq!(body.matches("handlePhysicalEnter(it, ").count(), 2);
+            assert!(before_ime < fallback, "physical sticky Enter must not wait for the soft input method");
             Ok(())
         })();
         let _ = fs::remove_dir_all(&root);
