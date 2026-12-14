@@ -1878,114 +1878,139 @@ private data class KnowledgeIdentityModel(
     val labelSizeSp: Float
 )
 
-private class KnowledgeIdentityGlyph(context: android.content.Context) : android.view.View(context) {
-    var folder = true
-        set(value) { if (field != value) { field = value; invalidate() } }
-    var dark = false
-        set(value) { if (field != value) { field = value; invalidate() } }
+private class KnowledgeIdentitySurface(context: android.content.Context) :
+    android.view.SurfaceView(context), android.view.SurfaceHolder.Callback {
+    var model: KnowledgeIdentityModel? = null
+        private set
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private val path = android.graphics.Path()
+    private val titlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val subtitlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private var titleLayout: android.text.StaticLayout? = null
+    private var subtitleLayout: android.text.StaticLayout? = null
 
-    override fun onDraw(canvas: android.graphics.Canvas) {
-        super.onDraw(canvas)
-        val unit = kotlin.math.min(width, height) / 32f
-        val ox = (width - 32f * unit) / 2f
+    init {
+        setZOrderOnTop(true)
+        holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+        holder.addCallback(this)
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+    }
+
+    fun update(next: KnowledgeIdentityModel) {
+        if (model == next) return
+        model = next
+        contentDescription = next.title + ", " + next.itemCount
+        requestLayout()
+        if (holder.surface.isValid) renderSurface()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = android.view.View.MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        prepareText(width)
+        val dp = resources.displayMetrics.density
+        val textHeight = (titleLayout?.height ?: 0) + (subtitleLayout?.height ?: 0)
+        val desired = kotlin.math.max((46f * dp).roundToInt(), textHeight)
+        setMeasuredDimension(width, resolveSize(desired, heightMeasureSpec))
+    }
+
+    private fun prepareText(width: Int) {
+        val current = model ?: return
+        val metrics = resources.displayMetrics
+        val textWidth = (width - 58f * metrics.density).roundToInt().coerceAtLeast(1)
+        titlePaint.color = current.titleColor
+        titlePaint.textSize = current.titleSizeSp * metrics.scaledDensity
+        titlePaint.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        subtitlePaint.color = current.subtitleColor
+        subtitlePaint.textSize = current.labelSizeSp * metrics.scaledDensity
+        subtitlePaint.typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+        titleLayout = android.text.StaticLayout.Builder.obtain(
+            current.title, 0, current.title.length, titlePaint, textWidth)
+            .setIncludePad(false).setMaxLines(2)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+        subtitleLayout = android.text.StaticLayout.Builder.obtain(
+            current.itemCount, 0, current.itemCount.length, subtitlePaint, textWidth)
+            .setIncludePad(false).setMaxLines(1)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+    }
+
+    override fun surfaceCreated(holder: android.view.SurfaceHolder) = renderSurface()
+    override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) = renderSurface()
+    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) = Unit
+
+    private fun renderSurface() {
+        val current = model ?: return
+        if (!holder.surface.isValid || width <= 0 || height <= 0) return
+        prepareText(width)
+        val canvas = try { holder.lockCanvas() } catch (_: Throwable) { null } ?: return
+        try {
+            canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+            drawGlyph(canvas, current)
+            val dp = resources.displayMetrics.density
+            val title = titleLayout ?: return
+            val subtitle = subtitleLayout ?: return
+            val top = ((height - title.height - subtitle.height) / 2f).coerceAtLeast(0f)
+            canvas.save(); canvas.translate(58f * dp, top); title.draw(canvas); canvas.restore()
+            canvas.save(); canvas.translate(58f * dp, top + title.height); subtitle.draw(canvas); canvas.restore()
+        } finally {
+            holder.unlockCanvasAndPost(canvas)
+        }
+    }
+
+    private fun drawGlyph(canvas: android.graphics.Canvas, current: KnowledgeIdentityModel) {
+        val glyphSize = 46f * resources.displayMetrics.density
+        val unit = glyphSize / 32f
+        val ox = (glyphSize - 32f * unit) / 2f
         val oy = (height - 32f * unit) / 2f
         fun x(value: Float) = ox + value * unit
         fun y(value: Float) = oy + value * unit
         path.reset()
         paint.style = android.graphics.Paint.Style.FILL
-        if (folder) {
+        if (current.folder) {
             path.moveTo(x(3f), y(25f)); path.lineTo(x(3f), y(8f))
             path.quadTo(x(3f), y(6f), x(5.5f), y(6f))
             path.lineTo(x(12f), y(6f)); path.lineTo(x(15.5f), y(9f))
             path.lineTo(x(26f), y(9f)); path.quadTo(x(29f), y(9f), x(29f), y(12f))
             path.lineTo(x(29f), y(25f)); path.close()
-            paint.color = if (dark) 0xFF927554.toInt() else 0xFFD6AC74.toInt()
+            paint.color = if (current.dark) 0xFF927554.toInt() else 0xFFD6AC74.toInt()
             canvas.drawPath(path, paint)
-            paint.color = if (dark) 0xFF987951.toInt() else 0xFFDEC18D.toInt()
+            paint.color = if (current.dark) 0xFF987951.toInt() else 0xFFDEC18D.toInt()
             canvas.drawRoundRect(x(2f), y(13f), x(30f), y(29f), 3f * unit, 3f * unit, paint)
-            paint.color = if (dark) 0xFFC7A57B.toInt() else 0xFFF4D7A1.toInt()
+            paint.color = if (current.dark) 0xFFC7A57B.toInt() else 0xFFF4D7A1.toInt()
             canvas.drawRoundRect(x(2f), y(12f), x(30f), y(26f), 3f * unit, 3f * unit, paint)
         } else {
             path.moveTo(x(7f), y(3f)); path.lineTo(x(23f), y(3f))
             path.lineTo(x(29f), y(9f)); path.lineTo(x(29f), y(26f))
             path.quadTo(x(29f), y(28f), x(27f), y(28f)); path.lineTo(x(9f), y(28f))
             path.quadTo(x(7f), y(28f), x(7f), y(26f)); path.close()
-            paint.color = if (dark) 0xFF626A74.toInt() else 0xFFFFFFFF.toInt()
+            paint.color = if (current.dark) 0xFF626A74.toInt() else 0xFFFFFFFF.toInt()
             canvas.drawPath(path, paint)
-            paint.color = if (dark) 0xFFACB4BE.toInt() else 0xFFB8AFA3.toInt()
+            paint.color = if (current.dark) 0xFFACB4BE.toInt() else 0xFFB8AFA3.toInt()
             path.reset(); path.moveTo(x(23f), y(3f)); path.lineTo(x(23f), y(9f))
             path.lineTo(x(29f), y(9f)); path.close(); canvas.drawPath(path, paint)
             for (row in 0..2) {
                 val top = y(14f + row * 4f)
                 canvas.drawRect(x(11f), top, x(if (row == 2) 21f else 25f), top + unit, paint)
             }
-            paint.color = if (dark) 0xFF454D58.toInt() else 0xFFE4DCD0.toInt()
+            paint.color = if (current.dark) 0xFF454D58.toInt() else 0xFFE4DCD0.toInt()
             canvas.drawRoundRect(x(9f), y(26f), x(27f), y(27f), unit, unit, paint)
         }
     }
 }
 
 private class KnowledgeIdentityHost(
-    val glyph: KnowledgeIdentityGlyph,
-    val title: android.widget.TextView,
-    val subtitle: android.widget.TextView
+    val surface: KnowledgeIdentitySurface
 ) {
-    var model: KnowledgeIdentityModel? = null
     var motion: KnowledgeDirectoryMotion? = null
 }
 
 private fun knowledgeIdentityPlatformView(
     context: android.content.Context
-): android.widget.LinearLayout {
-    val dp = context.resources.displayMetrics.density
-    val glyph = KnowledgeIdentityGlyph(context)
-    val title = android.widget.TextView(context).apply {
-        maxLines = 2
-        ellipsize = android.text.TextUtils.TruncateAt.END
-        includeFontPadding = false
-        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-    }
-    val subtitle = android.widget.TextView(context).apply {
-        maxLines = 1
-        ellipsize = android.text.TextUtils.TruncateAt.END
-        includeFontPadding = false
-        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
-    }
-    val labels = android.widget.LinearLayout(context).apply {
-        orientation = android.widget.LinearLayout.VERTICAL
-        gravity = android.view.Gravity.CENTER_VERTICAL
-        addView(title, android.widget.LinearLayout.LayoutParams(
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-            android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(subtitle, android.widget.LinearLayout.LayoutParams(
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-            android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
-    }
-    return android.widget.LinearLayout(context).apply {
-        orientation = android.widget.LinearLayout.HORIZONTAL
-        gravity = android.view.Gravity.CENTER_VERTICAL
-        addView(glyph, android.widget.LinearLayout.LayoutParams((46f * dp).roundToInt(), (46f * dp).roundToInt()))
-        addView(labels, android.widget.LinearLayout.LayoutParams(0,
-            android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = (12f * dp).roundToInt()
-            })
-        tag = KnowledgeIdentityHost(glyph, title, subtitle)
-    }
+): KnowledgeIdentitySurface = KnowledgeIdentitySurface(context).apply {
+    tag = KnowledgeIdentityHost(this)
 }
 
 private fun KnowledgeIdentityHost.update(next: KnowledgeIdentityModel) {
-    if (model == next) return
-    model = next
-    glyph.folder = next.folder
-    glyph.dark = next.dark
-    title.text = next.title
-    title.setTextColor(next.titleColor)
-    title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, next.titleSizeSp)
-    subtitle.text = next.itemCount
-    subtitle.setTextColor(next.subtitleColor)
-    subtitle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, next.labelSizeSp)
+    surface.update(next)
 }
 
 @Composable

@@ -206,8 +206,10 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
     for required in [
         "private class KnowledgeIdentityHost(",
         "private fun knowledgeIdentityPlatformView(",
-        "private class KnowledgeIdentityGlyph(",
-        "android.widget.TextView(context)",
+        "private class KnowledgeIdentitySurface(",
+        "android.view.SurfaceView(context)",
+        "android.graphics.PixelFormat.TRANSLUCENT",
+        "holder.lockCanvas()",
         "view.animate()",
         ".translationX(0f)",
         "android.view.animation.PathInterpolator(path)",
@@ -230,7 +232,8 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         || motion.contains("Animatable(")
         || motion.contains("SpringAnimation(")
         || contents.contains("androidx.compose.ui.platform.ComposeView")
-        || contents.contains(".withLayer()") {
+        || contents.contains(".withLayer()")
+        || contents.contains("android.widget.TextView(context)") {
         return Err("Do not drive directory motion through Compose snapshots or a Compose graphicsLayer; bind the platform spring directly to the identity View".into());
     }
     for required in [
@@ -743,6 +746,10 @@ mod tests {
             "private fun knowledgeIdentityPlatformView(",
             "private val stale = androidx.compose.ui.platform.ComposeView(context)\nprivate fun knowledgeIdentityPlatformView(");
         assert!(require_knowledge_motion_architecture(&nested_compose).is_err());
+        let nested_text_views = HIERARCHY_UI_SOURCE.replace(
+            "private fun knowledgeIdentityPlatformView(",
+            "private val stale = android.widget.TextView(context)\nprivate fun knowledgeIdentityPlatformView(");
+        assert!(require_knowledge_motion_architecture(&nested_text_views).is_err());
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(
