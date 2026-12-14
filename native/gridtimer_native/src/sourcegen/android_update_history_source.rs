@@ -1,3 +1,4 @@
+// v3.0.3.68 - Draw the knowledge identity once on an independent transparent surface.
 // v3.0.3.67 - Replace the nested identity Compose scene with native display primitives.
 // v3.0.3.66 - Cache only the animated knowledge identity surface.
 // v3.0.3.65 - Run the critically damped knowledge spring on the RenderThread.
@@ -213,6 +214,15 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.68",
+        updatedAt = "",
+        summary = "目录身份内容一次绘制到独立透明表面",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "标题、子项数和档案图标只在目录或主题变化时绘制到独立透明 Surface，弹簧期间不再让主目录窗口重复栅格化身份内容。",
+            "平台继续以无回弹中等刚度曲线、原方向和百分之八位移移动该小表面；目录列表、卡片、按钮和数据行为保持不变，16.7毫秒预算不变。"
+        )))
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.67",
         updatedAt = "",
