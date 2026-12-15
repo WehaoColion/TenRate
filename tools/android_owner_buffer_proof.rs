@@ -65,7 +65,9 @@ fn owner_window(name: &str) -> bool {
 fn visible_region(region: &[u8]) -> Result<bool, String> {
     let mut visible = false;
     fields(region, |tag, value| {
-        if let (1, Field::Bytes(rectangle)) = (tag, value) {
+        // Android 15 Perfetto surfaceflinger_common.proto: field 1 is
+        // reserved (formerly a region ID); RegionProto.rect is field 2.
+        if let (2, Field::Bytes(rectangle)) = (tag, value) {
             let mut rect = [0i32; 4];
             fields(rectangle, |tag, value| {
                 if let (1..=4, Field::Number(n)) = (tag, value) { rect[tag as usize - 1] = n as i32; }
@@ -78,23 +80,52 @@ fn visible_region(region: &[u8]) -> Result<bool, String> {
     Ok(visible)
 }
 
-fn layer(record: &[u8], expected_uid: u32) -> Result<Option<Buffer<'_>>, String> {
+// Sanitized counts for an incomplete unscored run. Do not save other apps'
+// layer names, IDs or buffers, or use these counts as alternate proof.
+#[derive(Default)]
+struct EvidenceCounts {
+    layers: usize,
+    main_names: usize,
+    main_uid: usize,
+    main_uid_region_fields: usize,
+    main_uid_visible: usize,
+    main_uid_buffer_fields: usize,
+    uid_visible_buffer_fields: usize,
+    excluded_composition_snapshots: usize,
+}
+
+fn layer<'a>(record: &'a [u8], expected_uid: u32, counts: &mut EvidenceCounts) -> Result<Option<Buffer<'a>>, String> {
     let mut name = "";
     let mut owner = None;
     let mut active = None;
     let mut visible = false;
+    let mut region_present = false;
     fields(record, |tag, value| {
         match (tag, value) {
             (2, Field::Bytes(bytes)) => name = std::str::from_utf8(bytes).map_err(|_| "Bad layer name")?,
-            (7, Field::Bytes(bytes)) => visible = visible_region(bytes)?,
+            (7, Field::Bytes(bytes)) => {
+                region_present = true;
+                visible = visible_region(bytes)?;
+            }
             (27, Field::Bytes(bytes)) => active = Some(bytes),
             (53, Field::Number(uid)) => owner = u32::try_from(uid).ok(),
             _ => {}
         }
         Ok(())
     })?;
+    let exact_name = owner_window(name);
+    let exact_uid = owner == Some(expected_uid);
+    counts.layers += 1;
+    counts.main_names += usize::from(exact_name);
+    if exact_uid && exact_name {
+        counts.main_uid += 1;
+        counts.main_uid_region_fields += usize::from(region_present);
+        counts.main_uid_visible += usize::from(visible);
+        counts.main_uid_buffer_fields += usize::from(active.is_some());
+    }
+    counts.uid_visible_buffer_fields += usize::from(exact_uid && visible && active.is_some());
     let Some(active) = active else { return Ok(None); };
-    if !visible || owner != Some(expected_uid) || !owner_window(name) { return Ok(None); }
+    if !visible || !exact_uid || !exact_name { return Ok(None); }
     let (mut width, mut height) = (0, 0);
     fields(active, |tag, value| {
         if let Field::Number(n) = value {
@@ -113,26 +144,37 @@ fn layer(record: &[u8], expected_uid: u32) -> Result<Option<Buffer<'_>>, String>
 pub fn active_window(bytes: &[u8], owner_uid: u32) -> Result<Buffer<'_>, String> {
     let mut entries = 0;
     let mut matches = Vec::new();
+    let mut counts = EvidenceCounts::default();
     let rest = bytes.strip_prefix(MAGIC).ok_or("SurfaceFlinger dump is not a LayersTraceFileProto")?;
     fields(rest, |tag, value| {
         if let (2, Field::Bytes(entry)) = (tag, value) {
             entries += 1;
+            let mut excludes_composition = false;
             fields(entry, |tag, value| {
-                if let (3, Field::Bytes(layers)) = (tag, value) {
-                    fields(layers, |tag, value| {
+                match (tag, value) {
+                    (3, Field::Bytes(layers)) => fields(layers, |tag, value| {
                         if let (1, Field::Bytes(l)) = (tag, value) {
-                            if let Some(candidate) = layer(l, owner_uid)? { matches.push(candidate); }
+                            if let Some(candidate) = layer(l, owner_uid, &mut counts)? { matches.push(candidate); }
                         }
                         Ok(())
-                    })?;
+                    })?,
+                    (5, Field::Number(n)) => excludes_composition = n != 0,
+                    _ => {}
                 }
                 Ok(())
             })?;
+            counts.excluded_composition_snapshots += usize::from(excludes_composition);
         }
         Ok(())
     })?;
     if entries != 1 || matches.len() != 1 {
-        return Err(format!("Need one visible, app-owned MainActivity active buffer; got {entries} snapshots and {} matching owner layers", matches.len()));
+        return Err(format!(concat!(
+            "Need one visible, app-owned MainActivity active buffer; got {entries} snapshots and {} matching owner layers; ",
+            "layers={} exact_main_names={} main_uid={} main_uid_region_fields={} main_uid_visible={} ",
+            "main_uid_buffer_fields={} uid_visible_buffer_fields={} excluded_composition_snapshots={}"),
+            matches.len(), counts.layers, counts.main_names, counts.main_uid, counts.main_uid_region_fields,
+            counts.main_uid_visible, counts.main_uid_buffer_fields, counts.uid_visible_buffer_fields,
+            counts.excluded_composition_snapshots, entries = entries));
     }
     Ok(matches.remove(0))
 }
@@ -157,13 +199,64 @@ mod tests {
         let mut all = Vec::new();
         for (name, uid, visible) in layers {
             let mut l = raw(2, name.as_bytes().to_vec());
-            if *visible { l.extend(raw(7, raw(1, [int(3, 1080), int(4, 2400)].concat()))); }
+            if *visible { l.extend(raw(7, raw(2, [int(3, 1080), int(4, 2400)].concat()))); }
             l.extend(raw(27, [int(1, 1080), int(2, 2400)].concat()));
             l.extend(int(53, *uid));
             all.extend(raw(1, l));
         }
         [MAGIC.to_vec(), raw(2, raw(3, all))].concat()
     }
+    // Independent literal protobuf from the Android 15 r1 AOSP schema's wire
+    // fields, not the test trace builder or any decoder constants. Its active
+    // buffer is 1080 x 2400; the display-space visible rect is not the buffer.
+    fn api35_platform_schema_fixture() -> Vec<u8> {
+        concat!(
+            "09 4c 59 52 54 52 41 43 45 12 49 1a 47 0a 45 08 2a 12 26 ",
+            "63 6f 6d 2e 6f 66 61 69 72 79 6f 2e 67 72 69 64 74 69 6d 65 72 2f 2e ",
+            "4d 61 69 6e 41 63 74 69 76 69 74 79 23 34 32 3a 0c 12 0a 08 10 10 20 ",
+            "18 90 08 20 90 12 da 01 06 08 b8 08 10 e0 12 a8 03 8b 4f"
+        ).split_ascii_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn api35_schema_selects_only_field_two_rectangles_for_visibility() {
+        let capture = api35_platform_schema_fixture();
+        assert_eq!(active_window(&capture, 10123).unwrap(), Buffer {
+            layer: "com.ofairyo.gridtimer/.MainActivity#42", width: 1080, height: 2400
+        });
+        assert!(active_window(&capture, 10124).unwrap_err().contains("main_uid=0"));
+        assert!(active_window(&capture[..capture.len() - 1], 10123).unwrap_err().contains("Truncated"));
+        let mut old_tag = capture.clone();
+        let rect = old_tag.windows(4).position(|w| w == [0x3a, 0x0c, 0x12, 0x0a]).unwrap();
+        old_tag[rect + 2] = 0x0a; // Old fixture, not a valid API 35 rectangle field.
+        let error = active_window(&old_tag, 10123).unwrap_err();
+        assert!(error.contains("0 matching owner layers"));
+        assert!(error.contains("main_uid_region_fields=1 main_uid_visible=0 main_uid_buffer_fields=1"));
+        assert!(!error.contains("com.ofairyo.gridtimer"));
+    }
+
+    #[test]
+    fn more_than_one_owner_layer_or_snapshot_does_not_pass() {
+        let both = trace(&[("com.ofairyo.gridtimer/.MainActivity#7", 10123, true),
+            ("com.ofairyo.gridtimer/.MainActivity(BLAST)#8", 10123, true)]);
+        let error = active_window(&both, 10123).unwrap_err();
+        assert!(error.contains("1 snapshots and 2 matching owner layers"));
+        let capture = api35_platform_schema_fixture();
+        let doubled = [capture.as_slice(), &capture[9..]].concat();
+        assert!(active_window(&doubled, 10123).unwrap_err().contains("2 snapshots and 2 matching owner layers"));
+    }
+
+    #[test]
+    fn missing_real_buffer_cannot_be_replaced_by_visible_geometry() {
+        let mut capture = api35_platform_schema_fixture();
+        let active = capture.windows(3).position(|w| w == [0xda, 0x01, 0x06]).unwrap();
+        // Omit the actual buffer field and adjust its three enclosing lengths.
+        capture.drain(active..active + 9);
+        for length in [10, 12, 14] { capture[length] -= 9; }
+        let error = active_window(&capture, 10123).unwrap_err();
+        assert!(error.contains("main_uid_visible=1 main_uid_buffer_fields=0"));
+    }
+
     #[test]
     fn only_active_named_owner_buffer_is_evidence() {
         let name = format!("{}#42", MAIN[0]);
