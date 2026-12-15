@@ -1,3 +1,5 @@
+[Android 3.0.3.89 减少核对历史数据的重复转换](android/release_notes_v3.0.3.89.md)。
+
 [Android 3.0.3.88 增加便签回车验收取证](android/release_notes_v3.0.3.88.md)。
 
 [Android 3.0.3.87 减少笔记历史核对的复制](android/release_notes_v3.0.3.87.md)。
