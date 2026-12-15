@@ -4042,26 +4042,51 @@ impl NoteVersionSnapshot {
     }
 
     fn matches_note_content(&self, note: &NoteEntry) -> bool {
-        let resolved_document = note.resolved_document();
-        let content = if note.document.blocks.is_empty() {
-            note.content.clone()
+        if self.title != note.title
+            || self.kind != note.kind
+            || self.accent_seed != note.accent_seed
+            || self.attachments != note.attachments
+        {
+            return false;
+        }
+
+        // A version check only borrows the explicit document. Legacy notes
+        // still synthesize the same text and image blocks from persisted data.
+        let legacy_document = (note.document.blocks.is_empty()
+            && note.document.knowledge.is_none())
+        .then(|| note.resolved_document());
+        let resolved_document = legacy_document.as_ref().unwrap_or(&note.document);
+        if self.document != *resolved_document {
+            return false;
+        }
+        let content_matches = if note.document.blocks.is_empty() {
+            self.content == note.content
         } else {
-            resolved_document.storage_content()
+            self.content == resolved_document.storage_content()
         };
-        let attachment_ids = distinct_values(
-            note.attachments
-                .iter()
-                .map(|attachment| attachment.id.clone())
-                .chain(note.document_image_attachment_ids())
-                .collect(),
-        );
-        self.title == note.title
-            && self.content == content
-            && self.kind == note.kind
-            && self.document == resolved_document
-            && self.accent_seed == note.accent_seed
-            && self.attachment_ids == attachment_ids
-            && self.attachments == note.attachments
+        if !content_matches {
+            return false;
+        }
+
+        // Keep first-occurrence order across metadata and IMAGE blocks, like
+        // snapshot_for_version, without duplicating the document or any IDs.
+        let mut seen = HashSet::new();
+        let attachment_ids = note
+            .attachments
+            .iter()
+            .map(|attachment| attachment.id.as_str())
+            .chain(
+                resolved_document
+                    .blocks
+                    .iter()
+                    .filter(|block| matches!(block.block_type, NoteBlockType::Image))
+                    .filter_map(|block| block.attachment_id.as_deref()),
+            )
+            .filter(|id| seen.insert(*id));
+        self.attachment_ids
+            .iter()
+            .map(String::as_str)
+            .eq(attachment_ids)
     }
 
     fn apply_to_note(&self, note: &NoteEntry, updated_at_epoch_millis: i64) -> NoteEntry {
@@ -9465,6 +9490,94 @@ mod tests {
         skipped_reencrypt["encryption"] = test_note_encryption_envelope(9, "ciphertext-v9");
         skipped_reencrypt["encryption"]["keyId"] = json!("key-9");
         assert!(upsert_note_app_data_json(&raw_v6, &skipped_reencrypt.to_string(), 40).is_none());
+    }
+
+    #[test]
+    fn version_content_checks_preserve_legacy_text_and_ordered_image_ids() {
+        let legacy = NoteEntry {
+            id: "legacy".into(),
+            title: "版本😀".into(),
+            kind: NoteEntryKind::Sticky,
+            content: " 中文\r\n\r\n**标题** \n".into(),
+            attachments: ["metadata-only", "shared"]
+                .into_iter()
+                .map(|id| NoteAttachment {
+                    id: id.into(),
+                    display_name: "图片".into(),
+                    ..NoteAttachment::default()
+                })
+                .collect(),
+            ..NoteEntry::default()
+        };
+        let mut explicit = legacy.clone();
+        explicit.document.blocks = vec![NoteBlock {
+            id: "body".into(),
+            text: "# 一行\r\n\r\n**两行** 😀\n".into(),
+            ..NoteBlock::default()
+        }];
+        for (index, id) in [
+            Some("shared"),
+            Some("block-only"),
+            None,
+            Some("block-only"),
+            Some(""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            explicit.document.blocks.push(NoteBlock {
+                id: format!("image-{index}"),
+                block_type: NoteBlockType::Image,
+                attachment_id: id.map(str::to_owned),
+                caption: "附件".into(),
+                ..NoteBlock::default()
+            });
+        }
+        let mut knowledge_only = legacy.clone();
+        knowledge_only.document.knowledge = Some(crate::knowledge::KnowledgePage::default());
+
+        let snapshot = explicit.snapshot_for_version("v3".into(), 3, 10, 20, true);
+        assert_eq!(
+            snapshot.attachment_ids,
+            ["metadata-only", "shared", "block-only", ""]
+        );
+        assert_ne!(snapshot.content, explicit.content);
+
+        for note in [legacy, explicit, knowledge_only] {
+            let original = serde_json::to_vec(&note).unwrap();
+            let version = note.snapshot_for_version("v3".into(), 3, 10, 20, true);
+            if note.document.blocks.is_empty() {
+                assert_eq!(version.content, note.content);
+            }
+            assert!(version.matches_note_content(&note));
+
+            let edit_version: [fn(&mut NoteVersionSnapshot); 9] = [
+                |v| v.attachment_ids.reverse(),
+                |v| v.attachment_ids.push("extra".into()),
+                |v| {
+                    v.attachment_ids.pop();
+                },
+                |v| v.content.push('!'),
+                |v| v.title.push('!'),
+                |v| v.document.markdown_enabled = !v.document.markdown_enabled,
+                |v| v.attachments.reverse(),
+                |v| v.kind = NoteEntryKind::Document,
+                |v| v.accent_seed.push('!'),
+            ];
+            assert!(note.kind != NoteEntryKind::Document);
+            for edit in edit_version {
+                let mut stale = version.clone();
+                edit(&mut stale);
+                assert!(!stale.matches_note_content(&note));
+            }
+
+            let mut same_content = version;
+            same_content.is_latest = false;
+            same_content.pinned = !note.pinned;
+            same_content.folder_id = Some("previous-folder".into());
+            assert!(same_content.matches_note_content(&note));
+            assert_eq!(serde_json::to_vec(&note).unwrap(), original);
+        }
     }
 
     #[test]
