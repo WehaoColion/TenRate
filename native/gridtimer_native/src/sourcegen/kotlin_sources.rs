@@ -63588,7 +63588,20 @@ mod tests {
             let value = line.trim().trim_end_matches(" +");
             value.strip_prefix('"')?.strip_suffix('"')
         }).map(|line| line.replace(r"\n", "\n")).collect();
-        assert_eq!(android_full, include_str!("../desktop/review_template.zh.md").trim_end_matches('\n'));
+        // include_str! preserves the Windows checkout bytes while Kotlin's
+        // escaped newlines generate LF. Only normalize the line terminators.
+        fn canonical_review_body(markdown: &str) -> String {
+            let lf = markdown.replace("\r\n", "\n");
+            lf.strip_suffix('\n').unwrap_or(&lf).to_owned()
+        }
+        let desktop_markdown = include_str!("../desktop/review_template.zh.md");
+        let desktop_lf = desktop_markdown.replace("\r\n", "\n");
+        let desktop_crlf = desktop_lf.replace('\n', "\r\n");
+        assert_eq!(android_full, canonical_review_body(desktop_markdown));
+        assert_eq!(android_full, canonical_review_body(&desktop_lf));
+        assert_eq!(android_full, canonical_review_body(&desktop_crlf));
+        assert_ne!(android_full, canonical_review_body(&desktop_lf.replace("证据", "理由")));
+        assert_ne!(android_full, canonical_review_body(&desktop_lf.replacen("\n\n", "\n", 1)));
         assert!(full.contains("到期把实测结果补回①"));
         assert!(full.contains("待验证／已验证／已推翻"));
         assert!(short.contains("用 ＿＿ 判断结果"));
