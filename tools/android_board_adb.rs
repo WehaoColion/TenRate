@@ -27,7 +27,13 @@ fn disconnected_stderr(stderr: &str) -> bool {
 }
 
 pub fn output(stage: &str, args: &[&str]) -> Result<Output, String> {
-    invoke(stage, "adb", args, Duration::from_secs(30), Duration::from_secs(2))
+    output_with_limits(stage, args, Duration::from_secs(30), Duration::from_secs(2))
+}
+
+pub fn output_with_limits(
+    stage: &str, args: &[&str], limit: Duration, kill_after: Duration,
+) -> Result<Output, String> {
+    invoke(stage, "adb", args, limit, kill_after)
 }
 
 pub fn text(stage: &str, args: &[&str]) -> Result<String, String> {
