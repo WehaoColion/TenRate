@@ -1,7 +1,7 @@
 //! Supplemental signed-device probe for a legal move into a sibling knowledge page.
 //! It creates one synthetic fixture through the app and never retries a write.
 use super::{
-    android_launcher_ready, capture, cmd, create_node, directory, dump, enabled_control,
+    android_launcher_ready, attr, capture, cmd, create_node, directory, dump, enabled_control,
     ensure_emulator_root, exact_nested_body_visible, fs, has_save_state, installed_version,
     prove_directory, read_live_sqlite, send_tap, sleep, stopped_sqlite, visible_app_nodes,
     Duration, Node, Path, ACTIVITY, CONFIRM, PACKAGE, SAVE_BUDGET_MS,
@@ -16,29 +16,120 @@ const CHILD_BODY: &str = "7391804025006105";
 const CENT_ENTRY: &str = "7391804025006106";
 
 fn cent_entry_receipt() -> String {
-    format!("SELECT count(*) FROM current_snapshot s,
+    format!(
+        "WITH matched AS (
+        SELECT day.key AS day_key, e.value AS expense
+        FROM current_snapshot s,
         json_each(s.app_data_json,'$.financeProfile.dailyLedgers') day,
         json_each(day.value,'$.expenses') e
         WHERE s.workspace_key='guest' AND json_extract(e.value,'$.name')='{CENT_ENTRY}'
-        AND json_type(e.value,'$.amount')='integer' AND json_extract(e.value,'$.amount')=0
-        AND json_type(e.value,'$.amountMinor')='integer' AND json_extract(e.value,'$.amountMinor')=1;")
+    )
+    SELECT hex(CAST(day_key AS BLOB)) || '|' || hex(CAST(expense AS BLOB))
+    FROM matched WHERE (SELECT count(*) FROM matched)=1
+    AND length(json_extract(expense,'$.id'))>0
+    AND coalesce(json_extract(expense,'$.deletedAtEpochMillis'),0)=0
+    AND json_type(expense,'$.amount')='integer' AND json_extract(expense,'$.amount')=0
+    AND json_type(expense,'$.amountMinor')='integer' AND json_extract(expense,'$.amountMinor')=1;"
+    )
+}
+
+fn exact_cent_receipt(value: &str) -> bool {
+    value.split_once('|').is_some_and(|(day, entry)| {
+        day.len() == 20
+            && entry.len() >= 2
+            && entry.len() % 2 == 0
+            && day
+                .bytes()
+                .chain(entry.bytes())
+                .all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+fn wait_then_tap(labels: &[&str]) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        if let Some(control) = enabled_control(&visible_app_nodes(&dump()?), labels) {
+            return send_tap(control);
+        }
+        if start.elapsed() >= Duration::from_secs(12) {
+            return Err(format!(
+                "Timed out waiting for unique enabled control: {labels:?}"
+            ));
+        }
+        sleep(Duration::from_millis(160));
+    }
+}
+
+fn focused_field_is(xml: &str, ordinal: usize, expected: &str) -> bool {
+    let mut fields = xml
+        .split("<node ")
+        .skip(1)
+        .filter_map(|entry| {
+            let node = entry.split('>').next()?;
+            if attr(node, "package") != PACKAGE
+                || attr(node, "enabled") != "true"
+                || !attr(node, "class").ends_with("EditText")
+            {
+                return None;
+            }
+            let bounds = attr(node, "bounds")
+                .split(|c: char| !c.is_ascii_digit() && c != '-')
+                .filter(|part| !part.is_empty())
+                .map(str::parse::<i32>)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            let [left, top, right, bottom] = <[i32; 4]>::try_from(bounds).ok()?;
+            if right - left <= 80 || bottom <= top {
+                return None;
+            }
+            Some((
+                top,
+                left,
+                attr(node, "focused") == "true",
+                attr(node, "text"),
+            ))
+        })
+        .collect::<Vec<_>>();
+    fields.sort_by_key(|field| (field.0, field.1));
+    fields.iter().filter(|field| field.2).count() == 1
+        && fields
+            .get(ordinal)
+            .is_some_and(|field| field.2 && field.3 == expected)
+}
+
+fn input_confirmed(ordinal: usize, value: &str, chunk_bytes: usize) -> Result<(), String> {
+    if !value.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || value.is_empty()
+        || chunk_bytes == 0
+    {
+        return Err("Fixture input must be known ASCII digits or a decimal".into());
+    }
+    let await_field = |expected: &str| -> Result<(), String> {
+        let start = Instant::now();
+        loop {
+            if focused_field_is(&dump()?, ordinal, expected) {
+                return Ok(());
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                return Err("Fixture field focus or committed text was not proved; no input replay attempted".into());
+            }
+            sleep(Duration::from_millis(130));
+        }
+    };
+    await_field("")?;
+    for start in (0..value.len()).step_by(chunk_bytes) {
+        let end = (start + chunk_bytes).min(value.len());
+        cmd(&["shell", "input", "text", &value[start..end]])?;
+        await_field(&value[..end])?;
+    }
+    Ok(())
 }
 
 // Create valid precision data through the signed app. Never seed or alter its
 // SQL database; the independent query only proves the actual saved payload.
-fn save_cent_expense(root: &Path) -> Result<(), String> {
-    tap_control(&["风控"])?;
-    let start = Instant::now();
-    loop {
-        if enabled_control(&visible_app_nodes(&dump()?), &["记支出"]).is_some() {
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(12) {
-            return Err("Finance did not display the quick expense entry".into());
-        }
-        sleep(Duration::from_millis(200));
-    }
-    tap_control(&["记支出"])?;
+fn save_cent_expense(root: &Path) -> Result<String, String> {
+    wait_then_tap(&["风控"])?;
+    wait_then_tap(&["记支出"])?;
     let view = dump()?;
     let mut fields: Vec<_> = visible_app_nodes(&view)
         .into_iter()
@@ -53,7 +144,7 @@ fn save_cent_expense(root: &Path) -> Result<(), String> {
         return Err("Unexpected signed finance form; no fixture input attempted".into());
     }
     send_tap(&fields[0])?;
-    cmd(&["shell", "input", "text", CENT_ENTRY])?;
+    input_confirmed(0, CENT_ENTRY, 4)?;
     let edited = dump()?;
     let nodes = visible_app_nodes(&edited);
     if !nodes
@@ -71,7 +162,7 @@ fn save_cent_expense(root: &Path) -> Result<(), String> {
         .get(1)
         .ok_or("Finance amount is not visible while editing")?;
     send_tap(amount)?;
-    cmd(&["shell", "input", "text", "0.01"])?;
+    input_confirmed(1, "0.01", 4)?;
     let entered = dump()?;
     let nodes = visible_app_nodes(&entered);
     if !nodes
@@ -86,9 +177,10 @@ fn save_cent_expense(root: &Path) -> Result<(), String> {
     tap_control(&["保存"])?;
     let start = Instant::now();
     while start.elapsed().as_millis() <= SAVE_BUDGET_MS {
-        if read_live_sqlite(&cent_entry_receipt())?.trim() == "1" {
+        let receipt = read_live_sqlite(&cent_entry_receipt())?.trim().to_owned();
+        if exact_cent_receipt(&receipt) {
             capture(root, "one_cent_expense_durable");
-            return Ok(());
+            return Ok(receipt);
         }
         sleep(Duration::from_millis(200));
     }
@@ -114,11 +206,12 @@ fn receipt(after: bool) -> String {
       AND json_extract(j.value,'$.deletedAtEpochMillis') IS NULL
       AND json_extract(j.value,'$.title') IN ('{SYSTEM}','{AI}','{MOVED}','{CHILD}')
     )
-    SELECT m.id || '|' || c.id || '|' || m.body || '|' || c.body
+    SELECT p.id || '|' || a.id || '|' || m.id || '|' || c.id || '|' || m.body || '|' || c.body
     FROM n m, n c, n a, n p
     WHERE (SELECT count(*) FROM n)=4 AND m.title='{MOVED}' AND c.title='{CHILD}'
       AND a.title='{AI}' AND p.title='{SYSTEM}' AND a.parent=p.id AND p.parent IS NULL
       AND a.kind<>'folder' AND p.kind='folder' AND m.kind='folder'
+      AND json_extract(a.note,'$.document.knowledge.database') IS NULL
       AND c.kind<>'folder' AND c.first_text='{CHILD_BODY}'
       AND json_array_length(c.note,'$.document.blocks')=1
       AND c.parent=m.id AND m.parent=CASE WHEN a.title='{target}' THEN a.id ELSE p.id END
@@ -129,11 +222,13 @@ fn receipt(after: bool) -> String {
 fn exact_receipt(value: &str) -> bool {
     let fields = value.trim().split('|').collect::<Vec<_>>();
     value.trim().lines().count() == 1
-        && fields.len() == 4
-        && fields[..2].iter().all(|field| !field.is_empty())
-        && fields[2..]
-            .iter()
-            .all(|field| field.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        && fields.len() == 6
+        && fields[..4].iter().all(|field| !field.is_empty())
+        && fields[4..].iter().all(|field| {
+            !field.is_empty()
+                && field.len() % 2 == 0
+                && field.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 fn tap_control(labels: &[&str]) -> Result<(), String> {
@@ -211,9 +306,9 @@ fn locate_target() -> Result<(), String> {
         return Err("Target search is ambiguous".into());
     }
     send_tap(search)?;
-    cmd(&["shell", "input", "text", AI])?;
+    input_confirmed(0, AI, 4)?;
     let target = format!("{SYSTEM} / {AI}");
-    tap_control(&[&target])?;
+    wait_then_tap(&[&target])?;
     let xml = dump()?;
     let selected = format!("目标：知识目录 / {SYSTEM} / {AI}");
     if !visible_app_nodes(&xml)
@@ -242,7 +337,7 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     let boot = boot_id()?;
     android_launcher_ready::await_home(root)?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
-    save_cent_expense(root)?;
+    let cent_before = save_cent_expense(root)?;
     directory(root)?;
     for (title, folder) in [(SYSTEM, true), (AI, false), (MOVED, true), (CHILD, false)] {
         let step = root.join(format!("fixture_{title}"));
@@ -263,7 +358,7 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
                 );
             }
             send_tap(&fields[1])?;
-            cmd(&["shell", "input", "text", CHILD_BODY])?;
+            input_confirmed(1, CHILD_BODY, 4)?;
             let start = Instant::now();
             loop {
                 let xml = dump()?;
@@ -310,6 +405,7 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
         if !xml.contains("移动到")
             && prove_directory(&xml, Some(MOVED))
             && read_live_sqlite(&receipt(true))?.trim() == before
+            && read_live_sqlite(&cent_entry_receipt())?.trim() == cent_before
             && start.elapsed().as_millis() <= SAVE_BUDGET_MS
         {
             complete = true;
@@ -324,16 +420,17 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     }
     let elapsed = start.elapsed().as_millis();
     capture(root, "after_move_confirm");
-    check_restart(root, before)?;
+    check_restart(root, before, &cent_before)?;
     if boot_id()? != boot {
         return Err("Emulator boot changed during the move fixture".into());
     }
     Ok(format!("PASS: Android {version} moved the existing folder and its descendant under the sibling knowledge page in {elapsed}ms; durable identities, the child body, pre-move history and unrelated one-cent expense survived force-stop and reopen."))
 }
 
-fn check_restart(root: &Path, expected: &str) -> Result<(), String> {
+fn check_restart(root: &Path, expected: &str, cent_before: &str) -> Result<(), String> {
     cmd(&["shell", "am", "force-stop", PACKAGE])?;
-    if stopped_sqlite(&receipt(true))? != expected || stopped_sqlite(&cent_entry_receipt())? != "1"
+    if stopped_sqlite(&receipt(true))? != expected
+        || stopped_sqlite(&cent_entry_receipt())? != cent_before
     {
         return Err("Moved data did not survive force-stop".into());
     }
@@ -359,7 +456,7 @@ fn check_restart(root: &Path, expected: &str) -> Result<(), String> {
     tap_control(&[MOVED])?;
     directory_is(MOVED)?;
     if read_live_sqlite(&receipt(true))?.trim() != expected
-        || read_live_sqlite(&cent_entry_receipt())?.trim() != "1"
+        || read_live_sqlite(&cent_entry_receipt())?.trim() != cent_before
     {
         return Err("App restart did not read the same moved state".into());
     }
@@ -371,14 +468,53 @@ fn check_restart(root: &Path, expected: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
-    fn malformed_or_duplicate_receipts_are_not_success() {
-        assert!(exact_receipt("folder|descendant||e4b8ad\n"));
+    fn focus_receipt_rejects_wrong_field_stale_value_and_ambiguous_focus() {
+        let field = |who: &str, focus: bool, top: i32, value: &str| {
+            format!(
+                r#"<node package="{who}" enabled="true" class="android.widget.EditText" focused="{focus}" text="{value}" bounds="[12,{top}][500,{}]"/>"#,
+                top + 40
+            )
+        };
+        let title = field(PACKAGE, false, 100, "7391804025");
+        let body = field(PACKAGE, true, 200, "0.01");
+        let screen = format!("{title}{body}{}", field("other.app", true, 300, "off-app"));
+        assert!(focused_field_is(&screen, 1, "0.01"));
+        assert!(!focused_field_is(&screen, 0, "0.01"));
+        assert!(!focused_field_is(&screen, 1, "0.0"));
+        assert!(!focused_field_is(
+            &format!("{body}{}", field(PACKAGE, true, 100, "other")),
+            1,
+            "0.01"
+        ));
+    }
+
+    #[test]
+    fn cent_receipt_requires_single_hex_pair() {
+        assert!(exact_cent_receipt("323032362D31322D3135|7B7D"));
         for bad in [
             "",
-            "|descendant||",
-            "folder||00|",
-            "folder|descendant|ignored|01",
-            "folder|child||\nfolder|child||",
+            "||",
+            "323032362D31322D3135|",
+            "323032362D31322D3135|7B7",
+            "323032362D31322D3135|7B7D|7B",
+        ] {
+            assert!(!exact_cent_receipt(bad));
+        }
+    }
+
+    #[test]
+    fn malformed_or_duplicate_receipts_are_not_success() {
+        assert!(exact_receipt(
+            "system|target|folder|descendant|5B5D|e4b8ad\n"
+        ));
+        for bad in [
+            "",
+            "|target|folder|descendant|5B5D|e4b8ad",
+            "system|target|folder||5B5D|e4b8ad",
+            "system|target|folder|descendant||e4b8ad",
+            "system|target|folder|descendant|5B5D|e4b8a",
+            "system|target|folder|descendant|5B5D|e4b8aX",
+            "system|target|folder|descendant|5B5D|e4b8ad\nsystem|target|folder|descendant|5B5D|e4b8ad",
         ] {
             assert!(!exact_receipt(bad));
         }

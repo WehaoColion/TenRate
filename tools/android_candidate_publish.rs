@@ -63,22 +63,30 @@ fn windows_run(commit: &str, record: &str) -> Result<u64, String> {
     }
 }
 
+// A PR run's head_sha alone does not identify the checkout used by the runner.
+fn require_windows_steps(commit: &str, steps: &str) -> Result<(), String> {
+    let proof = format!("Verify Windows checkout {commit}");
+    let mut passed = steps.lines();
+    for step in [proof.as_str(), "Launch real Windows GUI and inspect captures",
+        "Upload native Windows GUI screenshots", "Test Windows client", "Test shared core"] {
+        if !passed.any(|line| line == step) {
+            return Err(format!("Missing or out-of-order Windows verification: {step}"));
+        }
+    }
+    Ok(())
+}
+
 fn require_windows(repo: &str, commit: &str) -> Result<(), String> {
     let root = format!("repos/{repo}/actions");
     let run = windows_run(commit, &api(
         &format!("{root}/workflows/windows-parity.yml/runs?event=pull_request&head_sha={commit}&per_page=1"),
-        ".workflow_runs[] | [.id, .head_sha, .status, .conclusion] | @tsv",
+        r#".workflow_runs[] | select(.event == "pull_request" and .path == ".github/workflows/windows-parity.yml" and .repository.id != null and .head_repository.id == .repository.id) | [.id, .head_sha, .status, .conclusion] | @tsv"#,
     )?)?;
     let steps = api(&format!("{root}/runs/{run}/jobs?filter=latest&per_page=100"),
-        r#".jobs[] | select(.name == "Desktop build and regression" and .conclusion == "success") | .steps[] | select(.conclusion == "success") | .name"#)?;
-    for step in ["Launch real Windows GUI and inspect captures", "Upload native Windows GUI screenshots",
-        "Test Windows client", "Test shared core"] {
-        if !steps.lines().any(|line| line == step) {
-            return Err(format!("Windows run {run} lacks successful step {step}"));
-        }
-    }
+        r#"[.jobs[] | select(.name == "Desktop build and regression")] | select(length == 1) | .[0] | select(.status == "completed" and .conclusion == "success") | .steps[] | select(.conclusion == "success") | .name"#)?;
+    require_windows_steps(commit, &steps)?;
     let artifact = api(&format!("{root}/runs/{run}/artifacts?per_page=100"),
-        r#".artifacts[] | select(.name == "TenRate-Windows-native-visual" and .expired == false and .size_in_bytes > 0) | .id"#)?;
+        &format!(r#".artifacts[] | select(.name == "TenRate-Windows-native-visual" and .expired == false and .size_in_bytes > 0 and .workflow_run.id == {run} and .workflow_run.head_sha == "{commit}") | .id"#))?;
     artifact.trim().parse::<u64>().map_err(|_| format!("Missing or ambiguous Windows captures for run {run}"))?;
     println!("Verified Windows native checks for {commit} at https://github.com/{repo}/actions/runs/{run}");
     Ok(())
@@ -154,6 +162,21 @@ fn previous_green_run_and_unfinished_windows_checks_never_authorize_a_candidate(
         assert!(windows_run(previous, &format!("49129782349\t{previous}\t{result}")).is_err());
     }
     assert!(windows_run(previous, "").is_err());
+}
+
+#[test]
+fn checkout_proof_precedes_the_existing_windows_checks() {
+    let sha = "013624d165ebfaf6357a24b9b25576c939430337";
+    let merge = "b828b3413c8f6f48854282e335abce8741fbd7ef";
+    let checks = "Launch real Windows GUI and inspect captures\nUpload native Windows GUI screenshots\nTest Windows client\nTest shared core";
+    let proof = format!("Verify Windows checkout {sha}");
+    let complete = format!("{proof}\n{checks}");
+    assert!(require_windows_steps(sha, &complete).is_ok());
+    assert!(require_windows_steps(sha, &complete.replace(sha, merge)).is_err());
+    assert!(require_windows_steps(sha, &format!("{checks}\n{proof}")).is_err());
+    for step in complete.lines() {
+        assert!(require_windows_steps(sha, &complete.replace(step, "")).is_err());
+    }
 }
 
 fn main() {
