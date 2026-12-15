@@ -808,3 +808,36 @@ fn knowledge_hierarchy_explicit_root_repair_never_bypasses_other_integrity_or_pe
         ["versions"][0]["document"]["knowledge"] = json!({"version": 999});
     assert!(move_to(&corrupt_history, "a", "").is_none());
 }
+
+#[test]
+fn knowledge_hierarchy_trash_with_zero_whole_finance_reparents_and_keeps_receipts() {
+    let raw = action(&state(), "create_page", "outer", "", "外层", 1001);
+    let raw = action(&raw, "create_page", "parent", "outer", "父页", 1002);
+    let raw = action(&raw, "create_page", "child", "parent", "子页", 1003);
+    let raw = action(&raw, "create_page", "leaf", "child", "末页", 1004);
+    let mut data: Value = serde_json::from_str(&raw).unwrap();
+    data["financeProfile"] = json!({
+        "cashReserve": 0, "legacyAmountMinor": {"cashReserve": 5},
+        "dailyLedgers": {"2026-12-14": {
+            "incomes": [{"id":"row", "name":"收入", "amount":0, "amountMinor":34}]
+        }}
+    });
+    let before = sanitize_app_data_json(&data.to_string(), 1005).unwrap();
+    let saved = delete_note_app_data_json(&before, "parent", 1006).unwrap();
+    let reopened = sanitize_app_data_json(&saved, 1007).unwrap();
+    assert_eq!(saved, reopened);
+    assert_eq!(note(&reopened, "parent")["deletedAtEpochMillis"], 1006);
+    assert_eq!(note(&reopened, "child")["document"]["knowledge"]["parentId"], "outer");
+    assert_eq!(note(&reopened, "leaf"), note(&before, "leaf"));
+    assert!(note(&reopened, "child")["revisions"].as_array().unwrap().iter().any(|r|
+        r["label"] == "父级删除前" && r["document"]["knowledge"]["parentId"] == "parent"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&reopened).unwrap()["financeProfile"],
+        serde_json::from_str::<Value>(&before).unwrap()["financeProfile"]
+    );
+    let row = &mut data["financeProfile"]["dailyLedgers"]["2026-12-14"]["incomes"][0];
+    row.as_object_mut().unwrap().remove("amount");
+    assert!(delete_note_app_data_json(&data.to_string(), "parent", 1006).is_none());
+    data["financeProfile"]["dailyLedgers"]["2026-12-14"]["incomes"][0]["amount"] = json!(1);
+    assert!(delete_note_app_data_json(&data.to_string(), "parent", 1006).is_none());
+}

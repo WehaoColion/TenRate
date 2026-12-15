@@ -217,6 +217,16 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.95",
+        updatedAt = "",
+        summary = "修复父页面进回收站后子页面跑到根级",
+        sections = listOf(
+            AndroidUpdateSection("知识目录", listOf(
+                "父页面进回收站时同时保存子项的新位置及原位置历史。失败时保留原状态，不再只删除父页面。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.94",
         updatedAt = "",
         summary = "修复便签快速输入时末尾换行偶尔被覆盖",
