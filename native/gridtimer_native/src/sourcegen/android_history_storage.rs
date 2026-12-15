@@ -375,9 +375,13 @@ const BRIDGE: &str = r####"
                 cursor.getString(4) == expected && cursor.getString(5) == envelope)
             // Metadata alone cannot authorize staging if the persisted payload
             // changed or was damaged. Compare the actual canonical source bytes.
-            check(cursor.getString(6) == stored) { "History representation changed before compaction." }
-            val persisted = SnapshotPayload.decode(cursor.getString(6))
-            check(persisted.toByteArray(Charsets.UTF_8).contentEquals(raw)) {
+            val persistedRepresentation = cursor.getString(6)
+            check(persistedRepresentation == stored) { "History representation changed before compaction." }
+            val persisted = SnapshotPayload.decode(persistedRepresentation)
+            // The independently read canonical text can prove equal UTF-8
+            // without another array. Keep the exact byte fallback for distinct
+            // legacy strings with equal encoder replacement bytes.
+            check(persisted == canonical || persisted.toByteArray(Charsets.UTF_8).contentEquals(raw)) {
                 "History source payload differs from authenticated staging input."
             }
         }
@@ -527,6 +531,34 @@ internal object SnapshotPayload {
 mod rekey_queue_tests {
     use super::*;
     use rusqlite::{params, Connection, OptionalExtension};
+
+    #[test]
+    fn compaction_keeps_pinned_source_and_independent_readback_before_publish() {
+        let publication = BRIDGE
+            .split_once("fun publishHistoryChunks(")
+            .unwrap()
+            .1
+            .split_once("fun readPersistedHistoryChunks(")
+            .unwrap()
+            .0;
+        let mut remainder = publication;
+        for required in [
+            "check(database.inTransaction())",
+            "val plan = historyChunkPlan(raw, prefix, expected, envelope)",
+            "cursor.getString(4) == expected && cursor.getString(5) == envelope",
+            "val persistedRepresentation = cursor.getString(6)",
+            "check(persistedRepresentation == stored)",
+            "val persisted = SnapshotPayload.decode(persistedRepresentation)",
+            "check(persisted == canonical || persisted.toByteArray(Charsets.UTF_8).contentEquals(raw))",
+            "database.insertOrThrow(\"history_chunk_manifest\"",
+            "val restored = readPersistedHistoryChunks(database, historyId)",
+            "check(restored.contentEquals(raw))",
+            "put(\"app_data_json\", SnapshotPayload.CHUNK_MARKER)",
+        ] {
+            remainder = remainder.split_once(required).expect(required).1;
+        }
+        assert_eq!(publication.matches("cursor.getString(6)").count(), 1);
+    }
 
     #[test]
     fn attached_backup_preserves_all_identities_and_recovers_actual_encoding() {
