@@ -1,3 +1,5 @@
+[Android 3.0.3.88 增加便签回车验收取证](android/release_notes_v3.0.3.88.md)。
+
 [Android 3.0.3.87 减少笔记历史核对的复制](android/release_notes_v3.0.3.87.md)。
 
 [Android 3.0.3.86 补充安卓存储测试启动故障证据](android/release_notes_v3.0.3.86.md)。
