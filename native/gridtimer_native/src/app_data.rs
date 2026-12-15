@@ -8725,6 +8725,38 @@ mod tests {
     }
 
     #[test]
+    fn finance_restore_requires_whole_yuan_partner_and_retains_one_cent() {
+        let current = json!({
+            "schemaVersion": APP_DATA_SCHEMA_VERSION,
+            "categories": [],
+            "slots": [],
+            "financeProfile": {
+                "dailyLedgers": {"2026-07-01": {"note": "retain current period"}}
+            }
+        }).to_string();
+        let compact = json!({
+            "legacyAmountMinor": {"cashReserve": 1},
+            "dailyLedgers": {"2026-07-02": {"incomes": [{
+                "id": "one-cent", "name": "one cent", "kind": "ACTIVE", "amountMinor": 1
+            }]}}
+        });
+        assert!(merge_finance_profile_app_data_json(&current, &compact.to_string(), 200).is_none());
+        let mut profile = compact;
+        profile["cashReserve"] = json!(0);
+        assert!(merge_finance_profile_app_data_json(&current, &profile.to_string(), 200).is_none());
+        profile["dailyLedgers"]["2026-07-02"]["incomes"][0]["amount"] = json!(0);
+        let wire = merge_finance_profile_app_data_json(&current, &profile.to_string(), 200)
+            .expect("zero whole-yuan partners make exact one-cent amounts representable");
+        let restored: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        let finance = &restored["financeProfile"];
+        let ledgers = &finance["dailyLedgers"];
+        assert_eq!(ledgers["2026-07-01"]["note"], "retain current period");
+        assert_eq!(finance["legacyAmountMinor"]["cashReserve"], 1);
+        assert_eq!(ledgers["2026-07-02"]["incomes"][0]["amount"], 0);
+        assert_eq!(ledgers["2026-07-02"]["incomes"][0]["amountMinor"], 1);
+    }
+
+    #[test]
     fn finance_merge_restore_imports_missing_periods_without_deleting_current_history() {
         let raw = json!({
             "schemaVersion": APP_DATA_SCHEMA_VERSION,
