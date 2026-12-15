@@ -20198,33 +20198,27 @@ class TimerRepository(context: Context) {
         val attempt = withContext(NonCancellable) {
             updateDataDetailed(
                 expectedWorkspaceKey = expectedWorkspaceKey,
-                persistImmediately = true
+                persistImmediately = true,
+                publishAfterDurable = true
             ) { data ->
-            decodeNativeAppData(
-                NativeOptimizerBridge.deleteNoteAppDataJson(
-                    appDataJson = json.encodeToString(data),
+                if (data.notes.none { it.id == noteId }) return@updateDataDetailed data
+                val target = data.notes.singleOrNull { it.id == noteId }
+                    ?: error("Ambiguous trash target; original state retained")
+                if (target.isDeleted()) return@updateDataDetailed data
+                // Preserve explicit zero whole units for exact cents. Only Rust may
+                // move children, record their old parents and unlink legacy folders.
+                val raw = NativeOptimizerBridge.deleteNoteAppDataJson(
+                    appDataJson = strictPersistedJson.encodeToString(data),
                     noteId = noteId,
                     now = now()
-                )
-            )?.let { return@updateDataDetailed it }
-            if (data.notes.none { it.id == noteId }) {
-                data
-            } else {
-                val timestamp = now()
-                data.copy(
-                    notes = data.notes.map { note ->
-                        if (note.id == noteId) {
-                            note.copy(
-                                pinned = false,
-                                deletedAtEpochMillis = timestamp,
-                                updatedAtEpochMillis = timestamp
-                            )
-                        } else {
-                            note
-                        }
-                    }
-                )
-            }
+                ) ?: error("Native trash mutation rejected; original state retained")
+                val updated = decodeNativeAppData(raw)
+                    ?: error("Unreadable trash mutation; original state retained")
+                check(updated.notes.size == data.notes.size &&
+                    updated.notes.singleOrNull { it.id == noteId }?.isDeleted() == true) {
+                    "Incomplete trash mutation; original state retained"
+                }
+                updated
             }
         }
         return attempt.succeeded
@@ -62116,6 +62110,21 @@ mod tests {
             .find("AtomicFileStore.writeBytes(target, bytes)")
             .expect("media download must publish atomically");
         assert!(response_binding < local_publish);
+    }
+
+    #[test]
+    fn trash_uses_lossless_native_hierarchy_mutation_before_publication() {
+        let repo = source("com/ofairyo/gridtimer/data/TimerRepository.kt");
+        let body = repo.split_once("    suspend fun deleteNote(").unwrap().1
+            .split_once("    suspend fun deleteNotePermanently(").unwrap().0;
+        assert!(body.contains("publishAfterDurable = true"));
+        assert!(body.contains("data.notes.singleOrNull { it.id == noteId }"));
+        assert!(body.contains("NativeOptimizerBridge.deleteNoteAppDataJson("));
+        assert!(body.contains("appDataJson = strictPersistedJson.encodeToString(data)"));
+        assert!(body.contains("decodeNativeAppData(raw)"));
+        assert!(body.contains("updated.notes.size == data.notes.size"));
+        assert!(!body.contains("deletedAtEpochMillis ="));
+        assert!(!body.contains("json.encodeToString(data)"));
     }
 
     #[test]
