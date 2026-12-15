@@ -37783,10 +37783,13 @@ private fun TimerTile(
     val isOnBreak = slot.isOnMicroBreak()
     val isHiddenPlaceholder = visualAlpha <= 0.01f
     val elapsedMillis = rememberElapsed(slot, clock, visible = !isHiddenPlaceholder)
-    val canArchive = !isRunning && slot.canArchiveTask()
+    // TimerSlot is immutable. Reuse one title/note JNI check across all tile
+    // labels and press/reorder recompositions; a new slot snapshot invalidates it.
+    val isBlankSlate = remember(slot) { slot.isBlankSlate() }
+    val canArchive = !isRunning && !isBlankSlate
     val startLabel = if (isRunning) {
         "暂停"
-    } else if (slot.isBlankSlate()) {
+    } else if (isBlankSlate) {
         "开始"
     } else {
         "继续"
@@ -37812,7 +37815,6 @@ private fun TimerTile(
             todayTotalDuration = todayTotalDuration
         )
     }
-    val isBlankSlate = slot.isBlankSlate()
     val slotStatusLabel: @Composable () -> Unit = {
         val phaseRemainingMillis = if (isRunning && isOnBreak && !isHiddenPlaceholder) {
             slot.currentPhaseRemainingMillis(clock.value)
@@ -61522,6 +61524,31 @@ mod tests {
         assert!(!tile.contains("val tileBodyTextContent: @Composable ColumnScope.() -> Unit"));
         assert!(tile.contains("verticalArrangement = Arrangement.spacedBy(14.dp)"));
         assert!(tile.contains("verticalAlignment = Alignment.CenterVertically"));
+    }
+
+    #[test]
+    fn timer_tile_reuses_one_blank_check_per_immutable_slot() {
+        let models = source("com/ofairyo/gridtimer/data/Models.kt");
+        // This exact policy lets the tile reuse the predicate instead of
+        // round-tripping both strings through JNI a second time for archive.
+        assert!(models.lines().any(|line| {
+            line == "fun TimerSlot.canArchiveTask(): Boolean = !isBlankSlate()"
+        }));
+        let screen = source("com/ofairyo/gridtimer/ui/GridTimerScreen.kt");
+        let tile = screen.split_once("private fun TimerTile(").unwrap().1
+            .split_once("private fun TimerTileBodyText(").unwrap().0;
+        assert_eq!(tile.matches("isBlankSlate()").count(), 1);
+        assert!(!tile.contains("canArchiveTask("));
+        for required in [
+            "val isBlankSlate = remember(slot) { slot.isBlankSlate() }",
+            "val canArchive = !isRunning && !isBlankSlate",
+            "val startLabel = if (isRunning) {\n        \"暂停\"\n    } else if (isBlankSlate) {\n        \"开始\"\n    } else {\n        \"继续\"",
+            "isBlankSlate, todayDuration, latestFinishLabel",
+            "canArchive = canArchive,",
+            "isBlankSlate = isBlankSlate",
+        ] {
+            assert!(tile.contains(required), "{required}");
+        }
     }
 
     #[test]
