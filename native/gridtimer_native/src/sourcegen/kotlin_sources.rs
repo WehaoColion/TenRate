@@ -55543,6 +55543,23 @@ private fun buildKnowledgeAnswerNote(
     )
 }
 
+private const val KNOWLEDGE_REVIEW_TEMPLATE_BODY =
+    "主题：＿＿　日期：＿＿　第 ＿＿ 轮\n\n" +
+    "## ① 还原事实\n原本预期什么？实际发生了什么？证据：＿＿\n\n" +
+    "## ② 澄清概念\n问题真的成立吗？用什么标准判断？还缺什么证据？＿＿\n\n" +
+    "## ③ 分析条件\n什么条件或机制导致这个结果？哪些我能改变？＿＿\n\n" +
+    "## ④ 抓住主要矛盾\n眼下只解决哪一个瓶颈？为什么先处理它？＿＿\n\n" +
+    "## ⑤ 重新实践\n- [ ] 我将在 ＿＿ 做 ＿＿；用 ＿＿ 判断有没有改善。\n到期把实测结果补回①。\n\n" +
+    "## ⑥ 沉淀规律\n当 ＿＿ 时，优先做 ＿＿；遇到 ＿＿ 时不适用。\n状态：待验证／已验证／已推翻。"
+
+internal const val STICKY_REVIEW_TEMPLATE_BODY =
+    "① 事实：发生了什么？＿＿\n" +
+    "② 问题：真的有问题吗？依据是 ＿＿\n" +
+    "③ 条件：当时最关键的条件是 ＿＿\n" +
+    "④ 重点：下一轮只解决 ＿＿\n" +
+    "⑤ 验证：＿＿ 前做 ＿＿，用 ＿＿ 判断结果\n" +
+    "⑥ 经验：下次遇到 ＿＿，先 ＿＿（待验证／已验证）"
+
 internal fun buildPresetNote(
     preset: NoteDraftPreset,
     folderId: String? = null,
@@ -55564,7 +55581,7 @@ internal fun buildPresetNote(
         )
         NoteDraftPreset.REVIEW -> NotePresetContent(
             title = "复盘页面",
-            body = "## 事实\n- \n\n## 判断\n- \n\n## 改进\n- \n\n## 下一步\n- [ ] ",
+            body = KNOWLEDGE_REVIEW_TEMPLATE_BODY,
             accentSeed = "red",
             markdownEnabled = true
         )
@@ -55615,9 +55632,9 @@ internal fun buildStickyPresetNote(
         )
         NoteDraftPreset.REVIEW -> NotePresetContent(
             title = "今日复盘",
-            body = "## 做对了什么\n- \n\n## 要修什么\n- \n\n## 下一步\n- [ ] ",
+            body = STICKY_REVIEW_TEMPLATE_BODY,
             accentSeed = "red",
-            markdownEnabled = true
+            markdownEnabled = false
         )
     }
     val document = if (body.isBlank()) {
@@ -56903,9 +56920,19 @@ internal fun SmartisanNoteEditorContent(
 
     fun applyWritingTemplate(template: NoteWritingTemplate) {
         val currentBody = if (richTextEnabled) richPlainBody else bodyFieldValue.text
-        val mergedBody = mergeNoteTemplateBody(current = currentBody, template = template.body)
-        val wasBlankDraft = titleText.isBlank() && currentBody.isBlank() && imageAttachments.isEmpty()
-        val titleWillChange = titleText.isBlank() && template.suggestedTitle.isNotBlank()
+        val isReview = template.body == STICKY_REVIEW_TEMPLATE_BODY
+        val mergedBody = if (isReview) mergeReviewTemplateBody(currentBody)
+            else mergeNoteTemplateBody(current = currentBody, template = template.body)
+        if (isReview && mergedBody == currentBody) {
+            Toast.makeText(context, "模板内容已经在便签中。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val wasBlankDraft = if (isReview) {
+            titleText.isEmpty() && currentBody.isEmpty() && visibleAttachments.isEmpty() &&
+                imageAttachments.isEmpty() && (!richTextEnabled || richBodyHtml.isEmpty())
+        } else titleText.isBlank() && currentBody.isBlank() && imageAttachments.isEmpty()
+        val titleWillChange = titleText.isBlank() && template.suggestedTitle.isNotBlank() &&
+            (!isReview || wasBlankDraft)
         val bodyWillChange = mergedBody != currentBody
         val accentWillChange = wasBlankDraft && accentSeed != template.accentSeed
         if (!titleWillChange && !bodyWillChange && !accentWillChange) {
@@ -56922,16 +56949,20 @@ internal fun SmartisanNoteEditorContent(
         if (richTextEnabled && bodyWillChange) {
             val templateHtml = buildSmartisanRichTextBody(
                 content = template.body,
-                markdownEnabled = looksLikeSmartisanMarkdown(template.body)
+                markdownEnabled = !isReview && looksLikeSmartisanMarkdown(template.body)
             )
-            val currentHtml = richBodyHtml.ifBlank {
+            val baseHtml = {
                 buildSmartisanRichTextBody(
                     content = currentBody,
                     markdownEnabled = looksLikeSmartisanMarkdown(currentBody)
                 )
             }
+            val currentHtml = if (isReview && richBodyHtml.isNotEmpty()) richBodyHtml
+                else richBodyHtml.ifBlank(baseHtml)
             richPlainBody = mergedBody
-            richBodyHtml = appendSmartisanRichTextBody(currentHtml, templateHtml)
+            richBodyHtml = if (isReview && currentHtml.isNotEmpty()) {
+                "$currentHtml<p><br/></p>$templateHtml"
+            } else if (isReview) templateHtml else appendSmartisanRichTextBody(currentHtml, templateHtml)
         } else if (!richTextEnabled && bodyWillChange) {
             bodyFieldValue = TextFieldValue(mergedBody, TextRange(mergedBody.length))
         }
@@ -59360,11 +59391,20 @@ private fun noteWritingTemplates(): List<NoteWritingTemplate> {
         NoteWritingTemplate(
             label = "复盘",
             suggestedTitle = "今日复盘",
-            body = "## 做对了什么\n- \n\n## 要修什么\n- \n\n## 下一步\n- [ ] ",
+            body = STICKY_REVIEW_TEMPLATE_BODY,
             accentSeed = "red",
             icon = Icons.Rounded.History
         )
     )
+}
+
+// Compare visible review lines on a copy. Do not normalize the existing draft.
+private fun mergeReviewTemplateBody(current: String): String {
+    val expected = STICKY_REVIEW_TEMPLATE_BODY.lines()
+    val visible = current.lineSequence().map(String::trim).filter(String::isNotEmpty)
+    if (visible.windowed(expected.size).any { it == expected }) return current
+    return if (current.isEmpty()) STICKY_REVIEW_TEMPLATE_BODY
+        else "$current\n\n$STICKY_REVIEW_TEMPLATE_BODY"
 }
 
 private fun mergeNoteTemplateBody(current: String, template: String): String {
@@ -63499,6 +63539,54 @@ mod tests {
         assert!(callback.contains("selectedNoteId = source.note.id"));
         assert!(studio.contains("StickySourcePreviewDialog("));
         assert!(studio.contains("onDismiss = { stickySourcePreview = null }"));
+    }
+
+    #[test]
+    fn knowledge_and_sticky_review_templates_preserve_the_six_step_feedback_loop() {
+        let studio = source("com/ofairyo/gridtimer/ui/NoteStudioSheet.kt");
+        let inline = source("com/ofairyo/gridtimer/ui/SmartisanNoteUi.kt");
+        let full = studio.split_once("private const val KNOWLEDGE_REVIEW_TEMPLATE_BODY =").unwrap().1
+            .split_once("internal const val STICKY_REVIEW_TEMPLATE_BODY =").unwrap().0;
+        let short = studio.split_once("internal const val STICKY_REVIEW_TEMPLATE_BODY =").unwrap().1
+            .split_once("internal fun buildPresetNote(").unwrap().0;
+        for (template, prompts) in [
+            (full, ["① 还原事实", "② 澄清概念", "③ 分析条件", "④ 抓住主要矛盾", "⑤ 重新实践", "⑥ 沉淀规律"]),
+            (short, ["① 事实", "② 问题", "③ 条件", "④ 重点", "⑤ 验证", "⑥ 经验"]),
+        ] {
+            let mut rest = template;
+            for prompt in prompts {
+                rest = rest.split_once(prompt).expect("missing or reordered review step").1;
+            }
+        }
+        let android_full: String = full.lines().filter_map(|line| {
+            let value = line.trim().trim_end_matches(" +");
+            value.strip_prefix('"')?.strip_suffix('"')
+        }).map(|line| line.replace(r"\n", "\n")).collect();
+        assert_eq!(android_full, include_str!("../desktop/review_template.zh.md").trim_end_matches('\n'));
+        assert!(full.contains("到期把实测结果补回①"));
+        assert!(full.contains("待验证／已验证／已推翻"));
+        assert!(short.contains("用 ＿＿ 判断结果"));
+        assert!(!short.contains("__"));
+        assert_eq!(studio.matches("body = KNOWLEDGE_REVIEW_TEMPLATE_BODY").count(), 1);
+        assert_eq!(studio.matches("body = STICKY_REVIEW_TEMPLATE_BODY").count(), 1);
+        let sticky = studio.split_once("internal fun buildStickyPresetNote(").unwrap().1;
+        let sticky_review = sticky.split_once("body = STICKY_REVIEW_TEMPLATE_BODY").unwrap().1
+            .split_once(")",).unwrap().0;
+        assert!(sticky_review.contains("markdownEnabled = false"));
+        assert_eq!(inline.matches("body = STICKY_REVIEW_TEMPLATE_BODY").count(), 1);
+        assert!(inline.contains("normalizedCurrent.contains(normalizedTemplate) -> normalizedCurrent"));
+        let apply = inline.split_once("fun applyWritingTemplate(").unwrap().1
+            .split_once("fun applyModelBody(").unwrap().0;
+        assert!(apply.find("if (isReview && mergedBody == currentBody)").unwrap()
+            < apply.find("pushUndoSnapshot()").unwrap());
+        assert!(apply.contains("markdownEnabled = !isReview && looksLikeSmartisanMarkdown(template.body)"));
+        assert!(apply.contains("currentBody.isEmpty() && visibleAttachments.isEmpty()"));
+        let merge = inline.split_once("private fun mergeReviewTemplateBody(").unwrap().1
+            .split_once("private fun mergeNoteTemplateBody(").unwrap().0;
+        assert!(merge.contains("return current"));
+        assert!(merge.contains(r#""$current\n\n$STICKY_REVIEW_TEMPLATE_BODY""#));
+        assert!(!merge.contains("trimEnd()"));
+        assert!(!inline.contains("## 做对了什么"));
     }
 
     #[test]

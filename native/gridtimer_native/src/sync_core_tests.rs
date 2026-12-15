@@ -2345,6 +2345,69 @@ fn category_merge_uses_revision_instead_of_longer_stale_name() {
 }
 
 #[test]
+fn indexed_conflict_backlog_matches_sequential_replay_byte_for_byte() {
+    let record = |id: &str, revision: i64| {
+        json!({
+            "id": id,
+            "entityType": "session",
+            "entityId": "task",
+            "losingRevisionEpochMillis": revision,
+            "capturedAtEpochMillis": revision,
+            "payload": {"slotTitle": format!("计时 {revision}")}
+        })
+    };
+    let existing = json!([
+        record("a", 4),
+        record("a", 8),
+        record(" b ", 9),
+        record("", 1),
+        {"payload": "legacy"}
+    ]);
+    let tied = |id: &str, title: &str| {
+        let mut value = record(id, 17);
+        value["payload"]["slotTitle"] = json!(title);
+        value
+    };
+    let mut incoming = vec![
+        record("a", 7),
+        record("a", 3),
+        record("b", 1),
+        record("", 6),
+        record("b", 5),
+        json!({"payload": "legacy"}),
+        tied("lexical", "zz"),
+        tied("lexical", "aa"),
+        tied("weight", "zz"),
+        tied("weight", "aaa"),
+    ];
+    incoming.extend((0..512).map(|i| record(&format!("id-{}", i % 300), i)));
+    for initial in [json!({}), json!({"syncConflictHistory": existing})] {
+        for count in [0, 1, 127, 128, 129, incoming.len()] {
+            let mut expected = initial.as_object().unwrap().clone();
+            let mut actual = expected.clone();
+            for _ in 0..2 {
+                for entry in &incoming[..count] {
+                    append_sync_conflicts(&mut expected, std::iter::once(entry.clone()));
+                }
+                append_sync_conflicts(&mut actual, incoming[..count].iter().cloned());
+                assert_eq!(
+                    serde_json::to_vec(&expected).unwrap(),
+                    serde_json::to_vec(&actual).unwrap()
+                );
+                if count >= 127 {
+                    let history = actual["syncConflictHistory"].as_array().unwrap();
+                    let winner = |id: &str| history.iter().find(|row| row["id"] == id).unwrap();
+                    assert_eq!(&tied("lexical", "zz"), winner("lexical"));
+                    assert_eq!(&tied("weight", "aaa"), winner("weight"));
+                    assert_eq!(&record("a", 7), winner("a"));
+                    assert_eq!(&record("b", 5), winner("b"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn session_and_archive_same_id_losers_are_deduplicated_in_conflict_history() {
     let mut account: Value = serde_json::from_str(&app_data::default_app_data_json(1)).unwrap();
     account["sessions"] = json!([{
