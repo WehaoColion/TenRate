@@ -177,6 +177,7 @@ fn elements(xml: &str) -> Vec<Node> {
 mod android_fresh_hierarchy;
 mod android_launcher_overlay;
 mod android_launcher_ready;
+mod android_storage_launcher_diagnostic;
 
 fn send_physical_keys(stable: ImeStableText<'_>) -> Result<u128, String> {
     let started = std::time::Instant::now();
@@ -1772,7 +1773,7 @@ mod startup_events {
 
 fn storage_growth(root: &Path) -> Result<String, String> {
     ensure_emulator_root()?;
-    android_launcher_ready::await_home(root)?;
+    android_storage_launcher_diagnostic::await_home(root)?;
     let version = installed_version(&cmd(&["shell", "dumpsys", "package", PACKAGE])?)?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(7));

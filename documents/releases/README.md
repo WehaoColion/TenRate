@@ -1,3 +1,5 @@
+[Android 3.0.3.86 补充安卓存储测试启动故障证据](android/release_notes_v3.0.3.86.md)。
+
 [Android 3.0.3.85 保存笔记时减少修订记录复制](android/release_notes_v3.0.3.85.md)。
 
 [Android 3.0.3.84 减少知识搜索对正文的重复处理](android/release_notes_v3.0.3.84.md)。
