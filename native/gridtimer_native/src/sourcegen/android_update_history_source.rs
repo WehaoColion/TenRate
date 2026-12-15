@@ -217,6 +217,16 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.96",
+        updatedAt = "",
+        summary = "同步服务保留较晚完成请求的原始回执",
+        sections = listOf(
+            AndroidUpdateSection("同步", listOf(
+                "同步服务先预留回执空间再提交。收到相同重试时可返回原回执，服务部署与安卓安装分别验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.95",
         updatedAt = "",
         summary = "修复父页面进回收站后子页面跑到根级",
