@@ -7503,9 +7503,7 @@ fn merge_array_by_identity_with_conflicts(
         }
     }
     account_root.insert(field_name.to_string(), Value::Array(merged));
-    for conflict in conflicts {
-        append_sync_conflict(account_root, conflict);
-    }
+    append_sync_conflicts(account_root, conflicts.into_iter());
 }
 
 fn history_entities_equivalent(entity_type: &str, left: &Value, right: &Value) -> bool {
@@ -7617,24 +7615,47 @@ fn sync_conflict_record_at(
     })
 }
 
-fn append_sync_conflict(root: &mut serde_json::Map<String, Value>, conflict: Value) {
-    let history = root
-        .entry("syncConflictHistory".to_string())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    let Some(history) = history.as_array_mut() else {
-        *history = Value::Array(vec![conflict]);
+fn append_sync_conflicts(
+    root: &mut serde_json::Map<String, Value>,
+    conflicts: impl ExactSizeIterator<Item = Value>,
+) {
+    // The history cap is applied only after all merge phases. Index large
+    // batches without changing the exact, first-match ID or winner rules.
+    const LINEAR_LOOKUP_LIMIT: usize = 128;
+    if conflicts.len() == 0 {
         return;
-    };
-    let conflict_id = conflict.get("id").and_then(Value::as_str);
-    if let Some(index) = conflict_id.and_then(|id| {
-        history
-            .iter()
-            .position(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
-    }) {
-        history[index] = choose_newer_value(&history[index], &conflict);
-    } else {
-        history.push(conflict);
     }
+    let mut history = take_merge_rows(root, "syncConflictHistory");
+    let mut positions = (conflicts.len() > LINEAR_LOOKUP_LIMIT).then(|| {
+        let mut index = HashMap::with_capacity(history.len() + conflicts.len());
+        for (position, entry) in history.iter().enumerate() {
+            if let Some(id) = entry.get("id").and_then(Value::as_str) {
+                index.entry(id.to_owned()).or_insert(position);
+            }
+        }
+        index
+    });
+    for conflict in conflicts {
+        let conflict_id = conflict.get("id").and_then(Value::as_str);
+        let position = conflict_id.and_then(|id| {
+            let Some(index) = positions.as_mut() else {
+                return history
+                    .iter()
+                    .position(|entry| entry.get("id").and_then(Value::as_str) == Some(id));
+            };
+            if let Some(&position) = index.get(id) {
+                return Some(position);
+            }
+            index.insert(id.to_owned(), history.len());
+            None
+        });
+        if let Some(position) = position {
+            history[position] = choose_newer_value(&history[position], &conflict);
+        } else {
+            history.push(conflict);
+        }
+    }
+    root.insert("syncConflictHistory".into(), Value::Array(history));
 }
 
 fn merge_notes(
@@ -8412,15 +8433,9 @@ fn merge_finance_profile(
         "financeProfileUpdatedAtEpochMillis".to_string(),
         json!(account_revision.max(local_revision)),
     );
-    for conflict in daily_conflicts
-        .into_iter()
-        .chain(monthly_conflicts.into_iter())
-    {
-        append_sync_conflict(account_root, conflict);
-    }
-    if let Some(conflict) = scalar_conflict {
-        append_sync_conflict(account_root, conflict);
-    }
+    append_sync_conflicts(account_root, daily_conflicts.into_iter());
+    append_sync_conflicts(account_root, monthly_conflicts.into_iter());
+    append_sync_conflicts(account_root, scalar_conflict.into_iter());
 }
 
 fn choose_finance_profile_scalars_deterministically(
