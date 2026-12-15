@@ -26596,6 +26596,7 @@ import com.ofairyo.gridtimer.data.AppData
 import com.ofairyo.gridtimer.data.APP_DATA_SCHEMA_VERSION
 import com.ofairyo.gridtimer.data.AppStateDatabase
 import com.ofairyo.gridtimer.data.AtomicFileStore
+import com.ofairyo.gridtimer.data.readFrozenSnapshotText
 import com.ofairyo.gridtimer.data.NoteMediaStore
 import com.ofairyo.gridtimer.data.PreparedDataExport
 import com.ofairyo.gridtimer.data.TimerSession
@@ -27086,21 +27087,21 @@ object DiagnosticsExporter {
                 database.rawQuery(
                     """
                     SELECT workspace_key, 'sqlite-current' AS snapshot_source, revision,
-                        schema_version, app_data_json, sha256, 'current_snapshot' AS source_table,
+                        schema_version, rowid AS payload_row_id, sha256, 'current_snapshot' AS source_table,
                         workspace_key AS source_row_id, item_count,
                         updated_at_epoch_millis AS source_timestamp, envelope_sha256,
                         '' AS quarantine_reason
                     FROM current_snapshot
                     UNION ALL
                     SELECT workspace_key, 'sqlite-history:' || id AS snapshot_source, revision,
-                        schema_version, app_data_json, sha256, 'snapshot_history' AS source_table,
+                        schema_version, rowid AS payload_row_id, sha256, 'snapshot_history' AS source_table,
                         CAST(id AS TEXT) AS source_row_id, item_count,
                         created_at_epoch_millis AS source_timestamp, envelope_sha256,
                         '' AS quarantine_reason
                     FROM snapshot_history
                     UNION ALL
                     SELECT workspace_key, 'sqlite-quarantine:' || id AS snapshot_source,
-                        revision, schema_version, app_data_json, observed_sha256 AS sha256,
+                        revision, schema_version, rowid AS payload_row_id, observed_sha256 AS sha256,
                         source_table, source_row_id, item_count,
                         source_timestamp_epoch_millis AS source_timestamp,
                         observed_envelope_sha256 AS envelope_sha256, reason AS quarantine_reason
@@ -27114,7 +27115,15 @@ object DiagnosticsExporter {
                         val snapshotSource = cursor.getString(1)
                         val snapshotRevision = cursor.getLong(2)
                         val schemaVersion = cursor.getInt(3)
-                        val raw = cursor.getString(4)
+                        val payloadTable = when {
+                            snapshotSource == "sqlite-current" -> "current_snapshot"
+                            snapshotSource.startsWith("sqlite-history:") -> "snapshot_history"
+                            snapshotSource.startsWith("sqlite-quarantine:") -> "snapshot_quarantine"
+                            else -> error("Unexpected frozen snapshot source.")
+                        }
+                        val raw = com.ofairyo.gridtimer.data.SnapshotPayload.decode(
+                            readFrozenSnapshotText(database, payloadTable, cursor.getLong(4))
+                        )
                         val expectedDigest = cursor.getString(5)
                         check(sha256(raw.toByteArray(Charsets.UTF_8)).equals(expectedDigest, ignoreCase = true)) {
                             "Frozen database snapshot digest mismatch"
@@ -27236,7 +27245,7 @@ object DiagnosticsExporter {
         )
         return try {
             val current = database.rawQuery(
-                "SELECT schema_version, revision, item_count, app_data_json, sha256, " +
+                "SELECT schema_version, revision, item_count, rowid AS payload_row_id, sha256, " +
                     "envelope_sha256, updated_at_epoch_millis " +
                     "FROM current_snapshot WHERE workspace_key = ? LIMIT 1",
                 arrayOf(workspaceKey)
@@ -27244,7 +27253,7 @@ object DiagnosticsExporter {
                 if (!cursor.moveToFirst()) {
                     return@use null
                 }
-                val raw = cursor.getString(3)
+                val raw = readFrozenSnapshotText(database, "current_snapshot", cursor.getLong(3))
                 val expectedDigest = cursor.getString(4)
                 check(sha256(raw.toByteArray(Charsets.UTF_8)).equals(expectedDigest, ignoreCase = true)) {
                     "Active workspace current snapshot digest mismatch."
@@ -27274,7 +27283,7 @@ object DiagnosticsExporter {
             }
             current ?: database.rawQuery(
                 """
-                SELECT schema_version, revision, item_count, app_data_json,
+                SELECT schema_version, revision, item_count, rowid AS payload_row_id,
                     observed_sha256, observed_envelope_sha256,
                     source_timestamp_epoch_millis, source_table, source_row_id
                 FROM snapshot_quarantine
@@ -27287,7 +27296,7 @@ object DiagnosticsExporter {
                 check(cursor.moveToFirst()) {
                     "Active workspace has neither a current snapshot nor quarantined current evidence."
                 }
-                val raw = cursor.getString(3)
+                val raw = readFrozenSnapshotText(database, "snapshot_quarantine", cursor.getLong(3))
                 val observedDigest = cursor.getString(4)
                 check(sha256(raw.toByteArray(Charsets.UTF_8)).equals(observedDigest, ignoreCase = true)) {
                     "Quarantined active workspace snapshot digest mismatch."
@@ -62299,6 +62308,23 @@ mod tests {
         assert!(exporter.contains("writeZipBytesEntry("));
         assert!(exporter.contains("entryName = \"note_media/blobs/$digest\""));
         assert!(!exporter.contains("sha256(validFile)"));
+    }
+
+    #[test]
+    fn data_export_looks_up_payload_by_physical_id_without_reordering_metadata() {
+        let exporter = source("com/ofairyo/gridtimer/diagnostics/DiagnosticsExporter.kt");
+        let frozen = exporter.split_once("private fun readFrozenWorkspaceAttachmentReferences(").unwrap().1
+            .split_once("private fun writeWorkspaceMedia(").unwrap().0;
+        assert_eq!(frozen.matches("rowid AS payload_row_id").count(), 5);
+        assert_eq!(frozen.matches("UNION ALL").count(), 2);
+        assert!(frozen.contains("ORDER BY workspace_key, revision DESC, snapshot_source"));
+        assert!(frozen.contains("snapshotSource.startsWith(\"sqlite-quarantine:\") -> \"snapshot_quarantine\""));
+        assert!(frozen.contains("readFrozenSnapshotText(database, payloadTable, cursor.getLong(4))"));
+        assert!(frozen.contains("readFrozenSnapshotText(database, \"current_snapshot\", cursor.getLong(3))"));
+        assert!(frozen.contains("readFrozenSnapshotText(database, \"snapshot_quarantine\", cursor.getLong(3))"));
+        assert!(!frozen.contains("item_count, app_data_json"));
+        assert!(frozen.contains("Frozen database snapshot envelope mismatch"));
+        assert!(frozen.contains("Quarantined active workspace envelope evidence mismatch"));
     }
 
     #[test]

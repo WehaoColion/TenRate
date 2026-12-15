@@ -238,6 +238,21 @@ private fun android.database.sqlite.SQLiteDatabase.querySnapshotRows(
     }
 }
 
+// The export owns a checked, frozen temporary DB. Its metadata cursor can
+// keep the original UNION sort without pulling either raw or packed JSON
+// through CursorWindow. The table selects storage, not envelope provenance.
+internal fun readFrozenSnapshotText(
+    database: android.database.sqlite.SQLiteDatabase, table: String, rowId: Long
+): String {
+    check(database.isReadOnly)
+    require(table == "current_snapshot" || table == "snapshot_history" || table == "snapshot_quarantine")
+    return database.querySnapshotRows(table, arrayOf("app_data_json"), "rowid = ?",
+        arrayOf(rowId.toString()), null, null, null, "1", readOnlyCursor = true).use { cursor ->
+        check(cursor.moveToFirst()) { "Frozen snapshot row is missing." }
+        checkNotNull(cursor.getString(0)) { "Frozen snapshot payload is missing." }
+    }
+}
+
 private class SnapshotPayloadCursor(
     private val database: android.database.sqlite.SQLiteDatabase,
     private val table: String,
