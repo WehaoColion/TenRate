@@ -343,6 +343,7 @@ const REPOSITORY: &str = r####"    internal suspend fun knowledgeContainerAction
         awaitInitialized()
         var applied = false
         var transformEntered = false
+        var nativeFailure = "not_run"
         val creating = action == "create_page" || action == "create_folder"
         val operationStarted = System.nanoTime()
         fun recordHierarchyStage(phase: String, started: Long) {
@@ -398,12 +399,20 @@ const REPOSITORY: &str = r####"    internal suspend fun knowledgeContainerAction
                         // Dangling descendants or an unrecognized/corrupt result must
                         // take the original lossless full-tree path, never a partial write.
                         val nativeStarted = System.nanoTime()
-                        val originalJson = json.encodeToString(data)
+                        // Finance can pair amountMinor=1..99 with the default amount=0.
+                        // Rust requires the explicit zero on the wire. Use the same
+                        // lossless encoding as the durable snapshot; leave its guard intact.
+                        val originalJson = strictPersistedJson.encodeToString(data)
                         val mutatedJson = NativeOptimizerBridge.knowledgeContainerActionAppDataJson(
                             originalJson, action, id, parentId, title, mutationAt)
                         recordHierarchyStage("hierarchy_rust_mutation", nativeStarted)
                         val decodeStarted = System.nanoTime()
                         val decoded = mutatedJson?.let { decodeNativeAppData(it) }
+                        nativeFailure = when {
+                            mutatedJson == null -> "native_return_none"
+                            decoded == null -> "strict_decode_rejected"
+                            else -> "none"
+                        }
                         recordHierarchyStage("hierarchy_decode", decodeStarted)
                         decoded?.also { applied = true } ?: data
                     }
@@ -417,7 +426,10 @@ const REPOSITORY: &str = r####"    internal suspend fun knowledgeContainerAction
                 else -> "durable_write"
             }
             if (!committed) logDiagnosticEvent(
-                category = "notes.local_save.hierarchy_failure", message = "stage=$failureStage"
+                category = "notes.local_save.hierarchy_failure",
+                // Only a fixed phase code. Never log the action's operands or raw JSON.
+                message = if (failureStage == "native_validation") "stage=$failureStage result=$nativeFailure"
+                    else "stage=$failureStage"
             )
             val detail = when (failureStage) {
                 "committed" -> "本地已保存"
@@ -2975,7 +2987,7 @@ mod hierarchy_save_latency_tests {
         assert!(source.contains("hierarchy_fast_create"));
         assert!(source.contains("data.knowledgeCreationContext(id, parentId)"));
         assert!(source.contains("scopedJson?.let"));
-        assert!(source.contains("val originalJson = json.encodeToString(data)"));
+        assert!(source.contains("val originalJson = strictPersistedJson.encodeToString(data)"));
         assert!(source.contains("knowledgeContainerCreateNoteJson"));
         assert!(source.contains("json.decodeFromString(NoteEntry.serializer(), it.toString())"));
         assert!(source.contains("add(createDelta.second)"));
@@ -2985,6 +2997,14 @@ mod hierarchy_save_latency_tests {
         assert!(source.contains("elapsedMs >= 1_000L"));
         assert!(!source.contains("title=$title"));
         assert!(!source.contains("workspace=$expectedWorkspaceKey"));
+        let failure_log = source.split_once(r#"category = "notes.local_save.hierarchy_failure""#)
+            .expect("hierarchy diagnostic").1.split_once("val detail").unwrap().0;
+        assert!(source.contains(r#"mutatedJson == null -> "native_return_none""#));
+        assert!(source.contains(r#"decoded == null -> "strict_decode_rejected""#));
+        assert!(failure_log.contains("result=$nativeFailure"));
+        for private in ["$id", "$title", "$parentId", "$expectedWorkspaceKey", "$originalJson", "$mutatedJson"] {
+            assert!(!failure_log.contains(private));
+        }
     }
 }
 

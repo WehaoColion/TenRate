@@ -696,3 +696,115 @@ fn rust_create_delta_rejects_invalid_or_dangling_parent_without_partial_projecti
         &dangling, "create_page", "future", "", "补建", 1003
     ).is_some());
 }
+
+fn set_typed_cycle_edge(raw: &mut Value, source: &str, parent: &str) {
+    raw["notes"].as_array_mut().unwrap().iter_mut()
+        .find(|n| n["id"] == source).unwrap()["document"]["knowledge"]["parentId"] = json!(parent);
+}
+
+fn cyclic_root_fixture() -> Value {
+    let raw = create_note_folder_app_data_json(&state(), "legacy-home", "旧目录", 1001).unwrap();
+    let raw = action(&raw, "create_page", "a", "legacy-home", "甲", 1002);
+    let raw = action(&raw, "create_page", "b", "a", "乙", 1003);
+    let raw = action(&raw, "create_page", "leaf", "b", "子页", 1004);
+    let raw = action(&raw, "create_page", "unrelated", "", "不动", 1005);
+    let mut source = note(&raw, "a");
+    source["content"] = json!("第一版 👀");
+    source["document"]["knowledge"]["order"] = json!(23);
+    source["document"]["blocks"] = json!([{"id":"text","type":"TEXT","text":"第一版 👀"}]);
+    source["attachments"] = json!([{
+        "id":"fixture-image", "kind":"IMAGE", "mimeType":"image/png", "displayName":"fixture.png",
+        "sha256":"12457e793b313b4283017da4e1fc5965abffd4e0eb9190219635174d4a3aa810",
+        "width":32, "height":16
+    }]);
+    let raw = upsert_note_app_data_json(&raw, &source.to_string(), 1006).unwrap();
+    let mut source = note(&raw, "a");
+    let latest = source["latestVersionId"].as_str().unwrap().to_owned();
+    source["content"] = json!("第二版 🍃");
+    source["document"]["blocks"][0]["text"] = json!("第二版 🍃");
+    let raw = create_note_version_app_data_json(
+        &raw, &source.to_string(), "", &latest, "cycle-test-current", 1007).unwrap();
+    let mut raw: Value = serde_json::from_str(&raw).unwrap();
+    set_typed_cycle_edge(&mut raw, "a", "b");
+    raw
+}
+
+#[test]
+fn knowledge_hierarchy_explicit_root_repair_detaches_only_the_selected_cycle_edge() {
+    let broken = cyclic_root_fixture();
+    let raw = broken.to_string();
+    assert!(sanitize_app_data_json(&raw, 1010).is_none());
+    let before = note(&raw, "a");
+    let repaired = action(&raw, "move", "a", "", "", 1010);
+    assert_eq!(sanitize_app_data_json(&repaired, 1011).as_deref(), Some(repaired.as_str()));
+    let after = note(&repaired, "a");
+    assert!(after["document"]["knowledge"]["parentId"].is_null());
+    assert!(after["folderId"].is_null());
+    assert_eq!(after["document"]["knowledge"]["order"], before["document"]["knowledge"]["order"]);
+    assert_eq!(after["document"]["blocks"], before["document"]["blocks"]);
+    assert_eq!(after["content"], before["content"]);
+    assert_eq!(after["attachments"], before["attachments"]);
+    assert_eq!(after["latestVersionId"], before["latestVersionId"]);
+    let versions = before["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0], after["versions"][0]);
+    assert_eq!(versions[1]["id"], after["versions"][1]["id"]);
+    assert_eq!(versions[1]["content"], after["versions"][1]["content"]);
+    let history = after["revisions"].as_array().unwrap().iter()
+        .find(|snapshot| snapshot["label"] == "层级移动前").unwrap();
+    assert_eq!(history["document"]["knowledge"]["parentId"], "b");
+    assert_eq!(history["folderId"], "legacy-home");
+    assert_eq!(history["document"]["blocks"], before["document"]["blocks"]);
+    assert_eq!(history["attachments"], before["attachments"]);
+    assert_eq!(note(&repaired, "b")["document"]["knowledge"]["parentId"], "a");
+    assert_eq!(note(&repaired, "leaf")["document"]["knowledge"]["parentId"], "b");
+    assert!(note(&repaired, "b")["folderId"].is_null());
+    assert!(note(&repaired, "leaf")["folderId"].is_null());
+    assert_eq!(note(&raw, "unrelated"), note(&repaired, "unrelated"));
+    assert_eq!(
+        broken["noteFolders"], serde_json::from_str::<Value>(&repaired).unwrap()["noteFolders"]
+    );
+}
+
+#[test]
+fn knowledge_hierarchy_explicit_root_repair_never_bypasses_other_integrity_or_permissions() {
+    let broken = cyclic_root_fixture();
+    let raw = broken.to_string();
+    let move_to = |payload: &Value, source: &str, target: &str| {
+        knowledge_container_action_app_data_json(&payload.to_string(), "move", source, target, "", 1010)
+    };
+    // Following the path into a cycle does not make the leaf a member.
+    for (source, destination) in [
+        ("leaf", ""), ("unrelated", ""), ("unknown", ""), ("a", "unrelated"), ("a", "b"), ("a", "a")
+    ] {
+        assert!(move_to(&broken, source, destination).is_none(), "unexpected repair for {source} -> {destination}");
+    }
+    assert!(knowledge_container_action_app_data_json(&raw, "rename", "a", "", "不得改名", 1010).is_none());
+    let mut foreign_cycle = broken.clone();
+    set_typed_cycle_edge(&mut foreign_cycle, "unrelated", "unrelated");
+    assert!(move_to(&foreign_cycle, "a", "").is_none());
+    let mut unknown_field = broken.clone();
+    unknown_field["newVersionData"] = json!({"mustRemainRecoverable": true});
+    assert!(move_to(&unknown_field, "a", "").is_none());
+    let mut future = broken.clone();
+    future["schemaVersion"] = json!(APP_DATA_SCHEMA_VERSION + 1);
+    assert!(move_to(&future, "a", "").is_none());
+    for id in ["a", "b"] {
+        let mut locked = broken.clone();
+        locked["notes"].as_array_mut().unwrap().iter_mut().find(|n| n["id"] == id).unwrap()
+            ["document"]["knowledge"]["locked"] = json!(true);
+        assert!(move_to(&locked, "a", "").is_none());
+    }
+    let mut ambiguous = broken.clone();
+    ambiguous["notes"].as_array_mut().unwrap().push(note(&raw, "a"));
+    // Ordinary sanitization may resolve an identical duplicate before seeing
+    // the cycle. The special repair path must never choose one raw identity.
+    assert!(knowledge_repair_selected_cycle_root(&ambiguous.to_string(), "a", 1010).is_none());
+    let mut colliding = broken.clone();
+    colliding["noteFolders"].as_array_mut().unwrap().push(json!({"id":"a","name":"旧冲突项"}));
+    assert!(move_to(&colliding, "a", "").is_none());
+    let mut corrupt_history = broken.clone();
+    corrupt_history["notes"].as_array_mut().unwrap().iter_mut().find(|n| n["id"] == "unrelated").unwrap()
+        ["versions"][0]["document"]["knowledge"] = json!({"version": 999});
+    assert!(move_to(&corrupt_history, "a", "").is_none());
+}

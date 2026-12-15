@@ -178,6 +178,7 @@ mod android_fresh_hierarchy;
 mod android_launcher_overlay;
 mod android_launcher_ready;
 mod android_storage_launcher_diagnostic;
+mod android_knowledge_move_acceptance;
 
 fn send_physical_keys(stable: ImeStableText<'_>) -> Result<u128, String> {
     let started = std::time::Instant::now();
@@ -1822,6 +1823,12 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("knowledge_save_evidence"));
     fs::create_dir_all(&path).expect("evidence directory");
     let mode = env::args().nth(2);
+    if mode.as_deref() == Some("--knowledge-move") {
+        if let Err(error) = android_knowledge_move_acceptance::require_hosted_fixture() {
+            eprintln!("Knowledge move fixture preflight failed: {error}");
+            std::process::exit(1);
+        }
+    }
     if mode.as_deref() == Some("--before-reset") {
         if let Err(error) = check_fixture_events(&path) {
             eprintln!("Cannot verify emulator before reset: {error}");
@@ -1834,6 +1841,8 @@ fn main() {
     println!("{workload}");
     let result = if mode.as_deref() == Some("--storage-growth") {
         storage_growth(&path)
+    } else if mode.as_deref() == Some("--knowledge-move") {
+        android_knowledge_move_acceptance::run(&path)
     } else if mode.as_deref() == Some("--storage-migration") {
         android_storage_migration_probe::run(&path)
     } else if mode.as_deref() == Some("--pdf-attachment") {
