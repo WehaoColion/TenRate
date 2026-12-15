@@ -13,7 +13,6 @@
 mod chunk_schema;
 
 const DATABASE: &str = "com/ofairyo/gridtimer/data/AppStateDatabase.kt";
-const DIAGNOSTICS: &str = "com/ofairyo/gridtimer/diagnostics/DiagnosticsExporter.kt";
 
 fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
     if source.matches(old).count() != 1 {
@@ -25,13 +24,6 @@ fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
 
 pub fn render(path: &str, base: &str) -> Result<String, String> {
     let mut source = base.to_owned();
-    if path == DIAGNOSTICS {
-        replace(
-            &mut source,
-            "val raw = cursor.getString(4)",
-            "val raw = com.ofairyo.gridtimer.data.SnapshotPayload.decode(cursor.getString(4))",
-        )?;
-    }
     if path == "com/ofairyo/gridtimer/ui/GridTimerScreen.kt" {
         replace(
             &mut source,
@@ -128,6 +120,11 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     )?;
     replace(&mut source, "nativeVerify(raw, length, prefix, digest, envelope, schema)",
         "if (raw.isNotEmpty() && raw[0] == 33.toByte()) nativeVerifyPacked(raw, length, prefix, digest, envelope, schema, key)\n            else nativeVerify(raw, length, prefix, digest, envelope, schema)")?;
+    replace(
+        &mut source,
+        "    private val databaseFile = context.applicationContext.getDatabasePath(DATABASE_NAME)",
+        "    private val maintenanceContext = context.applicationContext\n    private val databaseFile = context.applicationContext.getDatabasePath(DATABASE_NAME)",
+    )?;
     source.push_str(PAYLOAD);
     Ok(source)
 }
@@ -240,14 +237,46 @@ const MIGRATION: &str = r####"
         return id
     }
 
+    private fun manualLargeRawFitsHeap(rawBytes: Long): Boolean {
+        val runtime = Runtime.getRuntime()
+        val javaHeadroom = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        val activity = maintenanceContext.getSystemService(android.app.ActivityManager::class.java)
+            ?: return false
+        val memory = android.app.ActivityManager.MemoryInfo()
+        activity.getMemoryInfo(memory)
+        val reserve = 64L * 1024L * 1024L + 8L * rawBytes
+        return !memory.lowMemory && memory.availMem >= reserve && javaHeadroom >= reserve
+    }
+
     private fun compactHistoryRow(database: SQLiteDatabase, workspaceKey: String, id: Long, manual: Boolean): Boolean {
         check(database.inTransaction())
         val filter = if (manual) "id = ? AND workspace_key = ? AND length(CAST(app_data_json AS BLOB)) <= 4194304"
             else "id = ? AND workspace_key = ?"
-        return database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS, filter,
+        val columns = if (manual) HISTORY_QUERY_COLUMNS + arrayOf(
+            "storage_encoding", "typeof(app_data_json) AS payload_type",
+            "length(CAST(app_data_json AS BLOB)) AS stored_bytes"
+        ) else HISTORY_QUERY_COLUMNS
+        return database.querySnapshotRows(HISTORY_TABLE, columns, filter,
             arrayOf(id.toString(), workspaceKey), null, null, null, "1").use { cursor ->
             if (!cursor.moveToFirst()) return@use false
-            val stored = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
+            val measuredBytes = if (manual) cursor.getLong(cursor.getColumnIndexOrThrow("stored_bytes")) else 0L
+            val largeRaw = manual && measuredBytes > 2L * 1024L * 1024L
+            val digest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
+            val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
+            val payloadColumn = cursor.getColumnIndexOrThrow("app_data_json")
+            val stored = if (largeRaw) {
+                if (measuredBytes > 4L * 1024L * 1024L ||
+                    cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding")) != 0 ||
+                    cursor.getString(cursor.getColumnIndexOrThrow("payload_type")) != "text" ||
+                    digest.length != 64 || envelope.length != 64) return@use false
+                // Do not advance the persistent sweep cursor on a transient memory shortage.
+                if (!manualLargeRawFitsHeap(measuredBytes)) throw StorageMaintenanceInsufficientMemory()
+                val bytes = cursor.getBlob(payloadColumn) ?: return@use false
+                if (bytes.size.toLong() != measuredBytes || bytes.firstOrNull() != '{'.code.toByte()) return@use false
+                try {
+                    Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                } catch (_: java.nio.charset.CharacterCodingException) { return@use false }
+            } else cursor.getString(payloadColumn)
             val raw = if (manual && SnapshotPayload.isPacked(stored)) {
                 NativeSnapshotVerifier.decode(stored, 2 * 1024 * 1024) ?: return@use false
             } else runCatching { SnapshotPayload.decode(stored) }.getOrElse {
@@ -260,25 +289,32 @@ const MIGRATION: &str = r####"
                 cursor.getLong(cursor.getColumnIndexOrThrow("revision")),
                 cursor.getInt(cursor.getColumnIndexOrThrow("item_count")),
                 cursor.getLong(cursor.getColumnIndexOrThrow("created_at_epoch_millis")))
-            val digest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
-            val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
-            // A future, corrupt or unrepresentable row stays untouched and
-            // is handled by the original recovery / read-only barriers.
-            if (NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,
+            // Large raw rows only use the existing v1 encoding, whose reader
+            // already supports them. Do not widen the v1 chunk-marker limits.
+            // Native seal validates schema, row digest/envelope and exact inflate by byte.
+            if (!largeRaw && NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,
                     stored, raw, prefix, digest, envelope)) return@use true
             if (manual && SnapshotPayload.isPacked(stored)) return@use false
-            val storedBytes = if (manual) stored.toByteArray(Charsets.UTF_8).size else 0
-            if (manual && storedBytes > 2 * 1024 * 1024) return@use false
+            val storedBytes = if (largeRaw) measuredBytes
+                else if (manual) stored.toByteArray(Charsets.UTF_8).size.toLong() else 0L
+            if (manual && !largeRaw && storedBytes > 2L * 1024L * 1024L) return@use false
             val packed = NativeSnapshotVerifier.seal(raw, prefix, digest, envelope) ?: return@use false
             if (manual) {
-                if (packed.length >= storedBytes) return@use false
+                if (packed.length.toLong() >= storedBytes ||
+                    (largeRaw && storedBytes - packed.length < 4096L)) return@use false
                 val available = android.os.StatFs(requireNotNull(databaseFile.parent)).availableBytes
-                if (available < 64L * 1024L * 1024L + 8L * packed.length) throw StorageMaintenanceInsufficientSpace()
+                val writeBytes = if (largeRaw) measuredBytes else packed.length.toLong()
+                if (available < 64L * 1024L * 1024L + 8L * writeBytes) throw StorageMaintenanceInsufficientSpace()
             }
-            check(database.update(HISTORY_TABLE, ContentValues().apply {
+            val values = ContentValues().apply {
                 put("app_data_json", packed)
                 put("storage_encoding", 1)
-            }, "id = ? AND workspace_key = ?", arrayOf(id.toString(), workspaceKey)) == 1)
+            }
+            val updated = if (largeRaw) database.update(HISTORY_TABLE, values,
+                "id = ? AND workspace_key = ? AND storage_encoding = 0 AND sha256 = ? AND envelope_sha256 = ?",
+                arrayOf(id.toString(), workspaceKey, digest, envelope))
+            else database.update(HISTORY_TABLE, values, "id = ? AND workspace_key = ?", arrayOf(id.toString(), workspaceKey))
+            check(updated == 1)
             // Use the shared pinned payload reader directly; no later generator
             // should rewrite this method based on indentation or SQL text.
             val roundTrip = database.querySnapshotRows(HISTORY_TABLE, arrayOf("app_data_json"),
@@ -286,6 +322,9 @@ const MIGRATION: &str = r####"
                 check(it.moveToFirst()); it.getString(0)
             }
             check(roundTrip == packed) { "Compressed history write did not round-trip" }
+            if (largeRaw) check(NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 4 * 1024 * 1024) == raw) {
+                "Large history readback did not reproduce the original."
+            }
             true
         }
     }

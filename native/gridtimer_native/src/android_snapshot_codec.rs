@@ -328,6 +328,14 @@ fn clear_jni_exception(env: &mut JNIEnv<'_>) {
     }
 }
 
+// The persisted encoded frame is ASCII. Include its marker, Base64 and
+// authentication overhead when deciding whether it actually saves bytes.
+fn seal_for_storage(
+    raw: &[u8], prefix: &str, expected: &str, envelope: &str, supported: i32, key: &[u8],
+) -> Option<String> {
+    seal(raw, prefix, expected, envelope, supported, key).filter(|packed| packed.len() < raw.len())
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_nativeSeal(
     mut env: JNIEnv,
@@ -345,7 +353,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
         let expected = env.get_string(&expected).map(String::from).ok()?;
         let envelope = env.get_string(&envelope).map(String::from).ok()?;
         let key = env.convert_byte_array(&key).ok()?;
-        let packed = seal(
+        let packed = seal_for_storage(
             raw.as_bytes(),
             &prefix,
             &expected,
@@ -461,6 +469,50 @@ mod tests {
         let (packed, _, _, _) = fixture(raw.as_bytes());
         assert!(decode_bounded(&packed, 15, raw.len() - 1).is_none());
         assert_eq!(decode_bounded(&packed, 15, raw.len()).as_deref(), Some(raw.as_str()));
+    }
+
+    #[test]
+    fn android_storage_does_not_expand_an_incompressible_raw_snapshot() {
+        let mut state = 0x7112_ab3d_u32;
+        let noise: String = (0..16384).map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            const PRINTABLE: &[u8] = b"!#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+            PRINTABLE[state as usize % PRINTABLE.len()] as char
+        }).collect();
+        let raw = format!(r#"{{"schemaVersion":15,"notes":[],"noise":"{noise}"}}"#);
+        let (prefix, expected, envelope) = metadata(raw.as_bytes(), 15);
+        let expanded = seal(raw.as_bytes(), &prefix, &expected, &envelope, 15, &KEY).unwrap();
+        assert!(expanded.len() >= raw.len(), "{} vs {}", expanded.len(), raw.len());
+        assert!(seal_for_storage(raw.as_bytes(), &prefix, &expected, &envelope, 15, &KEY).is_none());
+        assert_eq!(decode(&expanded, &KEY, 15).as_deref(), Some(raw.as_str()));
+        let raw = format!(r#"{{"schemaVersion":15,"notes":[],"text":"{}"}}"#, "保留附件和可恢复版本".repeat(800));
+        let (prefix, expected, envelope) = metadata(raw.as_bytes(), 15);
+        let effective = seal_for_storage(raw.as_bytes(), &prefix, &expected, &envelope, 15, &KEY).unwrap();
+        assert!(effective.len() < raw.len());
+        assert_eq!(decode(&effective, &[], 15).as_deref(), Some(raw.as_str()));
+        assert!(seal_for_storage(raw.as_bytes(), &prefix, &expected, &"0".repeat(64), 15, &KEY).is_none());
+    }
+
+    #[test]
+    fn sealed_v1_reads_large_manual_history_without_a_marker_or_key() {
+        const MIB: usize = 1024 * 1024;
+        for wanted in [2 * MIB + 1, 4 * MIB] {
+            let start = r#"{"schemaVersion":15,"notes":[],"padding":""#;
+            let end = r#""}"#;
+            let available = wanted - start.len() - end.len();
+            let raw = format!("{start}{}{}{end}", "汉".repeat(available / 3), "x".repeat(available % 3));
+            assert_eq!(raw.len(), wanted);
+            let (packed, prefix, digest, envelope) = fixture(raw.as_bytes());
+            assert!(packed.len() + 4096 < wanted);
+            assert!(verify(packed.as_bytes(), &prefix, &digest, &envelope, 15, &KEY));
+            assert!(decode_bounded(&packed, 15, wanted - 1).is_none());
+            assert_eq!(decode(&packed, &[], 15).as_deref(), Some(raw.as_str()));
+            assert_eq!(decode_bounded(&packed, 15, 4 * MIB).as_deref(), Some(raw.as_str()));
+            let wrong_owner = prefix.replace("owner", "someone-else");
+            assert!(!verify(packed.as_bytes(), &wrong_owner, &digest, &envelope, 15, &KEY));
+        }
     }
 
     #[test]

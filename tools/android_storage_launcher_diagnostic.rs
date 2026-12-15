@@ -1,9 +1,6 @@
 //! Supplemental, read-only evidence after the storage-growth prelaunch fails.
 //! It cannot change the original error, readiness loop, or measured workload.
-use super::android_launcher_ready;
-#[allow(dead_code)]
-#[path = "android_board_adb.rs"]
-mod android_board_adb;
+use super::{android_board_adb, android_launcher_ready};
 use std::{env, fmt::Write as _, fs::OpenOptions, io::Write as _, path::Path, time::{Duration, Instant}};
 
 const TOTAL: Duration = Duration::from_secs(12);

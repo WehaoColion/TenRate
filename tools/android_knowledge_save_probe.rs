@@ -175,6 +175,8 @@ fn elements(xml: &str) -> Vec<Node> {
     }).collect()
 }
 mod android_fresh_hierarchy;
+#[allow(dead_code)]
+mod android_board_adb;
 mod android_launcher_overlay;
 mod android_launcher_ready;
 mod android_storage_launcher_diagnostic;
@@ -1221,6 +1223,95 @@ fn sticky_export_newlines(evidence: &Path) -> Result<String, String> {
     Ok(format!("PASS: real sticky PNG preserves six authored rows and blank-line spacing, measured row gaps {gaps:?} px after durable version creation and restart."))
 }
 
+// The editor omits SimpleNoteVersionBar while the IME inset is nonzero.
+// Require the real first-version control AND a hidden IME, never a previous
+// hierarchy, approximate text match, or the placeholder on an empty field.
+fn blank_version_action(xml: &str, title: &str, ime: &str) -> Result<Node, &'static str> {
+    let nodes = visible_app_nodes(xml);
+    let mut fields: Vec<_> = nodes.iter().filter(|n| n.class_name.ends_with("EditText")).collect();
+    fields.sort_by_key(|n| n.bounds[1]);
+    let [heading, body] = fields.as_slice() else { return Err("editor-fields"); };
+    if !heading.enabled || heading.label != title || heading.bounds[3] > body.bounds[1] {
+        return Err("fixture-title");
+    }
+    if !body.enabled || body.label.replace("&#10;", "\n").replace("&#xA;", "\n")
+        .replace("&#xa;", "\n").as_bytes() != b"\n\n\n" {
+        return Err("body-not-0A0A0A");
+    }
+    // Accept exactly one positive hidden-state receipt. Missing or conflicting
+    // state cannot be inferred from a missing keyboard accessibility node.
+    if ime.trim() != "mInputShown=false" { return Err("ime-not-proven-hidden"); }
+    let header = unique_label(&nodes, &["第 1 版", "Version 1"]).ok_or("first-version")?;
+    let action = enabled_control(&nodes, &["下一个版本", "Next version"]).ok_or("enabled-next-version")?;
+    if !header.enabled || header.bounds[3] > action.bounds[1] || action.bounds[3] > heading.bounds[1] {
+        return Err("version-bar-layout");
+    }
+    Ok(action.clone())
+}
+
+fn await_blank_version(evidence: &Path, title: &str) -> Result<Node, String> {
+    use std::time::Instant;
+    const GRACE: Duration = Duration::from_millis(200);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(8);
+    let read = |args: &[&str]| {
+        let remaining = deadline.saturating_duration_since(Instant::now()).checked_sub(GRACE)
+            .filter(|span| !span.is_zero()).ok_or("Blank-body pre-tap deadline reached")?;
+        let out = android_board_adb::output_with_limits("blank-body pre-tap", args, remaining, GRACE)?;
+        String::from_utf8(out.stdout).map_err(|_| "Invalid blank-body observation".to_owned())
+    };
+    // Only observe after the single Back. Never replay a key, swipe, or tap.
+    let mut trace = String::new();
+    sleep(Duration::from_millis(600));
+    while Instant::now() < deadline {
+        let xml = android_fresh_hierarchy::fresh_hierarchy_while(read, "/sdcard/knowledge_appearance.xml",
+            6, |error| !android_board_adb::is_terminal(error)
+                && deadline.saturating_duration_since(Instant::now()) > Duration::from_millis(800))?;
+        let ime = read(&["shell", "dumpsys input_method | grep '^[[:space:]]*mInputShown='"])?;
+        let action = blank_version_action(&xml, title, &ime);
+        let state = match ime.trim() {
+            "mInputShown=false" => "hidden", "mInputShown=true" => "shown", _ => "unknown",
+        };
+        trace.push_str(&format!("elapsed_ms={} ime={state} check={}\n", start.elapsed().as_millis(),
+            action.as_ref().err().copied().unwrap_or("exact-0A0A0A-enabled-v1")));
+        fs::write(evidence.join("blank_body_pre_tap.txt"), &trace).map_err(|e| e.to_string())?;
+        if let Ok(action) = action {
+            fs::write(evidence.join("blank_body_pre_tap.xml"), xml).map_err(|e| e.to_string())?;
+            if Instant::now() < deadline { return Ok(action); }
+            break;
+        }
+        sleep(Duration::from_millis(150).min(deadline.saturating_duration_since(Instant::now())));
+    }
+    Err("Blank-body version create action unavailable before pre-tap deadline".into())
+}
+
+#[cfg(test)]
+#[test]
+fn blank_version_requires_same_frame_exact_input_hidden_ime_and_first_control() {
+    let title = "7391804025006011";
+    let hidden = "      mInputShown=false\r\n";
+    let fields = format!(r#"<node package="{PACKAGE}" class="android.widget.EditText" enabled="true" text="{title}" bounds="[79,845][1001,971]"/>
+        <node package="{PACKAGE}" class="android.widget.EditText" enabled="true" text="&#10;&#10;&#10;" bounds="[79,1026][1001,1321]"/>"#);
+    let bar = format!(r#"<node package="{PACKAGE}" enabled="true" text="第 1 版" bounds="[69,490][189,546]"/>
+        <node package="{PACKAGE}" clickable="true" enabled="true" bounds="[69,624][1011,761]">
+        <node package="{PACKAGE}" enabled="true" text="下一个版本" bounds="[479,667][665,719]"/></node>"#);
+    // API 36 job 152121026560: exact body but no version bar while IME open.
+    assert!(blank_version_action(&fields, title, "mInputShown=true").is_err());
+    assert!(blank_version_action(&fields, title, hidden).is_err());
+    let ready = format!("{bar}{fields}");
+    assert_eq!(blank_version_action(&ready, title, hidden).unwrap().bounds, [479,667,665,719]);
+    for ime in ["", "mInputShown=true", "mInputShown=false\nmInputShown=true", "mInputShown=false?"] {
+        assert!(blank_version_action(&ready, title, ime).is_err());
+    }
+    for xml in [
+        ready.replace(title, STICKY_TITLE), ready.replacen("&#10;", "", 1),
+        ready.replacen("&#10;", " &#10;", 1), ready.replacen("&#10;", "&#13;&#10;", 1),
+        ready.replace("第 1 版", "版本 2 / 2"), ready.replace("下一个版本", "基于此版本创建新版本"),
+        ready.replace(r#"clickable="true" enabled="true""#, r#"clickable="true" enabled="false""#),
+        ready.replace(PACKAGE, "other"), format!("{bar}{ready}"), format!("{ready}{fields}"),
+    ] { assert!(blank_version_action(&xml, title, hidden).is_err()); }
+}
+
 // A titled sticky note containing only Enter presses is a real persisted
 // note, not an empty abandoned draft. Verify both versions byte-for-byte.
 fn sticky_blank_body(root: &Path) -> Result<(), String> {
@@ -1243,8 +1334,7 @@ fn sticky_blank_body(root: &Path) -> Result<(), String> {
     tap(&body)?;
     for _ in 0..3 { cmd(&["shell","input","keyevent","KEYCODE_ENTER"])?; }
     cmd(&["shell","input","keyevent","4"])?;
-    sleep(Duration::from_millis(600));
-    let action = find(&["下一个版本","Next version"])?.ok_or("Blank-body version create action unavailable")?;
+    let action = await_blank_version(&evidence, TITLE)?;
     let query = format!(
         "SELECT count(*) FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n \
          WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{TITLE}' \
