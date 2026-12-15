@@ -3409,6 +3409,33 @@ impl SqliteServerStore {
                 "committed sync response exceeds deduplication limit".into(),
             ));
         }
+        // The request timestamp predates merging and any CAS retries. A delayed
+        // writer can be older than every retained row. Reserve one slot and the
+        // exact final UTF-8 bytes before inserting, so neither eviction pass
+        // can discard the receipt it is about to acknowledge. All changes are
+        // still covered by the snapshot transaction, including any eviction.
+        let receipt_bytes = response_json.len() as i64;
+        if receipt_bytes > max_response_bytes_per_user {
+            return Err(StoreError::Integrity(
+                "committed sync response exceeds deduplication budget".into(),
+            ));
+        }
+        transaction.execute(
+            "DELETE FROM request_dedup \
+             WHERE user_id = ?1 \
+               AND request_id NOT IN ( \
+                   SELECT request_id FROM request_dedup \
+                   WHERE user_id = ?1 \
+                   ORDER BY created_at_epoch_millis DESC, rowid DESC \
+                   LIMIT ?2 \
+               )",
+            params![user_id, max_receipts_per_user - 1],
+        )?;
+        prune_request_dedup_bytes_for_user(
+            &transaction,
+            user_id,
+            max_response_bytes_per_user - receipt_bytes,
+        )?;
         transaction.execute(
             "INSERT INTO request_dedup(
                  request_id, user_id, request_fingerprint, response_json, account_revision,
@@ -3423,18 +3450,6 @@ impl SqliteServerStore {
                 now_epoch_millis
             ],
         )?;
-        transaction.execute(
-            "DELETE FROM request_dedup \
-             WHERE user_id = ?1 \
-               AND request_id NOT IN ( \
-                   SELECT request_id FROM request_dedup \
-                   WHERE user_id = ?1 \
-                   ORDER BY created_at_epoch_millis DESC, rowid DESC \
-                   LIMIT ?2 \
-               )",
-            params![user_id, max_receipts_per_user],
-        )?;
-        prune_request_dedup_bytes_for_user(&transaction, user_id, max_response_bytes_per_user)?;
         activate_pending_token_in_transaction(&transaction, user_id, pending_activation)?;
         privacy_journal::commit(transaction)?;
         Ok(SyncRequestOutcome::Applied(SyncRequestReceipt {
@@ -16559,6 +16574,140 @@ mod tests {
             .unwrap();
         assert_eq!(response.len() as i64, stored_bytes);
         assert!(response.len() < REQUEST_DEDUP_MAX_RESPONSE_BYTES);
+    }
+
+    const DELAYED_RECEIPT: &str = r#"{"ok":true,"message":"已同步"}"#;
+
+    fn assert_delayed_receipt_survives_restart(rows: i64, bytes: i64) {
+        let directory = TestDirectory::new("delayed_receipt");
+        let store = open_empty(&directory);
+        store
+            .create_user(new_user("user-a", "a@example.test"))
+            .unwrap();
+        // Request time is sampled before the merge. Two later requests
+        // finish while the earlier one is still preparing its snapshot.
+        for time in [2_000, 3_000] {
+            store
+                .apply_sync_request_with_limits(
+                    "user-a",
+                    &format!("quick-{time}"),
+                    "{}",
+                    0,
+                    "{}",
+                    DELAYED_RECEIPT,
+                    time,
+                    rows,
+                    bytes,
+                )
+                .unwrap();
+        }
+        let change = r#"{"slots":[{"id":1,"accumulatedMillis":5000}]}"#;
+        let SyncRequestOutcome::Applied(receipt) = store
+            .apply_sync_request_with_limits(
+                "user-a",
+                "delayed",
+                change,
+                0,
+                change,
+                DELAYED_RECEIPT,
+                1_000,
+                rows,
+                bytes,
+            )
+            .unwrap()
+        else {
+            panic!("the first delivery must commit");
+        };
+        let account = store.read_account("user-a").unwrap();
+        assert_eq!(1, account.revision);
+        let history = store.snapshot_history_count("user-a").unwrap();
+        drop(store);
+
+        // Lose the response, reopen the database, and resend the same operation.
+        let reopened = open_empty(&directory);
+        let retry = reopened
+            .apply_sync_request_with_limits(
+                "user-a", "delayed", change, 1, change, "{}", 4_000, rows, bytes,
+            )
+            .unwrap();
+        assert_eq!(SyncRequestOutcome::Replayed(receipt), retry);
+        assert_eq!(account, reopened.read_account("user-a").unwrap());
+        assert_eq!(history, reopened.snapshot_history_count("user-a").unwrap());
+        let retained: (String, i64) = reopened
+            .open_connection(false)
+            .unwrap()
+            .query_row(
+                "SELECT group_concat(request_id, ',' ORDER BY request_id),
+                        SUM(length(CAST(response_json AS BLOB)))
+                 FROM request_dedup WHERE user_id='user-a'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!("delayed,quick-3000", retained.0);
+        assert!(retained.1 <= bytes);
+        reopened.validate_integrity().unwrap();
+    }
+
+    #[test]
+    fn delayed_receipt_survives_count_pressure_and_restart() {
+        assert_delayed_receipt_survives_restart(2, REQUEST_DEDUP_MAX_TOTAL_BYTES_PER_USER);
+    }
+
+    #[test]
+    fn delayed_receipt_survives_byte_pressure_and_restart() {
+        assert_delayed_receipt_survives_restart(
+            REQUEST_DEDUP_MAX_PER_USER,
+            2 * DELAYED_RECEIPT.len() as i64,
+        );
+    }
+
+    #[test]
+    fn delayed_receipt_insert_failure_preserves_previous_receipt_and_snapshot() {
+        let directory = TestDirectory::new("delayed_receipt_rollback");
+        let store = open_empty(&directory);
+        store
+            .create_user(new_user("user-a", "a@example.test"))
+            .unwrap();
+        store
+            .apply_sync_request("user-a", "old", "{}", 0, "{}", DELAYED_RECEIPT, 2_000)
+            .unwrap();
+        let before = store.read_account("user-a").unwrap();
+        let history = store.snapshot_history_count("user-a").unwrap();
+        let attempted = |budget| {
+            store.apply_sync_request_with_limits(
+                "user-a",
+                "delayed",
+                "{}",
+                0,
+                r#"{"value":1}"#,
+                DELAYED_RECEIPT,
+                1_000,
+                1,
+                budget,
+            )
+        };
+        let bytes = DELAYED_RECEIPT.len() as i64;
+        assert!(matches!(
+            attempted(bytes - 1),
+            Err(StoreError::Integrity(reason)) if reason.contains("deduplication budget")
+        ));
+        store
+            .open_connection(false)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_receipt BEFORE INSERT ON request_dedup
+                 BEGIN SELECT RAISE(ABORT, 'injected receipt failure'); END;",
+            )
+            .unwrap();
+        let error = attempted(bytes).unwrap_err();
+        assert!(error.to_string().contains("injected receipt failure"));
+        assert_eq!(before, store.read_account("user-a").unwrap());
+        assert_eq!(history, store.snapshot_history_count("user-a").unwrap());
+        assert!(matches!(
+            store.apply_sync_request("user-a", "old", "{}", 0, "{}", "{}", 3_000),
+            Ok(SyncRequestOutcome::Replayed(receipt)) if receipt.response_json == DELAYED_RECEIPT
+        ));
     }
 
     #[test]
