@@ -55864,6 +55864,28 @@ private data class SmartisanNoteDraft(
 
 private const val SMARTISAN_NOTE_EDIT_HISTORY_LIMIT = 60
 
+// BasicTextField compares processor results with its last composed value.
+// Within that projection an IME finish can publish the same digit edit again,
+// after a physical Enter updated only our live value. Ignore just that echo.
+internal class StickyEnterFrame {
+    private var lastFieldEdit: TextFieldValue? = null
+    private var pendingTail: TextFieldValue? = null
+
+    fun appliedEnter(before: TextFieldValue, after: TextFieldValue) {
+        pendingTail = if (before === pendingTail ||
+            (before == lastFieldEdit && before.composition == null &&
+                before.selection.collapsed && before.selection.end == before.text.length)
+        ) after else null
+    }
+
+    fun acceptFieldEdit(live: TextFieldValue, incoming: TextFieldValue): Boolean {
+        if (live === pendingTail && incoming == lastFieldEdit) return false
+        pendingTail = null
+        lastFieldEdit = incoming
+        return true
+    }
+}
+
 // The existing emulator-only audit keeps one editor-local observation, never
 // a field value, note identity or persistent counter. It only observes edits.
 private class StickyEnterObservation {
@@ -57455,6 +57477,12 @@ internal fun SmartisanNoteEditorContent(
                                     if (textChanged) journalLatestDraft(plainBodyOverride = safeValue.text)
                                 }
                             }
+                            // A new projection resets the guard. After recomposition even a
+                            // deletion back to the identical pre-Enter value is a real edit.
+                            val enterFrame = remember(bodyFieldState, bodyFieldValue) { StickyEnterFrame() }
+                            val acceptFieldEdit: (TextFieldValue) -> Unit = { updated ->
+                                if (enterFrame.acceptFieldEdit(bodyFieldState.value, updated)) acceptBodyEdit(updated)
+                            }
                             val handlePhysicalEnter: (androidx.compose.ui.input.key.KeyEvent, String) -> Boolean = enter@ { event, route ->
                                 val key = event.nativeKeyEvent
                                 if (key.keyCode != android.view.KeyEvent.KEYCODE_ENTER ||
@@ -57474,8 +57502,9 @@ internal fun SmartisanNoteEditorContent(
                                 if (cursor < 0) return@enter false
                                 val proposed = live.text.replaceRange(live.selection.min, live.selection.max, "\n")
                                 acceptBodyEdit(TextFieldValue(proposed, TextRange(cursor)))
+                                val after = bodyFieldState.value
+                                enterFrame.appliedEnter(live, after)
                                 if (sequence != null) {
-                                    val after = bodyFieldState.value
                                     audit.applied(sequence, android.os.SystemClock.uptimeMillis())
                                     android.util.Log.i("NoteSaveLatency", "phase=sticky_enter_applied seq=$sequence " +
                                         "proposed_utf16=${proposed.length} model_utf16=${after.text.length} " +
@@ -57486,12 +57515,12 @@ internal fun SmartisanNoteEditorContent(
                             BasicTextField(
                             value = bodyFieldValue,
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),
-                            onValueChange = if (stickyEnterObservation == null) acceptBodyEdit else { updated ->
+                            onValueChange = if (stickyEnterObservation == null) acceptFieldEdit else { updated ->
                                 val sequence = stickyEnterObservation.nextCallback(android.os.SystemClock.uptimeMillis()) {
                                     updated.text != bodyFieldState.value.text
                                 }
                                 val beforeLength = sequence?.let { bodyFieldState.value.text.length }
-                                acceptBodyEdit(updated)
+                                acceptFieldEdit(updated)
                                 if (sequence != null) {
                                     android.util.Log.i("NoteSaveLatency", "phase=sticky_enter_callback seq=$sequence " +
                                         "before_utf16=$beforeLength incoming_utf16=${updated.text.length} " +

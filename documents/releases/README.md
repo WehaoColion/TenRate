@@ -1,3 +1,5 @@
+[Android 3.0.3.94 修复便签末尾换行被覆盖](android/release_notes_v3.0.3.94.md)。
+
 [Android 3.0.3.93 减少计时卡片重复判定](android/release_notes_v3.0.3.93.md)。
 
 [Android 3.0.3.92 减少历史认证元数据分配](android/release_notes_v3.0.3.92.md)。

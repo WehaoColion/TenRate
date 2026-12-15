@@ -249,6 +249,46 @@ class TenfoldEditingTest {
             keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
     }
 
+    @Test fun pendingStickyEnterIgnoresOnlyTheSameProcessorResultBeforeProjection() {
+        val prefix = "1".repeat(206)
+        val composed = TextFieldValue(prefix, TextRange(206))
+        val processor = androidx.compose.ui.text.input.EditProcessor()
+        processor.reset(composed, null)
+        val frame = StickyEnterFrame()
+        val digit = processor.apply(listOf(androidx.compose.ui.text.input.CommitTextCommand("0", 1)))
+        assertTrue(frame.acceptFieldEdit(composed, digit))
+        val entered = TextFieldValue(digit.text + "\n", TextRange(208))
+        frame.appliedEnter(digit, entered)
+        val echo = processor.apply(listOf(androidx.compose.ui.text.input.FinishComposingTextCommand()))
+        // BasicTextField compares with the last composed value, not the newer app value.
+        assertNotEquals(composed, echo)
+        assertEquals(digit, echo)
+        assertFalse(frame.acceptFieldEdit(entered, echo))
+        val repeated = TextFieldValue(entered.text + "\n", TextRange(209))
+        frame.appliedEnter(entered, repeated)
+        assertFalse(frame.acceptFieldEdit(repeated, echo))
+        processor.reset(entered, null)
+        val deleted = processor.apply(listOf(androidx.compose.ui.text.input.DeleteSurroundingTextCommand(1, 0)))
+        assertEquals(echo, deleted)
+        assertTrue(StickyEnterFrame().acceptFieldEdit(entered, deleted))
+    }
+
+    @Test fun stickyEnterPreservesDistinctEditsCompositionSelectionAndInterveningChanges() {
+        val digit = TextFieldValue("甲🙂0", TextRange(4))
+        val entered = TextFieldValue(digit.text + "\n", TextRange(5))
+        fun pending(before: TextFieldValue = digit) = StickyEnterFrame().also {
+            assertTrue(it.acceptFieldEdit(TextFieldValue(""), before))
+            it.appliedEnter(before, entered)
+        }
+        assertTrue(pending().acceptFieldEdit(entered, digit.copy(selection = TextRange(0))))
+        assertTrue(pending().acceptFieldEdit(entered, digit.copy(composition = TextRange(0, 1))))
+        assertTrue(pending().acceptFieldEdit(entered, TextFieldValue("甲🙂1", TextRange(4))))
+        assertTrue(pending().acceptFieldEdit(entered.copy(selection = TextRange(0)), digit))
+        val selected = digit.copy(selection = TextRange(3, 1))
+        assertTrue(pending(selected).acceptFieldEdit(entered, selected))
+        assertTrue(StickyEnterFrame().acceptFieldEdit(entered, digit))
+    }
+
     @Test fun onlyAnOpaqueSettledNotebookCanCoverTheHomeBackdrop() {
         fun covered(settled: Boolean = true, background: Float = 1f, scale: Float = 1f,
             alpha: Float = 1f, lift: Float = 0f, radius: Int = 0) =
