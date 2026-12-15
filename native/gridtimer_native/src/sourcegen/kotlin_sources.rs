@@ -20803,7 +20803,7 @@ class TimerRepository(context: Context) {
             return FinanceRestoreResult(durableCommitted = false)
         }
         val importedProfile = backup.sanitized()
-        val importedJson = runCatching { json.encodeToString(importedProfile) }.getOrNull()
+        val importedJson = runCatching { strictPersistedJson.encodeToString(importedProfile) }.getOrNull()
             ?: return FinanceRestoreResult(durableCommitted = false)
         var retryPersist = false
         val result = withContext(NonCancellable) { writeMutex.withLock {
@@ -61787,7 +61787,12 @@ mod tests {
         assert!(repository.contains("mergeFinanceDayLedger(localLedger, remoteLedger"));
         assert!(bridge.contains("fun mergeFinanceProfileAppDataJson("));
         assert!(bridge.contains("nativeMergeFinanceProfileAppDataJson("));
-        assert!(repository.contains("suspend fun restoreFinanceProfileSafely("));
+        let restore = repository.split_once("    suspend fun restoreFinanceProfileSafely(")
+            .unwrap().1.split_once("    suspend fun updateSyncServerUrl(").unwrap().0;
+        assert!(restore.contains("strictPersistedJson.encodeToString(importedProfile)"));
+        assert!(restore.contains("appDataJson = strictPersistedJson.encodeToString(current)"));
+        assert!(restore.contains("profileJson = importedJson"));
+        assert!(!restore.contains("json.encodeToString(importedProfile)"));
         assert!(repository.contains("withContext(NonCancellable)"));
         assert!(repository.contains("AtomicFileStore.writeText(outputFile, encodedBackup)"));
         assert!(repository.contains("activeWorkspaceKey != expectedWorkspaceKey"));
