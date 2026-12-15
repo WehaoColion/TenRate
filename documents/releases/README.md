@@ -1,3 +1,5 @@
+[Android 3.0.3.84 减少知识搜索对正文的重复处理](android/release_notes_v3.0.3.84.md)。
+
 [Android 3.0.3.83 减少笔记预览的重复扫描](android/release_notes_v3.0.3.83.md)。
 
 [Android 3.0.3.82 减少知识移动目标的重复检查](android/release_notes_v3.0.3.82.md)。
