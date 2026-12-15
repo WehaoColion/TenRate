@@ -1143,6 +1143,11 @@ mod tests {
             assert!(!handler.contains("repeatCount"));
             assert!(handler.contains("EmulatorNumericInputAudit.enabled"));
             assert_eq!(handler.matches("acceptBodyEdit(TextFieldValue(").count(), 1);
+            assert!(sticky.contains("remember(bodyFieldState, bodyFieldValue) { StickyEnterFrame() }"));
+            assert!(sticky.contains("if (enterFrame.acceptFieldEdit(bodyFieldState.value, updated)) acceptBodyEdit(updated)"));
+            assert!(handler.contains("enterFrame.appliedEnter(live, after)"));
+            assert!(body.contains("onValueChange = if (stickyEnterObservation == null) acceptFieldEdit else"));
+            assert!(body.contains("acceptFieldEdit(updated)"));
             let before_ime = body.find(r#".onPreInterceptKeyBeforeSoftKeyboard { handlePhysicalEnter(it, "pre_ime") }"#).unwrap();
             let fallback = body.find(r#".onPreviewKeyEvent { handlePhysicalEnter(it, "post_ime") }"#).unwrap();
             assert_eq!(body.matches("handlePhysicalEnter(it, ").count(), 2);
