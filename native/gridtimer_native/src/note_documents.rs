@@ -65,20 +65,17 @@ pub fn build_note_document_text_digest(
     excluded_text: &str,
 ) -> NoteDocumentTextDigest {
     let excluded = non_empty_trimmed(excluded_text);
+    let eligible = |line: &str| excluded.is_none_or(|value| value != line);
     let suggested_title = input
-        .text_preview_lines(false, false)
-        .into_iter()
-        .next()
+        .first_text_preview_line(false, false, |_| true)
         .or_else(|| input.non_text_summaries(false).into_iter().next());
     let suggested_preview = input
-        .text_preview_lines(true, skip_leading_title_line)
-        .into_iter()
-        .find(|line| excluded.map(|value| value != line.as_str()).unwrap_or(true))
+        .first_text_preview_line(true, skip_leading_title_line, eligible)
         .or_else(|| {
             input
                 .non_text_summaries(true)
                 .into_iter()
-                .find(|line| excluded.map(|value| value != line.as_str()).unwrap_or(true))
+                .find(|line| eligible(line))
         });
     let plain_text = input.plain_text(preserve_structure);
     let searchable_text = input.searchable_text();
@@ -104,41 +101,46 @@ impl NoteDocumentTextInput {
         }
     }
 
-    fn text_preview_lines(
+    fn first_text_preview_line(
         &self,
         preserve_structure: bool,
         skip_leading_title_line: bool,
-    ) -> Vec<String> {
-        if let Some(rich_text) = self.rich_text_plain_text_or_null() {
-            return rich_text
+        mut eligible: impl FnMut(&str) -> bool,
+    ) -> Option<String> {
+        if self.rich_text_enabled && !self.rich_text_plain_text.trim().is_empty() {
+            // Rich notes keep their existing behavior: no leading-line skip.
+            return self.rich_text_plain_text
                 .lines()
                 .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(ToOwned::to_owned)
-                .collect();
+                .find(|line| !line.is_empty() && eligible(line))
+                .map(ToOwned::to_owned);
         }
 
         let mut skipped_leading = !skip_leading_title_line;
-        let mut lines = Vec::new();
         for block in self
             .blocks
             .iter()
             .filter(|block| block.type_code == BLOCK_TYPE_TEXT)
         {
-            for raw_line in normalize_newlines(&block.text).lines() {
+            // lines() recognizes CRLF; the per-line trim also removes any CR
+            // still at a line edge. There is no need to copy the entire block.
+            for raw_line in block.text.lines() {
                 if !skipped_leading && !display_note_line(raw_line, false).trim().is_empty() {
                     skipped_leading = true;
                     continue;
                 }
-                let display = display_note_line(raw_line, preserve_structure)
-                    .trim()
-                    .to_string();
-                if !display.is_empty() {
-                    lines.push(display);
+                let display = display_note_line(raw_line, preserve_structure);
+                let trimmed = display.trim();
+                if !trimmed.is_empty() && eligible(trimmed) {
+                    return Some(if trimmed.len() == display.len() {
+                        display
+                    } else {
+                        trimmed.to_owned()
+                    });
                 }
             }
         }
-        lines
+        None
     }
 
     fn non_text_summaries(&self, preserve_structure: bool) -> Vec<String> {
@@ -521,6 +523,115 @@ mod tests {
         assert!(digest.plain_text.contains("图片 screen"));
         assert!(digest.searchable_text.contains("work 123"));
         assert!(digest.searchable_text.contains("OUTGOING"));
+    }
+
+    #[test]
+    fn preview_short_circuit_matches_full_legacy_digest() {
+        // Reference the previous all-lines construction and selection order.
+        fn preview_lines(input: &NoteDocumentTextInput, preserve: bool, skip: bool) -> Vec<String> {
+            if let Some(rich) = input.rich_text_plain_text_or_null() {
+                return rich.lines().map(str::trim).filter(|line| !line.is_empty())
+                    .map(ToOwned::to_owned).collect();
+            }
+            let mut skipped = !skip;
+            let mut result = Vec::new();
+            for block in input.blocks.iter().filter(|block| block.type_code == BLOCK_TYPE_TEXT) {
+                for raw in super::normalize_newlines(&block.text).lines() {
+                    if !skipped && !display_note_line(raw, false).trim().is_empty() {
+                        skipped = true;
+                        continue;
+                    }
+                    let rendered = display_note_line(raw, preserve).trim().to_owned();
+                    if !rendered.is_empty() { result.push(rendered); }
+                }
+            }
+            result
+        }
+        fn legacy(input: &NoteDocumentTextInput, preserve: bool, skip: bool, excluded: &str) -> super::NoteDocumentTextDigest {
+            let allowed = |line: &String| super::non_empty_trimmed(excluded).is_none_or(|excluded| excluded != line);
+            super::NoteDocumentTextDigest {
+                suggested_title: preview_lines(input, false, false).into_iter().next()
+                    .or_else(|| input.non_text_summaries(false).into_iter().next()),
+                suggested_preview: preview_lines(input, true, skip).into_iter().find(allowed)
+                    .or_else(|| input.non_text_summaries(true).into_iter().find(allowed)),
+                plain_text: input.plain_text(preserve),
+                searchable_text: input.searchable_text(),
+            }
+        }
+
+        let cases = ["", "\r\r\n\r\n\u{2003}", "  标题\r\r\n  正文🙂\r内\n\u{a0}",
+            "# 标题\r\n** **\r\n- [X] 完成\n> 文字", "同一预览\n同一预览\n新内容",
+            "[**居中**]\n【居中】 \n- [ ] 后续", "é\u{2028}正文\r\n\0尾"];
+        for rich_enabled in [false, true] {
+            for rich in cases {
+                for a in cases {
+                    for b in cases {
+                        let input = NoteDocumentTextInput {
+                            rich_text_enabled: rich_enabled,
+                            rich_text_plain_text: rich.to_owned(),
+                            blocks: vec![
+                                NoteBlockTextInput { text: a.to_owned(), ..NoteBlockTextInput::empty_with_type(BLOCK_TYPE_TEXT) },
+                                NoteBlockTextInput { caption: "相册🙂".into(), ..NoteBlockTextInput::empty_with_type(BLOCK_TYPE_IMAGE) },
+                                NoteBlockTextInput { contact_name: "同事".into(), first_contact_phone_number: "555-0100".into(), ..NoteBlockTextInput::empty_with_type(BLOCK_TYPE_CONTACT) },
+                                NoteBlockTextInput { text: b.to_owned(), ..NoteBlockTextInput::empty_with_type(BLOCK_TYPE_TEXT) },
+                                NoteBlockTextInput { call_contact_name: "访客".into(), ..NoteBlockTextInput::empty_with_type(BLOCK_TYPE_CALL) },
+                            ],
+                        };
+                        for preserve in [false, true] {
+                            for skip in [false, true] {
+                                for excluded in ["", " 同一预览 ", "\n标题\r\n", "图片 相册🙂"] {
+                                    assert_eq!(build_note_document_text_digest(&input, preserve, skip, excluded),
+                                        legacy(&input, preserve, skip, excluded));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let input = NoteDocumentTextInput {
+            rich_text_enabled: false,
+            rich_text_plain_text: String::new(),
+            blocks: vec![NoteBlockTextInput {
+                text: "标题\n同一预览\n下一条🙂\r\n正文内容".repeat(40_000),
+                ..NoteBlockTextInput::empty_with_type(BLOCK_TYPE_TEXT)
+            }],
+        };
+        assert_eq!(build_note_document_text_digest(&input, true, true, "同一预览"),
+            legacy(&input, true, true, "同一预览"));
+    }
+
+    #[test]
+    fn missing_preview_and_attachment_fallback_keep_distinct_verdicts() {
+        let mut input = NoteDocumentTextInput {
+            rich_text_enabled: true,
+            rich_text_plain_text: " \r\n\r\n".into(),
+            blocks: Vec::new(),
+        };
+        let empty = build_note_document_text_digest(&input, true, true, "");
+        assert_eq!(empty.suggested_title, None);
+        assert_eq!(empty.suggested_preview, None);
+        assert!(empty.plain_text.is_empty());
+        assert!(empty.searchable_text.is_empty());
+        input.blocks.push(NoteBlockTextInput {
+            text: "\r\n只留标题🙂\r\n只留标题🙂\r\n\n".into(),
+            ..NoteBlockTextInput::empty_with_type(BLOCK_TYPE_TEXT)
+        });
+        let repeated = build_note_document_text_digest(&input, true, true, " 只留标题🙂 ");
+        assert_eq!(repeated.suggested_title.as_deref(), Some("只留标题🙂"));
+        assert_eq!(repeated.suggested_preview, None);
+        input.blocks.push(NoteBlockTextInput {
+            caption: "旧版附件".into(),
+            ..NoteBlockTextInput::empty_with_type(BLOCK_TYPE_IMAGE)
+        });
+        input.blocks.push(NoteBlockTextInput {
+            contact_name: "阿明".into(),
+            ..NoteBlockTextInput::empty_with_type(BLOCK_TYPE_CONTACT)
+        });
+        let fallback = build_note_document_text_digest(&input, true, true, "只留标题🙂");
+        assert_eq!(fallback.suggested_title, repeated.suggested_title);
+        assert_eq!(fallback.suggested_preview.as_deref(), Some("图片 旧版附件"));
+        assert!(fallback.searchable_text.contains("阿明"));
     }
 
     #[test]
