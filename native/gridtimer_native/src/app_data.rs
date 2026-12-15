@@ -5057,7 +5057,7 @@ fn normalize_note_for_save(
     note.created_at_epoch_millis = created_at;
     note.updated_at_epoch_millis = mutation_revision;
     note.deleted_at_epoch_millis = deleted_at;
-    note.revisions = build_note_revisions(existing, &note, timestamp, mutation_revision);
+    note.revisions = build_note_revisions(existing, &mut note, timestamp, mutation_revision);
     Some(note)
 }
 
@@ -5086,7 +5086,7 @@ fn merge_note_attachments(
 
 fn build_note_revisions(
     previous: Option<&NoteEntry>,
-    next: &NoteEntry,
+    next: &mut NoteEntry,
     timestamp: i64,
     updated_at_epoch_millis: i64,
 ) -> Vec<NoteRevisionSnapshot> {
@@ -5096,27 +5096,24 @@ fn build_note_revisions(
     let snapshot = previous
         .filter(|_| should_capture)
         .map(|previous| previous.snapshot_for_history(timestamp.max(0), updated_at_epoch_millis));
-    let mut base = next.revisions.clone();
-    base = distinct_by_latest(
-        base,
+    // All capture decisions have already read the complete draft and its
+    // borrowed predecessor. The caller replaces its owned revisions here.
+    let mut base = distinct_by_latest(
+        std::mem::take(&mut next.revisions),
         |revision| revision.id.clone(),
         |revision| revision.updated_at_epoch_millis,
     );
     base.sort_by_key(|revision| Reverse(revision.captured_at_epoch_millis));
     if let Some(snapshot) = snapshot {
-        std::iter::once(snapshot.clone())
-            .chain(base.into_iter().filter(|revision| {
-                revision.id != snapshot.id
-                    && previous
-                        .map(|previous| {
-                            !revision.label.is_empty() || !revision.matches_note(previous)
-                        })
-                        .unwrap_or(true)
-            }))
-            .collect()
-    } else {
-        base
+        base.retain(|revision| {
+            revision.id != snapshot.id
+                && previous
+                    .map(|previous| !revision.label.is_empty() || !revision.matches_note(previous))
+                    .unwrap_or(true)
+        });
+        base.insert(0, snapshot);
     }
+    base
 }
 
 fn should_capture_revision(previous: &NoteEntry, next: &NoteEntry, timestamp: i64) -> bool {
@@ -7336,6 +7333,89 @@ mod tests {
         assert_eq!(1, note["revisions"].as_array().unwrap().len());
         assert_eq!("Old", note["revisions"][0]["title"]);
         assert_eq!("old", note["revisions"][0]["content"]);
+    }
+
+    #[test]
+    fn owned_revision_rebuild_preserves_capture_order_labels_and_exact_payloads() {
+        let mut prior: NoteEntry = serde_json::from_value(json!({
+            "id": "note-owned", "title": "旧标题🙂", "content": "旧正文",
+            "document": {"blocks": [
+                {"id": "body", "type": "TEXT", "text": "中文正文🙂"},
+                {"id": "photo", "type": "IMAGE", "attachmentId": "photo-1", "caption": "原始附件"}
+            ]},
+            "attachments": [{"id": "photo-1", "fileName": "fixture.png", "displayName": "原始附件",
+                "createdAtEpochMillis": 2, "updatedAtEpochMillis": 7}],
+            "createdAtEpochMillis": 10, "updatedAtEpochMillis": 20
+        }))
+        .unwrap();
+        prior.content = prior.resolved_document().storage_content();
+        let prior_bytes = serde_json::to_vec(&prior).unwrap();
+        let captured = prior.snapshot_for_history(100_000, 100_005);
+        let mut equivalent = prior.snapshot_for_history(90, 101);
+        equivalent.id = "equivalent".into();
+        assert!(equivalent.matches_note(&prior));
+        let named = NoteRevisionSnapshot {
+            id: "named".into(),
+            label: "手动保留".into(),
+            ..equivalent.clone()
+        };
+        let older_dup = NoteRevisionSnapshot {
+            id: "duplicate".into(),
+            title: "旧的重复项".into(),
+            captured_at_epoch_millis: 70,
+            ..equivalent.clone()
+        };
+        let latest_dup = NoteRevisionSnapshot {
+            title: "较新的重复项".into(),
+            captured_at_epoch_millis: 95,
+            updated_at_epoch_millis: 102,
+            ..older_dup.clone()
+        };
+        let tied_dup = NoteRevisionSnapshot {
+            title: "同修订值不覆盖".into(),
+            ..latest_dup.clone()
+        };
+        let tied_capture = NoteRevisionSnapshot {
+            id: "same-capture-time".into(),
+            title: "同捕获时间".into(),
+            ..equivalent.clone()
+        };
+        let shadow = NoteRevisionSnapshot {
+            label: "同一捕获 ID".into(),
+            ..captured.clone()
+        };
+        let named_body = named.document.blocks[0].text.as_ptr();
+        let expected = serde_json::to_vec(&[
+            captured,
+            latest_dup.clone(),
+            named.clone(),
+            tied_capture.clone(),
+        ])
+        .unwrap();
+        let mut draft = prior.clone();
+        draft.title = "新标题".into();
+        draft.revisions = vec![
+            named,
+            equivalent.clone(),
+            older_dup,
+            tied_capture.clone(),
+            latest_dup.clone(),
+            tied_dup,
+            shadow,
+        ];
+        let result = build_note_revisions(Some(&prior), &mut draft, 100_000, 100_005);
+        assert_eq!(serde_json::to_vec(&result).unwrap(), expected);
+        assert_eq!(result[2].document.blocks[0].text.as_ptr(), named_body);
+        assert!(draft.revisions.is_empty());
+        assert_eq!(serde_json::to_vec(&prior).unwrap(), prior_bytes);
+
+        // No content change: keep an unlabeled existing copy and apply the
+        // same retention/sort without creating or filtering a capture.
+        let mut unchanged = prior.clone();
+        unchanged.revisions = vec![equivalent.clone(), latest_dup.clone(), tied_capture.clone()];
+        let unchanged_result = build_note_revisions(Some(&prior), &mut unchanged, 100_000, 100_005);
+        assert_eq!(unchanged_result, vec![latest_dup, equivalent, tied_capture]);
+        assert_eq!(serde_json::to_vec(&prior).unwrap(), prior_bytes);
     }
 
     #[test]
