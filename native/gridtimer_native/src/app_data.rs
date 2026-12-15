@@ -1219,7 +1219,7 @@ struct MoneyEvidence {
     profile: Option<serde_json::Value>,
 }
 
-fn parse_app_data_for_mutation(raw: &str, now: i64) -> Option<AppData> {
+fn decode_app_data_for_mutation(raw: &str) -> Option<AppData> {
     let (mut data, unknown) = decode_workspace_tokens(raw)?;
     if data.schema_version > APP_DATA_SCHEMA_VERSION
         || (data.schema_version == APP_DATA_SCHEMA_VERSION && unknown)
@@ -1241,7 +1241,11 @@ fn parse_app_data_for_mutation(raw: &str, now: i64) -> Option<AppData> {
             crate::finance_precision_guard::validate_profile(&profile).ok()?;
         }
     }
-    let data = data.sanitized(now)?;
+    Some(data)
+}
+
+fn parse_app_data_for_mutation(raw: &str, now: i64) -> Option<AppData> {
+    let data = decode_app_data_for_mutation(raw)?.sanitized(now)?;
     serde_json::to_writer(std::io::sink(), &data).ok()?;
     Some(data)
 }
