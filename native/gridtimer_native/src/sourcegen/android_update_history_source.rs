@@ -217,6 +217,16 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.92",
+        updatedAt = "",
+        summary = "减少校验本地历史记录时的临时分配",
+        sections = listOf(
+            AndroidUpdateSection("历史记录", listOf(
+                "直接构造完全相同的认证输入，两种读取路径仍按原规则验证。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.91",
         updatedAt = "",
         summary = "修复知识目录移动被金额误判拦截及循环目录无法回根级",

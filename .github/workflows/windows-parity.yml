@@ -34,6 +34,20 @@ jobs:
         working-directory: native/gridtimer_native
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify Windows checkout ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          expected="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then expected="$PR_HEAD"; fi
+          actual="$(git rev-parse --verify HEAD)"
+          [[ "$expected" =~ ^[0-9a-f]{40}$ && "$actual" == "$expected" ]]
+          printf 'TENRATE_WINDOWS_SOURCE_SHA=%s\n' "$actual" >> "$GITHUB_ENV"
       - name: Configure stable Rust
         run: rustup update stable
       - name: Compile Windows client
@@ -69,7 +83,15 @@ jobs:
           TIMER_VISUAL_REVIEW_DIR: ${{ runner.temp }}\\tenrate-visual
           GALLIUM_DRIVER: llvmpipe
           LIBGL_ALWAYS_SOFTWARE: '1'
-        run: cargo test --locked --features desktop --bin timer_windows_client native_window_visual_review -- --ignored --nocapture
+        run: |
+          $receipt = Join-Path $env:TIMER_VISUAL_REVIEW_DIR 'finance_routes.json'
+          if (Test-Path -LiteralPath $receipt) { throw 'Stale finance route evidence' }
+          cargo test --locked --features desktop --bin timer_windows_client native_window_visual_review -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $routes = @(Get-Content -LiteralPath $receipt -Raw -Encoding utf8 -ErrorAction Stop | ConvertFrom-Json)
+          if ($routes.Count -ne 6 -or @($routes.pixelSha256 | Sort-Object -Unique).Count -ne 6) {
+            throw 'Missing or repeated finance route evidence'
+          }
       - name: Upload native Windows GUI screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -78,7 +100,8 @@ jobs:
           path: |
             ${{ runner.temp }}\\tenrate-visual\\*.png
             ${{ runner.temp }}\\tenrate-visual\\export_status.json
-          if-no-files-found: warn
+            ${{ runner.temp }}\\tenrate-visual\\finance_routes.json
+          if-no-files-found: error
           retention-days: 30
       - name: Test Windows client
         run: cargo test --locked --features desktop --bin timer_windows_client --no-fail-fast
@@ -95,6 +118,20 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify Windows checkout ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          expected="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then expected="$PR_HEAD"; fi
+          actual="$(git rev-parse --verify HEAD)"
+          [[ "$expected" =~ ^[0-9a-f]{40}$ && "$actual" == "$expected" ]]
+          printf 'TENRATE_WINDOWS_SOURCE_SHA=%s\n' "$actual" >> "$GITHUB_ENV"
       - name: Configure stable Rust and MSVC
         run: |
           rustup update stable
@@ -131,7 +168,7 @@ jobs:
           New-Item -ItemType Directory -Path $dist, $portable -Force | Out-Null
           Copy-Item $exe (Join-Path $portable 'timer_windows_client.exe')
           Copy-Item (Join-Path $root 'tools/windows_preview_README.txt') (Join-Path $portable 'README.txt')
-          "Version: 1.1.0.20`nCommit: $env:GITHUB_SHA`nBuild: unsigned Windows x64 preview" | Set-Content -LiteralPath (Join-Path $portable 'BUILD_INFO.txt') -Encoding utf8
+          "Version: 1.1.0.20`nCommit: $env:TENRATE_WINDOWS_SOURCE_SHA`nBuild: unsigned Windows x64 preview" | Set-Content -LiteralPath (Join-Path $portable 'BUILD_INFO.txt') -Encoding utf8
           $zip = Join-Path $dist 'TenRate_Windows_v1.1.0.20_preview_portable.zip'
           Compress-Archive -LiteralPath (Join-Path $portable 'timer_windows_client.exe'), (Join-Path $portable 'README.txt'), (Join-Path $portable 'BUILD_INFO.txt') -DestinationPath $zip
           $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
@@ -148,7 +185,7 @@ jobs:
             $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $([IO.Path]::GetFileName($file))" | Set-Content -LiteralPath ($file + '.sha256') -Encoding ascii
           }
-          "Windows 1.1.0.20 candidate setup and portable ZIP built from $env:GITHUB_SHA (unsigned; not installed or device-tested)." >> $env:GITHUB_STEP_SUMMARY
+          "Windows 1.1.0.20 candidate setup and portable ZIP built from $env:TENRATE_WINDOWS_SOURCE_SHA (unsigned; not installed or device-tested)." >> $env:GITHUB_STEP_SUMMARY
       - name: Upload Windows preview installers
         uses: actions/upload-artifact@v4
         with:

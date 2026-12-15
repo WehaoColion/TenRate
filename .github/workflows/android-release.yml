@@ -372,7 +372,11 @@ jobs:
           packages=(tenfold_v*.apk)
           test "${#packages[@]}" -eq 1
           tr -d '\r' < "${packages[0]}.sha256" | sha256sum -c -
+          [[ "${packages[0]}" =~ ^tenfold_v([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)\.apk$ ]]
+          verified_apk_version="${BASH_REMATCH[1]}"
           cd ..
+          grep -Fx "        versionName '${verified_apk_version}'" app/build.gradle
+          printf 'EXPECTED_KNOWLEDGE_MOVE_VERSION=%s\n' "$verified_apk_version" >> "$GITHUB_ENV"
           case "${{ matrix.history }}" in
             baseline) stress_flags=() ;;
             extreme) stress_flags=(--cfg tenrate_extreme_history) ;;
@@ -440,8 +444,8 @@ jobs:
             test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             test "${{ matrix.history }}" != baseline || ./knowledge_save_probe word_evidence --word || touch word_failed
             test "${{ matrix.history }}" != baseline || (timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe word_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer)
-            if test "$GITHUB_REF" = refs/heads/fix/knowledge-move-3.0.3.91 && test "${{ matrix.history }}" = baseline; then adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN && EXPECTED_KNOWLEDGE_MOVE_VERSION=3.0.3.91 ./knowledge_save_probe knowledge_move_evidence --knowledge-move || touch knowledge_move_failed; fi
-            if test "$GITHUB_REF" = refs/heads/fix/knowledge-move-3.0.3.91 && test "${{ matrix.history }}" = baseline && test -d knowledge_move_evidence; then timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe knowledge_move_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer; fi
+            if test "${{ matrix.history }}" = baseline; then adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN && ./knowledge_save_probe knowledge_move_evidence --knowledge-move || touch knowledge_move_failed; fi
+            if test "${{ matrix.history }}" = baseline && test -d knowledge_move_evidence; then timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe knowledge_move_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer; fi
             ./document_typing_probe document_typing_evidence || touch document_typing_failed
             (timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe document_typing_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer)
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
@@ -454,7 +458,7 @@ jobs:
             test "${{ matrix.history }}" != baseline || ./knowledge_save_probe migration_evidence --storage-migration || touch migration_failed
             grep -Fx 'profile=${{ matrix.history }}' knowledge_save_evidence/stress_profile.txt
             test ! -f knowledge_move_failed
-            if test "$GITHUB_REF" = refs/heads/fix/knowledge-move-3.0.3.91 && test "${{ matrix.history }}" = baseline; then test -s knowledge_move_evidence/report.md && grep -F 'PASS: Android 3.0.3.91 moved' knowledge_move_evidence/report.md; fi
+            if test "${{ matrix.history }}" = baseline; then test -s knowledge_move_evidence/report.md && grep -F "PASS: Android $EXPECTED_KNOWLEDGE_MOVE_VERSION moved" knowledge_move_evidence/report.md; fi
             test ! -f document_typing_failed
             test ! -f sticky_newlines_failed
             test ! -f knowledge_save_failed

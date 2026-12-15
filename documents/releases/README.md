@@ -1,3 +1,5 @@
+[Android 3.0.3.92 减少历史认证元数据分配](android/release_notes_v3.0.3.92.md)。
+
 [Android 3.0.3.91 修复知识目录移动校验](android/release_notes_v3.0.3.91.md)。
 
 [Android 3.0.3.90 修正目录动效对照取证](android/release_notes_v3.0.3.90.md)。
