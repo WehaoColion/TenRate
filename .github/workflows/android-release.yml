@@ -536,6 +536,9 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           test -e /dev/kvm
+      - name: Provision exact Android storage-test system image
+        shell: bash
+        run: bash tools/install_android_storage_test_image.sh '${{ matrix.api }}'
       - name: Measure fixed-size authored content through 2500 and 3000 real saves
         uses: reactivecircus/android-emulator-runner@v2
         with:
