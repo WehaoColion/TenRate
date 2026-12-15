@@ -4134,6 +4134,22 @@ impl NoteDocument {
     }
 
     fn storage_content(&self) -> String {
+        // Only unstructured text can bypass the owned digest input. Even a
+        // TEXT block can carry typed Knowledge content (e.g. a table).
+        if !self.rich_text_enabled
+            && self.knowledge.is_none()
+            && self.blocks.iter().all(|block| {
+                matches!(block.block_type, NoteBlockType::Text) && block.knowledge.is_none()
+            })
+        {
+            let mut content = crate::note_documents::borrowed_text_blocks_storage_content(
+                self.blocks.iter().map(|block| block.text.as_str()),
+            );
+            // Snapshots retain this string. Release the streaming buffer's
+            // spare capacity before the save builds more versions and JSON.
+            content.shrink_to_fit();
+            return content;
+        }
         self.to_text_input().plain_text(true)
     }
 
@@ -7312,6 +7328,54 @@ mod tests {
             .unwrap()
             .iter()
             .all(|revision| revision["id"].as_str() != Some("restore-1")));
+    }
+
+    #[test]
+    fn storage_content_matches_owned_projection_and_keeps_structured_text() {
+        let check = |value: Value, expected: &str| {
+            let doc: NoteDocument = serde_json::from_value(value).unwrap();
+            let owned = doc.to_text_input().plain_text(true);
+            assert_eq!(doc.storage_content().as_bytes(), owned.as_bytes());
+            assert_eq!(owned, expected);
+        };
+        check(json!({}), "");
+        check(
+            json!({"markdownEnabled":true, "richTextPlainText":"inactive", "blocks":[
+                {"type":"TEXT", "text":"\u{3000}# 标题🙂\r\r\n\r\n**正文**  ",
+                 "caption":"not a summary", "contactPhones":[{"label":"office","number":"123"}]},
+                {"type":"TEXT", "text":" \r\n"},
+                {"type":"TEXT", "text":"- [X] 完成\n** **\n\n\n下一行\n"}
+            ]}),
+            "标题🙂\n\n正文\n\n☑ 完成\n \n\n下一行",
+        );
+        check(
+            json!({"richTextEnabled":true, "richTextPlainText":" # 原文\r\n  正文  ",
+                   "blocks":[{"type":"TEXT","text":"<b>ignored</b>"}]}),
+            "# 原文\n  正文",
+        );
+        check(
+            json!({"blocks":[
+                {"type":"IMAGE","caption":"附图"},
+                {"type":"TEXT","text":"正文"},
+                {"type":"CONTACT","contactName":"甲","contactPhones":[{"number":"123"}]},
+                {"type":"CALL","callPhoneNumber":"456","text":"跟进"}
+            ]}),
+            "正文\n\n图片 附图\n\n联系人 甲 123\n\n通话速记 456 跟进",
+        );
+        // Per-block metadata is meaningful even without page metadata.
+        check(
+            json!({"blocks":[
+                {"type":"TEXT","text":"完成","knowledge":{"kind":"todo","checked":true}},
+                {"type":"TEXT","text":"ignored","knowledge":{"kind":"table","table":[["甲","乙"]]}}
+            ]}),
+            "☑ 完成\n\n甲 | 乙",
+        );
+        check(
+            json!({"knowledge":{}, "blocks":[
+                {"type":"TEXT","text":"第一行\n第二行","knowledge":{"kind":"quote"}}
+            ]}),
+            "“第一行”\n“第二行”",
+        );
     }
 
     #[test]

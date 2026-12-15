@@ -261,6 +261,12 @@ fn join_storage_sections(sections: &[String]) -> String {
 /// Plain Android documents need only the body for storage. Share the exact same
 /// section and separator rules as rich and mixed documents.
 pub fn text_blocks_storage_content(blocks: &[String]) -> String {
+    borrowed_text_blocks_storage_content(blocks.iter().map(String::as_str))
+}
+
+pub(crate) fn borrowed_text_blocks_storage_content<'a>(
+    blocks: impl IntoIterator<Item = &'a str>,
+) -> String {
     let mut output = String::new();
     for block in blocks {
         let mut section_started = false;

@@ -1,3 +1,5 @@
+[Android 3.0.3.97 减少大段纯文本保存时的复制](android/release_notes_v3.0.3.97.md)。
+
 [Android 3.0.3.96 保留同步服务原始回执](android/release_notes_v3.0.3.96.md)。
 
 [Android 3.0.3.95 保留父页入回收站时的子项层级和历史](android/release_notes_v3.0.3.95.md)。
