@@ -55862,6 +55862,49 @@ private data class SmartisanNoteDraft(
 
 private const val SMARTISAN_NOTE_EDIT_HISTORY_LIMIT = 60
 
+// The existing emulator-only audit keeps one editor-local observation, never
+// a field value, note identity or persistent counter. It only observes edits.
+private class StickyEnterObservation {
+    private class Window(val sequence: Long, val appliedAt: Long) {
+        var callbackSeen = false
+        var layoutSeen = false
+    }
+    private var sequence = 0L
+    private var window: Window? = null
+
+    fun begin(): Long {
+        window = null
+        return ++sequence
+    }
+
+    fun applied(sequence: Long, nowMillis: Long) {
+        if (sequence == this.sequence) window = Window(sequence, nowMillis)
+    }
+
+    private fun active(nowMillis: Long): Window? {
+        val value = window ?: return null
+        if (nowMillis < value.appliedAt || nowMillis - value.appliedAt >= 2_000L) {
+            window = null
+            return null
+        }
+        return value
+    }
+
+    fun nextCallback(nowMillis: Long, changesText: () -> Boolean): Long? {
+        val value = active(nowMillis) ?: return null
+        if (value.callbackSeen || !changesText()) return null
+        value.callbackSeen = true
+        return value.sequence
+    }
+
+    fun nextLayout(nowMillis: Long): Long? {
+        val value = active(nowMillis) ?: return null
+        if (value.layoutSeen) return null
+        value.layoutSeen = true
+        return value.sequence
+    }
+}
+
 internal data class SmartisanNoteEditSnapshot(
     val title: String,
     val plainBody: String,
@@ -56130,6 +56173,9 @@ internal fun SmartisanNoteEditorContent(
         }
     }
     var bodyFieldValue by bodyFieldState
+    val stickyEnterObservation = remember(editorWorkspaceKey, bodyFieldState) {
+        if (com.ofairyo.gridtimer.EmulatorNumericInputAudit.enabled) StickyEnterObservation() else null
+    }
     val richBodyHtmlState = if (note.encryption != null) {
         remember(note.id) { mutableStateOf(initialDraft.richBodyHtml) }
     } else {
@@ -57415,21 +57461,49 @@ internal fun SmartisanNoteEditorContent(
                                 val composing = live.composition != null
                                 val cursor = NativeOptimizerBridge.stickyEnterCursor(key, composing,
                                     live.selection.start, live.selection.end, live.text.length)
-                                if (com.ofairyo.gridtimer.EmulatorNumericInputAudit.enabled) {
+                                val audit = if (com.ofairyo.gridtimer.EmulatorNumericInputAudit.enabled) stickyEnterObservation else null
+                                val sequence = audit?.begin()
+                                if (sequence != null) {
                                     android.util.Log.i("NoteSaveLatency",
-                                        "phase=sticky_enter route=$route consumed=${cursor >= 0} composing=$composing")
+                                        "phase=sticky_enter route=$route consumed=${cursor >= 0} composing=$composing " +
+                                            "seq=$sequence before_utf16=${live.text.length} selected_utf16=${live.selection.max - live.selection.min} " +
+                                            "caret_at_end=${live.selection.collapsed && live.selection.end == live.text.length}")
                                 }
                                 if (cursor < 0) return@enter false
-                                acceptBodyEdit(TextFieldValue(
-                                    live.text.replaceRange(live.selection.min, live.selection.max, "\n"),
-                                    TextRange(cursor)))
+                                val proposed = live.text.replaceRange(live.selection.min, live.selection.max, "\n")
+                                acceptBodyEdit(TextFieldValue(proposed, TextRange(cursor)))
+                                if (sequence != null) {
+                                    val after = bodyFieldState.value
+                                    audit.applied(sequence, android.os.SystemClock.uptimeMillis())
+                                    android.util.Log.i("NoteSaveLatency", "phase=sticky_enter_applied seq=$sequence " +
+                                        "proposed_utf16=${proposed.length} model_utf16=${after.text.length} " +
+                                        "changed=${proposed != live.text} proposal_matches=${after.text == proposed}")
+                                }
                                 true
                             }
                             BasicTextField(
                             value = bodyFieldValue,
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),
-                            onValueChange = acceptBodyEdit,
-                            onTextLayout = { markdownBodyLayoutResult = it },
+                            onValueChange = if (stickyEnterObservation == null) acceptBodyEdit else { updated ->
+                                val sequence = stickyEnterObservation.nextCallback(android.os.SystemClock.uptimeMillis()) {
+                                    updated.text != bodyFieldState.value.text
+                                }
+                                val beforeLength = sequence?.let { bodyFieldState.value.text.length }
+                                acceptBodyEdit(updated)
+                                if (sequence != null) {
+                                    android.util.Log.i("NoteSaveLatency", "phase=sticky_enter_callback seq=$sequence " +
+                                        "before_utf16=$beforeLength incoming_utf16=${updated.text.length} " +
+                                        "model_utf16=${bodyFieldState.value.text.length} composing=${updated.composition != null} " +
+                                        "selection_collapsed=${updated.selection.collapsed}")
+                                }
+                            },
+                            onTextLayout = { layout ->
+                                markdownBodyLayoutResult = layout
+                                stickyEnterObservation?.nextLayout(android.os.SystemClock.uptimeMillis())?.let { sequence ->
+                                    android.util.Log.i("NoteSaveLatency", "phase=sticky_enter_layout seq=$sequence " +
+                                        "model_utf16=${bodyFieldState.value.text.length} layout_utf16=${layout.layoutInput.text.length}")
+                                }
+                            },
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 lineHeight = 31.sp
