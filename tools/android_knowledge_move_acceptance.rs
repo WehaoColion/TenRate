@@ -8,30 +8,9 @@ use super::{
 };
 use std::{env, time::Instant};
 
-const SYSTEM: &str = "7391804025006101";
-const AI: &str = "7391804025006102";
-const MOVED: &str = "7391804025006103";
-const CHILD: &str = "7391804025006104";
-const CHILD_BODY: &str = "7391804025006105";
-const CENT_ENTRY: &str = "7391804025006106";
-
-fn cent_entry_receipt() -> String {
-    format!(
-        "WITH matched AS (
-        SELECT day.key AS day_key, e.value AS expense
-        FROM current_snapshot s,
-        json_each(s.app_data_json,'$.financeProfile.dailyLedgers') day,
-        json_each(day.value,'$.expenses') e
-        WHERE s.workspace_key='guest' AND json_extract(e.value,'$.name')='{CENT_ENTRY}'
-    )
-    SELECT hex(CAST(day_key AS BLOB)) || '|' || hex(CAST(expense AS BLOB))
-    FROM matched WHERE (SELECT count(*) FROM matched)=1
-    AND length(json_extract(expense,'$.id'))>0
-    AND coalesce(json_extract(expense,'$.deletedAtEpochMillis'),0)=0
-    AND json_type(expense,'$.amount')='integer' AND json_extract(expense,'$.amount')=0
-    AND json_type(expense,'$.amountMinor')='integer' AND json_extract(expense,'$.amountMinor')=1;"
-    )
-}
+#[path = "android_knowledge_move_sql.rs"]
+mod sql;
+use sql::{cent_entry_receipt, receipt, AI, CENT_ENTRY, CHILD, CHILD_BODY, MOVED, SYSTEM};
 
 fn exact_cent_receipt(value: &str) -> bool {
     value.split_once('|').is_some_and(|(day, entry)| {
@@ -185,38 +164,6 @@ fn save_cent_expense(root: &Path) -> Result<String, String> {
         sleep(Duration::from_millis(200));
     }
     Err("Saved finance fixture did not retain explicit zero yuan and exactly one cent".into())
-}
-
-fn receipt(after: bool) -> String {
-    let target = if after { AI } else { SYSTEM };
-    let history = if after {
-        "AND json_extract(m.note,'$.revisions[0].label')='层级移动前'
-         AND json_extract(m.note,'$.revisions[0].document.knowledge.parentId')=p.id"
-    } else {
-        ""
-    };
-    format!("WITH n AS (
-      SELECT json_extract(j.value,'$.title') AS title, json_extract(j.value,'$.id') AS id,
-      json_extract(j.value,'$.document.knowledge.parentId') AS parent,
-      hex(CAST(COALESCE(json_extract(j.value,'$.document.blocks'),'[]') AS BLOB)) AS body,
-      coalesce(json_extract(j.value,'$.document.knowledge.properties.__tenrate_container_kind.value'),'') AS kind,
-      json_extract(j.value,'$.document.blocks[0].text') AS first_text,
-      j.value AS note
-      FROM current_snapshot s, json_each(s.app_data_json, '$.notes') j WHERE s.workspace_key='guest'
-      AND json_extract(j.value,'$.deletedAtEpochMillis') IS NULL
-      AND json_extract(j.value,'$.title') IN ('{SYSTEM}','{AI}','{MOVED}','{CHILD}')
-    )
-    SELECT p.id || '|' || a.id || '|' || m.id || '|' || c.id || '|' || m.body || '|' || c.body
-    FROM n m, n c, n a, n p
-    WHERE (SELECT count(*) FROM n)=4 AND m.title='{MOVED}' AND c.title='{CHILD}'
-      AND a.title='{AI}' AND p.title='{SYSTEM}' AND a.parent=p.id AND p.parent IS NULL
-      AND a.kind<>'folder' AND p.kind='folder' AND m.kind='folder'
-      AND json_extract(a.note,'$.document.knowledge.database') IS NULL
-      AND c.kind<>'folder' AND c.first_text='{CHILD_BODY}'
-      AND json_array_length(c.note,'$.document.blocks')=1
-      AND c.parent=m.id AND m.parent=CASE WHEN a.title='{target}' THEN a.id ELSE p.id END
-      {history}
-      AND p.id<>a.id AND m.id NOT IN (p.id,a.id,c.id) AND c.id NOT IN (p.id,a.id);")
 }
 
 fn exact_receipt(value: &str) -> bool {
@@ -525,5 +472,7 @@ mod tests {
         assert!(receipt(true).contains("层级移动前"));
         assert!(receipt(true).contains(CHILD_BODY));
         assert!(!receipt(false).contains("层级移动前"));
+        assert!(!receipt(true).contains("revisions["));
+        assert!(receipt(true).contains("json_each(m.note,'$.revisions')"));
     }
 }

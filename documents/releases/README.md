@@ -1,3 +1,5 @@
+[Android 3.0.3.101 修正知识目录移动验收](android/release_notes_v3.0.3.101.md)。
+
 [Android 3.0.3.100 修复复盘模板构建校验](android/release_notes_v3.0.3.100.md)。
 
 [Android 3.0.3.99 补足便签版本验收的键盘状态证据](android/release_notes_v3.0.3.99.md)。
