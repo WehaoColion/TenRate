@@ -1,5 +1,8 @@
 //! Unscored, disposable AVD only. Trace two extra swipes per state AFTER the
 //! uninstrumented matrix. Retain actual SurfaceFrame tokens, not inferred FPS.
+#[path = "android_timer_scheduler.rs"]
+mod scheduler;
+
 use super::{
     android_owner_buffer_proof::{fields, Field},
     android_release_identity::installed_version,
@@ -108,7 +111,7 @@ fn vsync_ids(raw: &str) -> Result<BTreeSet<u64>, String> {
 // TracePacket.frame_timeline_event = 76, actual_surface_frame_start = 4.
 // A token can be shared by layers. Keep each event; do not add overlapping times
 // or infer actual display duration from a SurfaceFrame's start packet.
-fn correlate(trace: &[u8], pid: u64, ids: &BTreeSet<u64>) -> Result<(String, usize, usize), String> {
+fn correlate(trace: &[u8], pid: u64, ids: &BTreeSet<u64>) -> Result<(String, BTreeSet<u64>, usize), String> {
     let mut matched = BTreeSet::new();
     let mut switches = 0;
     let mut csv = String::from("app_pid,frame_timeline_vsync_id,display_token,jank_type_bits\n");
@@ -162,7 +165,7 @@ fn correlate(trace: &[u8], pid: u64, ids: &BTreeSet<u64>) -> Result<(String, usi
     if matched.is_empty() || switches == 0 {
         return Err("Missing matched app SurfaceFrames or scheduler events".into());
     }
-    Ok((csv, matched.len(), switches))
+    Ok((csv, matched, switches))
 }
 
 pub(super) fn record_pair(
@@ -211,10 +214,19 @@ pub(super) fn record_pair(
         if first.is_none() {
             first = Some(moved.clone());
         }
-        let ids = vsync_ids(&fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+        let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let ids = vsync_ids(&raw)?;
         let bytes = fs::read(local).map_err(|e| e.to_string())?;
-        let (csv, matched, switches) = correlate(&bytes, pid, &ids)?;
+        let (csv, matched_ids, switches) = correlate(&bytes, pid, &ids)?;
+        let matched = matched_ids.len();
         fs::write(root.join(format!("{name}_events.csv")), csv).map_err(|e| e.to_string())?;
+        // Diagnostic only. Never drop a frame or substitute a resampled time
+        // for the original trace integrity and uninstrumented acceptance checks.
+        match scheduler::report(&bytes, pid, &raw, &matched_ids) {
+            Ok(report) => fs::write(root.join(format!("{name}_scheduler.csv")), report)
+                .map_err(|e| e.to_string())?,
+            Err(error) => eprintln!("No guest scheduler breakdown for {name}: {error}"),
+        }
         summary.push_str(&format!(
             "{name},{},{},{matched},{switches},{}\n",
             metrics.workload_ms,
@@ -270,7 +282,7 @@ mod tests {
         ]
         .concat();
         let (csv, matched, count) = correlate(&data, 5, &ids).unwrap();
-        assert_eq!((matched, count), (1, 1));
+        assert_eq!((matched, count), (BTreeSet::from([10]), 1));
         assert_eq!(csv.lines().skip(1).collect::<Vec<_>>(), ["5,10,33,64"; 2]);
         assert!(correlate(&data, 7, &ids).is_err());
         assert!(correlate(&frame(10, 5), 5, &ids).is_err());

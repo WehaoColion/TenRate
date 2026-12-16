@@ -1,5 +1,11 @@
 //! Replay the exact unrecorded folder-motion sequence in the gate and diagnostics.
 use std::time::Duration;
+#[path = "android_ime_marker.rs"]
+mod android_ime_marker;
+pub(crate) use android_ime_marker::ImeStableMarker;
+
+// The post-gate diagnostic reopens the very same folder as the scored probe.
+pub(crate) const FOLDER: &str = ImeStableMarker::new("531749286035127460892").as_str();
 
 pub fn replay(
     x: &str, y: &str,
