@@ -112,6 +112,68 @@ fn rejection_retry_isolation_and_utf8_do_not_weaken_exact_recovery() {
     assert_eq!(offset, raw.len());
 }
 
+#[test]
+fn revision_rollover_is_bounded_and_never_supplies_recovery_bytes() {
+    let mut state = Recent::default();
+    let mut observe = |id, revision, tail| {
+        let stamp = BEGIN + revision;
+        let live = BEGIN + id;
+        let raw = format!(
+            r#"{{"schemaVersion":15,"text":"{}","revisions":[{{"id":"revision-{stamp}","capturedAtEpochMillis":{stamp},"updatedAtEpochMillis":{stamp}}}],"versions":[{{"text":"{}","updatedAtEpochMillis":{live}}}],"updatedAtEpochMillis":{live},"tail":{tail}}}"#,
+            "甲".repeat(1430),
+            "乙".repeat(250)
+        );
+        let raw = raw.as_bytes();
+        let (prefix, expected, envelope) = proof(id, "guest", raw);
+        let Some(plan) = state.plan(raw, &prefix, sha256(raw)) else {
+            return false;
+        };
+        let mut payloads = std::collections::HashMap::new();
+        let mut ids = Vec::new();
+        let mut offset = 0;
+        for part in plan[40..].chunks_exact(34) {
+            let size = u16::from_le_bytes(part[..2].try_into().unwrap()) as usize;
+            let digest: ChunkId = part[2..].try_into().unwrap();
+            ids.extend_from_slice(&digest);
+            payloads.insert(digest, raw[offset..offset + size].to_vec());
+            offset += size;
+        }
+        assert_eq!(offset, raw.len());
+        let manifest =
+            crate::android_history_chunks::manifest_from_storage(raw.len(), &plan[4..36], &ids)
+                .unwrap();
+        let read = |store: &std::collections::HashMap<ChunkId, Vec<u8>>| {
+            crate::android_history_chunks::restore_authenticated_history(
+                &manifest,
+                &prefix,
+                &expected,
+                &envelope,
+                15,
+                |_, digest| Ok(store.get(digest).cloned()),
+            )
+        };
+        assert_eq!(read(&payloads).unwrap(), raw);
+        // The revision bytes remain independently authenticated even if the
+        // planner has seen the same body many times.
+        let block = payloads
+            .values_mut()
+            .find(|bytes| bytes.windows(9).any(|v| v == b"revision-"))
+            .unwrap();
+        block[0] ^= 1;
+        assert!(read(&payloads).is_err());
+        true
+    };
+    assert!(!observe(1, 1, 0));
+    assert!(!observe(2, 1, 0));
+    assert!(observe(3, 3, 0)); // Same clock on revision and live version.
+    assert!(observe(4, 3, 0));
+    assert!(observe(5, 3, 0));
+    assert!(!observe(6, 3, 1)); // Different bytes outside the allowed span.
+    for id in 7..24 {
+        assert!(!observe(id, id, 0));
+    }
+}
+
 // The real editor serializes with explicitNulls=false. Use the native
 // mutation path, including version and periodic revision capture, and omit
 // null fields without sorting its JSON keys.
@@ -201,6 +263,15 @@ fn rotate(db: &mut Connection, id: i64, raw: &[u8], compact: bool, state: &mut R
 
 #[test]
 fn repeated_editor_saves_reopen_with_every_version_and_under_half_the_disk() {
+    repeated_editor_saves(false);
+}
+
+#[test]
+fn android_paced_revision_rollovers_preserve_every_save_with_sidecar_headroom() {
+    repeated_editor_saves(true);
+}
+
+fn repeated_editor_saves(android_paced: bool) {
     let root = std::env::temp_dir().join(format!(
         "small-rotation-{}-{}",
         std::process::id(),
@@ -261,9 +332,17 @@ fn repeated_editor_saves_reopen_with_every_version_and_under_half_the_disk() {
     note["document"]["blocks"] = json!([{"id":"ff1eef8d-c26c-4024-938f-c580a38155f6","type":"TEXT","text":"7391804025006010"}]);
     let mut chunks = 0;
     let mut stores: [Recent; 3] = Default::default();
+    let mut now = BEGIN;
     for i in 1i64..=3000 {
+        // A 45-second capture lands after 22 or 21 alternating edits at
+        // Android speeds. Exercise both parities and preserve the 961 ms run.
+        now += match (android_paced, (i / 300) % 2) {
+            (false, _) => 961,
+            (true, 0) => 2117,
+            (true, _) => 2160,
+        };
         note["document"]["blocks"][0]["text"] = json!(format!("739180402500601{}", i % 2));
-        let next = upsert_note_app_data_json(&prev, &note.to_string(), BEGIN + i * 961).unwrap();
+        let next = upsert_note_app_data_json(&prev, &note.to_string(), now).unwrap();
         let raw = android_json(&prev);
         for (n, db) in [&mut before, &mut after, &mut legacy]
             .into_iter()
@@ -338,6 +417,18 @@ fn repeated_editor_saves_reopen_with_every_version_and_under_half_the_disk() {
     drop(before);
     assert!(chunks > 2000);
     assert!(size(&new) * 2 < size(&old));
+    if android_paced {
+        // Host main-file budgets only. Keep room for the real Android
+        // database, WAL and SHM, which have their own unchanged device gate.
+        // A pre-existing v11 store retains its duplicate digest index.
+        assert!(chunks >= 2900, "only {chunks} recurring rows");
+        assert!(size(&new) <= 1350 * 4096, "new main file: {}", size(&new));
+        assert!(
+            size(&upgraded) <= size(&new) + 350 * 4096,
+            "legacy main file: {}",
+            size(&upgraded)
+        );
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
