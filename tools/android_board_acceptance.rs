@@ -91,7 +91,16 @@ fn extend_order(order: &mut Vec<usize>, visible: &[usize]) -> Result<(), String>
     Ok(())
 }
 
-fn check_grid(root: &Path) -> Result<(), String> {
+// A sliver of the action row can be visible above the grid without its
+// neighbouring 详情 button. Return to this run's full work panel before tapping.
+fn work_panel(xml: &str, action: &str) -> Option<([i32; 4], [i32; 4])> {
+    super::require_selected(xml, super::MODE_WORK_ID).ok()?;
+    Some((find_node(xml, action)?.bounds, label(xml, "详情")?.bounds))
+}
+
+fn check_grid(root: &Path, initial: &str) -> Result<(), String> {
+    let expected = work_panel(initial, "focus_timer_pause")
+        .ok_or("Missing initial running work panel or 详情")?;
     let mut order = Vec::new();
     for step in 0..14 {
         let name = format!("grid_{step:02}");
@@ -109,12 +118,12 @@ fn check_grid(root: &Path) -> Result<(), String> {
     for step in 0..12 {
         let name = format!("return_to_timer_{step:02}");
         let xml = board_dump(&format!("{name}: hierarchy"))?;
-        if find_node(&xml, "focus_timer_pause").is_some() {
+        if work_panel(&xml, "focus_timer_pause") == Some(expected) {
             return Ok(());
         }
         swipe(&xml, false, &name)?;
     }
-    Err("Could not return to the running work timer".into())
+    Err("Could not restore the running work panel and 详情 at the initial position".into())
 }
 
 fn income_visible(xml: &str) -> bool {
@@ -181,15 +190,15 @@ fn income(root: &Path, home: &str) -> Result<(), String> {
 }
 
 pub fn exercise(root: &Path) -> Result<(), String> {
-    wait_for(root, "board_chinese", |xml| {
+    let initial = wait_for(root, "board_chinese", |xml| {
         ["计时", "便签", "知识", "风控"]
             .iter()
             .all(|s| label(xml, s).is_some())
     })?;
-    check_grid(root)?;
+    check_grid(root, &initial)?;
     tap_id(root, "focus_timer_pause")?;
     let paused = wait_for(root, "work_segment_ended", |x| {
-        find_node(x, "focus_timer_resume").is_some()
+        work_panel(x, "focus_timer_resume").is_some()
     })?;
     tap_text(&paused, "详情")?;
     let detail = wait_for(root, "slot_detail", |x| label(x, "格子详情").is_some())?;
@@ -207,4 +216,27 @@ fn overlapping_windows_cannot_mask_a_reorder_or_a_missing_slot() {
     assert_eq!(order, [1, 2, 3, 4]);
     assert!(extend_order(&mut order, &[6, 7]).is_err());
     assert!(extend_order(&mut order, &[4, 3]).is_err());
+}
+
+#[test]
+fn returning_to_work_requires_the_action_row_and_detail_in_their_original_positions() {
+    let node = |attrs: &str| format!(r#"<node package="{PACKAGE}" enabled="true" {attrs}/>"#);
+    let work = node(r#"resource-id="game_timer_mode_work" checkable="true" checked="true" content-desc="工作" bounds="[517,699][664,825]""#);
+    let game = node(r#"resource-id="game_timer_mode_game" checkable="true" checked="false" content-desc="游戏" bounds="[664,699][811,825]""#);
+    let pause = node(r#"resource-id="focus_timer_pause" bounds="[137,1090][524,1227]""#);
+    let detail = node(r#"text="详情" bounds="[744,1133][819,1185]""#);
+    let top = format!("{work}{game}{pause}{detail}");
+    let panel = |xml: &str| work_panel(xml, "focus_timer_pause");
+    let expected = panel(&top).unwrap();
+    let clipped = pause.replace("[137,1090][524,1227]", "[137,128][524,140]");
+    assert!(find_node(&clipped, "focus_timer_pause").is_some());
+    assert_eq!(panel(&clipped), None);
+    assert_eq!(panel(&format!("{work}{game}{pause}")), None);
+    assert_eq!(panel(&format!("{pause}{detail}")), None);
+    assert_ne!(panel(&format!("{work}{game}{clipped}{detail}")), Some(expected));
+    assert_ne!(panel(&top.replace("744,1133", "744,1140")), Some(expected));
+    assert_eq!(panel(&top.replace("checked=\"true\"", "checked=\"false\"")), None);
+    let resumed = top.replace("focus_timer_pause", "focus_timer_resume");
+    assert!(panel(&resumed).is_none());
+    assert_eq!(work_panel(&resumed, "focus_timer_resume"), Some(expected));
 }
