@@ -18,9 +18,18 @@ image_ready() {
 if image_ready; then
   exit 0
 fi
+# This step precedes android-emulator-runner, which sets its own PATH.
+if ! sdkmanager=$(type -P sdkmanager); then
+  sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+fi
+if [[ ! -f "$sdkmanager" || ! -x "$sdkmanager" ]]; then
+  printf 'No executable sdkmanager in PATH or %s/cmdline-tools/latest/bin; prepare the Android SDK first\n' "$sdk_root" >&2
+  exit 127
+fi
+
 for attempt in 1 2 3; do
   printf 'Preparing %s (attempt %s/3)\n' "$package" "$attempt"
-  if timeout --kill-after=15s 300s sdkmanager --sdk_root="$sdk_root" --install "$package" &&
+  if timeout --kill-after=15s 300s "$sdkmanager" --sdk_root="$sdk_root" --install "$package" &&
     image_ready; then
     exit 0
   fi
