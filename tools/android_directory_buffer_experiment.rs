@@ -16,7 +16,7 @@ mod android_release_identity;
 use std::{env, fs, path::{Path, PathBuf}, process::Command, thread::sleep, time::Duration};
 
 const APP: &str = "com.ofairyo.gridtimer";
-const FOLDER: &str = "KnowledgeDesignFolder";
+use android_knowledge_motion_replay::FOLDER;
 const AVD: &str = "test"; // The existing Android emulator action's disposable default.
 const NATIVE: Size = Size(1080, 2400);
 const LOW: Size = Size(720, 1600);
@@ -486,7 +486,7 @@ mod tests {
     }
 
     fn folder(target: bool) -> String {
-        let identity = if target { "KnowledgeDesignFolder, 0 items" } else { "All materials, 2 items" };
+        let identity = if target { format!("{FOLDER}, 0 items") } else { "All materials, 2 items".to_owned() };
         let settings = if target { "Folder settings" } else { "Knowledge settings" };
         let passive = format!(r#"<node class="androidx.compose.ui.viewinterop.ViewFactoryHolder" package="{APP}" bounds="[74,312][1006,433]"><node text="" class="android.view.View" package="{APP}" content-desc="{identity}" enabled="true" clickable="false" bounds="[74,312][1006,433]"/></node>"#);
         let action = |label, bounds| format!(r#"<node text="{label}" package="{APP}" bounds="{bounds}"/>"#);

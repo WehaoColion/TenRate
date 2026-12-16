@@ -25,7 +25,13 @@ mod android_fresh_hierarchy;
 mod android_launcher_overlay;
 mod android_launcher_ready;
 mod android_ai_probe_text;
+mod android_ime_marker;
+use android_ime_marker::ImeStableMarker;
 use android_ai_probe_text::{composer_visible, image_action_visible, COMPOSER_LABELS};
+// Pinyin can keep an entire word in its own candidate strip instead of
+// committing it to the app. Use the same real, non-predictive input as the document probe.
+const COMPOSER_MARKER: ImeStableMarker = ImeStableMarker::new("7391804025006031");
+
 fn dump() -> Result<String, String> {
     android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/ai_chat.xml", 6)
 }
@@ -36,6 +42,8 @@ struct Item {
     package: String,
     id: String,
     enabled: bool,
+    focused: bool,
+    class: String,
     bounds: [i32; 4],
 }
 fn attribute(s: &str, key: &str) -> String {
@@ -57,6 +65,7 @@ fn items(xml: &str) -> Vec<Item> {
         Some(Item {
             label: text, description, package: attribute(head, "package"),
             id: attribute(head, "resource-id"), enabled: attribute(head, "enabled") == "true",
+            focused: attribute(head, "focused") == "true", class: attribute(head, "class"),
             bounds: [numbers[0], numbers[1], numbers[2], numbers[3]],
         })
     }).collect()
@@ -84,6 +93,28 @@ fn tap_label(labels:&[&str])->Result<bool,String>{
 fn chat_visible(nodes:&[Item])->bool {
     exact(nodes,&["AI 问答","AI chat","AI Q&A"]).is_some() &&
         exact(nodes,&["新对话","New chat"]).is_some() && exact(nodes,&["历史","History"]).is_some()
+}
+
+// Never accept text from the IME, another control, or a different screen.
+fn composer_matches(xml: &str, expected: &str, require_focus: bool) -> bool {
+    let nodes = items(xml);
+    let mut edits = nodes.iter().filter(|n| {
+        n.package == PACKAGE && n.class == "android.widget.EditText" && n.enabled && visible(n)
+    });
+    let Some(edit) = edits.next() else { return false; };
+    edits.next().is_none() && (!require_focus || edit.focused) &&
+        edit.label == expected && chat_visible(&nodes)
+}
+
+fn verify_composer(dir: &Path, label: &str, expected: &str, require_focus: bool) -> Result<(), String> {
+    let xml = dump()?;
+    // Archive the exact observation used to decide the gate, even on a mismatch.
+    fs::write(dir.join(format!("{label}.xml")), &xml).map_err(|e| e.to_string())?;
+    screenshot(dir, label);
+    if !composer_matches(&xml, expected, require_focus) {
+        return Err(format!("{label}: expected a unique visible chat EditText (focus required: {require_focus}, exact text length: {})", expected.len()));
+    }
+    Ok(())
 }
 
 #[derive(Debug,PartialEq)]
@@ -150,6 +181,9 @@ fn open_chat(dir:&Path)->Result<String,String>{
 }
 fn capture(dir: &Path, label: &str) {
     if let Ok(xml) = dump() { let _ = fs::write(dir.join(format!("{label}.xml")), xml); }
+    screenshot(dir, label);
+}
+fn screenshot(dir: &Path, label: &str) {
     if let Ok(output) = adb(&["exec-out", "screencap", "-p"]) {
         if output.status.success() && output.stdout.starts_with(b"\x89PNG") {
             let _ = fs::write(dir.join(format!("{label}.png")), output.stdout);
@@ -192,13 +226,11 @@ fn run(dir: &Path) -> Result<String, String> {
         return Err("New-chat did not keep the AI interface open".into());
     }
     if !tap_label(COMPOSER_LABELS)? { return Err("Composer is not tappable".into()); }
-    cmd(&["shell","input","text","TenRateUIcheck"])?;
-    let editing = dump()?;
-    capture(dir, "05_composer_ime");
-    if !editing.contains("TenRateUIcheck") {
-        return Err("Real keyboard input did not reach composer".into());
-    }
+    verify_composer(dir, "04b_focused_composer", "", true)?;
+    cmd(&["shell", "input", "text", COMPOSER_MARKER.as_str()])?;
+    verify_composer(dir, "05_composer_ime", COMPOSER_MARKER.as_str(), true)?;
     cmd(&["shell", "input", "keyevent", "4"])?;
+    verify_composer(dir, "05b_after_back", COMPOSER_MARKER.as_str(), false)?;
     if cmd(&["shell", "pidof", PACKAGE])?.trim().is_empty() {
         return Err("App process exited while navigating the AI conversation".into());
     }
@@ -210,6 +242,40 @@ mod navigation_tests {
     fn xml_node(package:&str,label:&str,id:&str)->String {
         format!(r#"<node package="{package}" enabled="true" text="{label}" resource-id="{id}" bounds="[20,20][120,100]"/>"#)
     }
+    #[test]
+    fn composer_requires_exact_app_input_in_both_chat_languages() {
+        let marker = COMPOSER_MARKER.as_str();
+        let field = format!(r#"<node package="{PACKAGE}" class="android.widget.EditText" enabled="true" focused="true" text="{marker}" bounds="[32,1111][1048,1269]"/>"#);
+        for (title, new_chat, history) in [("AI 问答", "新对话", "历史"), ("AI chat", "New chat", "History")] {
+            let header = xml_node(PACKAGE, title, "") + &xml_node(PACKAGE, new_chat, "") + &xml_node(PACKAGE, history, "");
+            let chat = header.clone() + &field;
+            assert!(composer_matches(&chat, marker, true));
+            let after_back = chat.replace("focused=\"true\"", "focused=\"false\"");
+            assert!(composer_matches(&after_back, marker, false));
+            assert!(!composer_matches(&after_back, marker, true));
+            assert!(!composer_matches(&field, marker, true));
+            assert!(!composer_matches(&chat, "", true));
+            let blank = chat.replace(marker, "");
+            assert!(composer_matches(&blank, "", true));
+            // A candidate outside the editor is not committed input (API 35/36, .111).
+            for package in ["com.google.android.inputmethod.latin", PACKAGE] {
+                let candidate = xml_node(package, marker, "");
+                assert!(!composer_matches(&(blank.clone() + &candidate), marker, true));
+            }
+            for invalid in [
+                field.replace(PACKAGE, "com.google.android.inputmethod.latin"),
+                field.replace("EditText", "TextView"),
+                field.replace("enabled=\"true\"", "enabled=\"false\""),
+                field.replace("1048,1269", "32,1111"),
+                field.replace(marker, &marker[1..]),
+                field.replace(marker, &marker.repeat(2)),
+                field.repeat(2),
+            ] {
+                assert!(!composer_matches(&(header.clone() + &invalid), marker, true));
+            }
+        }
+    }
+
     #[test]
     fn visible_dock_does_not_reset_a_notebook_that_needs_scrolling() {
         let dock=xml_node(PACKAGE,"知识","home_nav_notebook");
