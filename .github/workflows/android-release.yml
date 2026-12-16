@@ -10,6 +10,7 @@ on:
       - 'app/**'
       - 'native/gridtimer_native/**'
       - 'tools/android*'
+      - 'tools/install_android_storage_test_image.sh'
       - 'documents/releases/README.md'
       - 'documents/releases/android/**'
       - 'gradle/**'
@@ -536,6 +537,13 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           test -e /dev/kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
       - name: Provision exact Android storage-test system image
         shell: bash
         run: bash tools/install_android_storage_test_image.sh '${{ matrix.api }}'
