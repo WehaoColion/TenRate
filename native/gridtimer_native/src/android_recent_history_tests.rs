@@ -32,6 +32,7 @@ fn database(path: &Path, existing: bool) -> Connection {
     db.execute_batch(SCHEMA).unwrap();
     // Exercise the actual Android installer (up to its optional legacy backfill).
     if existing {
+        db.execute_batch(&ddl::legacy_payload_schema()).unwrap();
         // Precisely the original v11 reference order, secondary index and
         // release trigger. New generation must leave them in place.
         db.execute_batch("CREATE TABLE history_chunk_reference (
@@ -379,6 +380,12 @@ fn repeated_editor_saves(android_paced: bool) {
     for (path, has_legacy_index) in [(&new, 0), (&upgraded, 1)] {
         let after = Connection::open(path).unwrap();
         assert_eq!(after.query_row("SELECT count(*) FROM sqlite_master WHERE name='history_chunk_reference_digest'",[],|r|r.get::<_,i64>(0)).unwrap(),has_legacy_index);
+        let payload_layout: String = after.query_row(
+            "SELECT sql FROM sqlite_master WHERE name='history_chunk_payload'",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(payload_layout.ends_with("WITHOUT ROWID"), has_legacy_index == 1);
         for id in 1..=3000 {
             assert_eq!(
                 read_history(&after, "guest", id, 15).unwrap(),
@@ -423,9 +430,13 @@ fn repeated_editor_saves(android_paced: bool) {
         // A pre-existing v11 store retains its duplicate digest index.
         assert!(chunks >= 2900, "only {chunks} recurring rows");
         assert!(size(&new) <= 1350 * 4096, "new main file: {}", size(&new));
+        // The legacy layout is intentionally unchanged. Pin its own
+        // measured .113 result (1,551 pages for this deterministic fixture)
+        // rather than letting the improved fresh layout lower its ceiling.
+        // Android's independent absolute threshold remains unchanged.
         assert!(
-            size(&upgraded) <= size(&new) + 350 * 4096,
-            "legacy main file: {}",
+            size(&upgraded) <= 1551 * 4096,
+            "legacy main file grew relative to .113: {}",
             size(&upgraded)
         );
     }
