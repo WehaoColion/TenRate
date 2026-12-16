@@ -31,6 +31,45 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         return Ok(base.to_owned());
     }
     let mut source = base.to_owned();
+    // Foundation's lambda offset uses placeRelativeWithLayer even at (0, 0).
+    // Retain the layout node and animation; only a displaced tile needs that
+    // extra layer. Read the animated pixel value in placement, not composition.
+    replace(
+        &mut source,
+        "import androidx.compose.ui.unit.IntOffset\n",
+        "import androidx.compose.ui.layout.layout\nimport androidx.compose.ui.unit.IntOffset\n",
+    )?;
+    section(
+        &mut source,
+        "private fun TimerTile(\n",
+        "private fun TimerTileBodyText(\n",
+        |tile| {
+            replace(
+                tile,
+                "    val animatedPreviewOffset by animateIntOffsetAsState(",
+                "    val animatedPreviewOffset = animateIntOffsetAsState(",
+            )?;
+            replace(
+                tile,
+                "    val positionedModifier = modifier.offset { animatedPreviewOffset }",
+                r#"    val previewPlacement = remember(animatedPreviewOffset) {
+        Modifier.layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            layout(placeable.width, placeable.height) {
+                // The target may already be zero while a tile is springing back.
+                val px = animatedPreviewOffset.value
+                if (px == IntOffset.Zero) {
+                    placeable.placeRelative(0, 0)
+                } else {
+                    placeable.placeRelativeWithLayer(px.x, px.y)
+                }
+            }
+        }
+    }
+    val positionedModifier = modifier.then(previewPlacement)"#,
+            )
+        },
+    )?;
     replace(
         &mut source,
         "modifier = Modifier.animateItemPlacement(animationSpec = timerTilePlacementAnimation),",
@@ -119,4 +158,46 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         },
     )?;
     Ok(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_preview_keeps_relative_placement_but_skips_the_idle_layer() {
+        let input = crate::android_timer_latency::tests::rendered(SCREEN);
+        let output = render(SCREEN, &input).unwrap();
+        assert_eq!(output.matches("import androidx.compose.ui.layout.layout\n").count(), 1);
+        let tile = output.split_once("private fun TimerTile(").unwrap().1
+            .split_once("private fun TimerTileBodyText(").unwrap().0;
+        assert!(!tile.contains("modifier.offset {"));
+        assert_eq!(tile.matches("animatedPreviewOffset.value").count(), 1);
+        for required in [
+            "IntOffset(previewOffset.x.roundToInt(), previewOffset.y.roundToInt())",
+            "val animatedPreviewOffset = animateIntOffsetAsState(",
+            "targetValue = previewOffsetTarget",
+            "animationSpec = placementAnimationSpec",
+            "val previewPlacement = remember(animatedPreviewOffset)",
+            "val placeable = measurable.measure(constraints)",
+            "layout(placeable.width, placeable.height) {",
+            "val positionedModifier = modifier.then(previewPlacement)",
+            "positionedModifier.then(interactiveSurfaceModifier)",
+            "Box(modifier = positionedModifier)",
+        ] {
+            assert!(tile.contains(required), "{required}");
+        }
+        let placement = tile.split_once("layout(placeable.width, placeable.height) {").unwrap().1
+            .split_once("val positionedModifier").unwrap().0;
+        let steps: Vec<_> = placement.lines().map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//")).take(6).collect();
+        assert_eq!(steps, [
+            "val px = animatedPreviewOffset.value",
+            "if (px == IntOffset.Zero) {",
+            "placeable.placeRelative(0, 0)",
+            "} else {",
+            "placeable.placeRelativeWithLayer(px.x, px.y)",
+            "}",
+        ]);
+    }
 }
