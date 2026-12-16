@@ -1,3 +1,5 @@
+[Android 3.0.3.114 减少新历史库占用](android/release_notes_v3.0.3.114.md)。
+
 [Android 3.0.3.113 减少自动修订的历史占用](android/release_notes_v3.0.3.113.md)。
 
 [Android 3.0.3.112 核验知识页的真实键盘输入](android/release_notes_v3.0.3.112.md)。

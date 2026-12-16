@@ -1,6 +1,9 @@
 //! Chunk ownership is indexed per workspace. The same SQL is exercised against
 //! real SQLite and emitted into the Android schema upgrade.
-const PAYLOAD: &str = "CREATE TABLE IF NOT EXISTS history_chunk_payload (workspace_key TEXT NOT NULL, digest BLOB NOT NULL CHECK(length(digest)=32), payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 2048), PRIMARY KEY(workspace_key,digest)) WITHOUT ROWID";
+// Keep payloads inline in a rowid table. On 4 KiB pages the key and
+// 2 KiB blob would overflow an index leaf in a WITHOUT ROWID table.
+// CREATE IF NOT EXISTS leaves an installed table (and its data) untouched.
+const PAYLOAD: &str = "CREATE TABLE IF NOT EXISTS history_chunk_payload (workspace_key TEXT NOT NULL, digest BLOB NOT NULL CHECK(length(digest)=32), payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 2048), PRIMARY KEY(workspace_key,digest))";
 const MANIFEST: &str = "CREATE TABLE IF NOT EXISTS history_chunk_manifest (workspace_key TEXT NOT NULL, history_id INTEGER NOT NULL, raw_bytes INTEGER NOT NULL CHECK(raw_bytes BETWEEN 1 AND 134217728), raw_digest BLOB NOT NULL CHECK(length(raw_digest)=32), ordered_ids BLOB NOT NULL CHECK(length(ordered_ids)>0 AND length(ordered_ids)%32=0), PRIMARY KEY(workspace_key,history_id)) WITHOUT ROWID";
 const REFERENCE: &str = "CREATE TABLE IF NOT EXISTS history_chunk_reference (workspace_key TEXT NOT NULL, history_id INTEGER NOT NULL, digest BLOB NOT NULL CHECK(length(digest)=32), PRIMARY KEY(workspace_key,digest,history_id)) WITHOUT ROWID";
 // The previous WITHOUT ROWID secondary index repeated every digest and
@@ -28,6 +31,11 @@ fn index_manifest(owner: &str, id: &str, ids: &str) -> String {
     SELECT {owner},{id},substr({ids},p,32) FROM (
         WITH RECURSIVE offsets(p) AS (VALUES(1) UNION ALL
             SELECT p+32 FROM offsets WHERE p+32<=length({ids})) SELECT p FROM offsets)")
+}
+
+#[cfg(test)]
+pub(super) fn legacy_payload_schema() -> String {
+    format!("{PAYLOAD} WITHOUT ROWID")
 }
 
 fn schema() -> Vec<String> {
@@ -89,15 +97,57 @@ mod tests {
     }
 
     #[test]
+    fn fresh_payload_layout_reduces_mixed_pages_and_bounds_small_only_overhead() {
+        fn pages(layout: &str, mixed: bool) -> i64 {
+            let mut db = Connection::open_in_memory().unwrap();
+            db.execute_batch("PRAGMA page_size=4096").unwrap();
+            db.execute_batch(layout).unwrap();
+            let tx = db.transaction().unwrap();
+            {
+                let mut insert = tx.prepare("INSERT INTO history_chunk_payload VALUES('guest',?1,?2)").unwrap();
+                for i in 0u64..1200 {
+                    // Multiply by an odd number to give every row a unique
+                    // key and avoid a perfectly sequential B-tree workload.
+                    let mut digest = [0u8; 32];
+                    digest[..8].copy_from_slice(&i.wrapping_mul(0x9e3779b97f4a7c15).to_be_bytes());
+                    let size = if mixed && i % 12 == 0 { 2048 } else { 256 };
+                    insert.execute(params![digest, vec![42u8; size]]).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+            assert_eq!(db.query_row("SELECT count(*) FROM history_chunk_payload", [], |r| r.get::<_, i64>(0)).unwrap(), 1200);
+            db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap()
+        }
+        let old = legacy_payload_schema();
+        let mixed_before = pages(&old, true);
+        let mixed_after = pages(PAYLOAD, true);
+        let small_before = pages(&old, false);
+        let small_after = pages(PAYLOAD, false);
+        println!("payload pages mixed {mixed_before}->{mixed_after}; small only {small_before}->{small_after}");
+        assert!(mixed_after < mixed_before);
+        assert!(small_after <= small_before + (small_before / 10).max(4));
+    }
+
+    #[test]
     fn replacement_pruning_and_rollback_release_only_unshared_workspace_chunks() {
+        for (layout, legacy) in [(PAYLOAD.to_owned(), false), (legacy_payload_schema(), true)] {
+            prune_and_rollback(&layout, legacy);
+        }
+    }
+
+    fn prune_and_rollback(payload_schema: &str, legacy: bool) {
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA recursive_triggers=OFF; CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY, workspace_key TEXT, app_data_json TEXT)").unwrap();
         // Include data created by the old staging implementation.
-        for ddl in [PAYLOAD, MANIFEST] { db.execute_batch(ddl).unwrap(); }
+        for ddl in [payload_schema, MANIFEST] { db.execute_batch(ddl).unwrap(); }
         let digest = [18u8; 32];
         let repeated = [digest, digest].concat();
         db.execute("INSERT INTO history_chunk_manifest VALUES('a',1,2,?1,?2)", params![digest, repeated]).unwrap();
         for ddl in schema() { db.execute_batch(&ddl).unwrap(); }
+        let actual_layout: String = db.query_row(
+            "SELECT sql FROM sqlite_master WHERE name='history_chunk_payload'", [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(actual_layout.ends_with("WITHOUT ROWID"), legacy);
         db.execute(&index_manifest("?1","?2","?3"), params!["a",1,repeated]).unwrap();
         for (id, owner) in [(1, "a"), (2, "a"), (3, "b")] {
             db.execute("INSERT INTO snapshot_history VALUES(?1,?2,'!gridtimer-history-chunks-v1')", params![id,owner]).unwrap();
@@ -109,6 +159,16 @@ mod tests {
         let count = |db: &Connection, table: &str| db.query_row(
             &format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(count(&db, "history_chunk_reference"), 3);
+        // A direct copy keeps either layout and remains readable after
+        // running the older DDL as well. Existing dedup scope is unchanged.
+        let mut copy = Connection::open_in_memory().unwrap();
+        rusqlite::backup::Backup::new(&db, &mut copy).unwrap().step(-1).unwrap();
+        copy.execute_batch(&legacy_payload_schema()).unwrap();
+        assert_eq!(count(&copy, "history_chunk_payload"), 2);
+        assert_eq!(copy.query_row(
+            "SELECT payload FROM history_chunk_payload WHERE workspace_key='b' AND digest=?",
+            [digest], |r| r.get::<_, Vec<u8>>(0),
+        ).unwrap(), vec![0x11]);
         let tx = db.transaction().unwrap();
         tx.execute("DELETE FROM snapshot_history WHERE workspace_key='a'", []).unwrap();
         assert_eq!(count(&tx,"history_chunk_payload"), 1);
