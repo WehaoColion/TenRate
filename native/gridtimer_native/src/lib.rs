@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod ai_client;
 mod android_ai_images;
+#[cfg(unix)]
+mod android_temp_cache;
 mod android_game_bell;
 mod android_sticky_input;
 mod android_agent_progress;
