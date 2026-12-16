@@ -1,3 +1,5 @@
+[Android 3.0.3.109 修复知识目录快速重入时重复动画](android/release_notes_v3.0.3.109.md)。
+
 [Android 3.0.3.108 保留系统已选的应用语言](android/release_notes_v3.0.3.108.md)。
 
 [Android 3.0.3.107 减少计时格空闲绘制层](android/release_notes_v3.0.3.107.md)。

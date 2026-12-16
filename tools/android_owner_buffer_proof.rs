@@ -14,7 +14,7 @@ pub struct Buffer<'a> {
     pub height: u32,
 }
 
-enum Field<'a> { Number(u64), Bytes(&'a [u8]), Other }
+pub(crate) enum Field<'a> { Number(u64), Bytes(&'a [u8]), Other }
 
 fn number(input: &mut &[u8]) -> Result<u64, String> {
     let mut value = 0u64;
@@ -34,7 +34,7 @@ fn take<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8], String> {
     Ok(field)
 }
 
-fn fields<'a>(mut input: &'a [u8], mut read: impl FnMut(u64, Field<'a>) -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn fields<'a>(mut input: &'a [u8], mut read: impl FnMut(u64, Field<'a>) -> Result<(), String>) -> Result<(), String> {
     while !input.is_empty() {
         let wire = number(&mut input)?;
         let tag = wire >> 3;

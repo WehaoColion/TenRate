@@ -1803,6 +1803,13 @@ private class KnowledgeDirectoryMotion(
     private var boundView: android.view.View? = null
     private var boundActive = false
     private var generation = 0L
+    private var pendingStart: android.view.View.OnLayoutChangeListener? = null
+
+    private fun cancelPendingStart() {
+        val listener = pendingStart ?: return
+        pendingStart = null
+        boundView?.removeOnLayoutChangeListener(listener)
+    }
 
     companion object {
         private const val SETTLE_MILLIS = 240L
@@ -1829,7 +1836,8 @@ private class KnowledgeDirectoryMotion(
 
     fun bind(view: android.view.View, active: Boolean) {
         if (boundView === view && boundActive == active) return
-        generation += 1
+        cancelPendingStart()
+        val ticket = ++generation
         view.animate().cancel()
         boundView = view
         boundActive = active
@@ -1838,9 +1846,8 @@ private class KnowledgeDirectoryMotion(
             return
         }
         val start = {
-            if (boundView === view) {
+            if (boundView === view && boundActive && generation == ticket) {
                 view.translationX = kotlin.math.round(view.width * initialOffset)
-                val ticket = ++generation
                 view.animate()
                     .translationX(0f)
                     .setDuration(SETTLE_MILLIS)
@@ -1852,20 +1859,27 @@ private class KnowledgeDirectoryMotion(
             }
         }
         if (view.isLaidOut && view.width > 0) start()
-        else view.addOnLayoutChangeListener(object : android.view.View.OnLayoutChangeListener {
-            override fun onLayoutChange(
-                changed: android.view.View, left: Int, top: Int, right: Int, bottom: Int,
-                oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
-            ) {
-                changed.removeOnLayoutChangeListener(this)
-                start()
+        else {
+            val listener = object : android.view.View.OnLayoutChangeListener {
+                override fun onLayoutChange(
+                    changed: android.view.View, left: Int, top: Int, right: Int, bottom: Int,
+                    oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
+                ) {
+                    // Android may already be iterating a copy of removed listeners.
+                    if (pendingStart !== this || changed.width <= 0) return
+                    cancelPendingStart()
+                    start()
+                }
             }
-        })
+            pendingStart = listener
+            view.addOnLayoutChangeListener(listener)
+        }
     }
 
     fun release(view: android.view.View) {
         if (boundView === view) {
             generation += 1
+            cancelPendingStart()
             view.animate().cancel()
             boundView = null
             boundActive = false
@@ -3071,6 +3085,24 @@ mod retained_directory_identity_tests {
         let notify = paint.find("onIdentityPosted?.invoke()").unwrap();
         assert!(unlock < recover && recover < acknowledge && acknowledge < describe && describe < notify);
         assert!(paint[recover..acknowledge].contains("return false"));
+    }
+
+    #[test]
+    fn delayed_motion_cannot_restart_after_deactivation_release_or_rebind() {
+        let motion = section(CONTENTS, "private class KnowledgeDirectoryMotion(", "private data class KnowledgeIdentityModel(");
+        let bind = section(motion, "    fun bind(", "    fun release(");
+        let ticket = bind.find("val ticket = ++generation").unwrap();
+        let start = bind.find("val start = {").unwrap();
+        let stale = bind.find("boundView === view && boundActive && generation == ticket").unwrap();
+        assert!(ticket < start && start < stale && stale < bind.find(".translationX(0f)").unwrap());
+        assert!(bind.find("cancelPendingStart()").unwrap() < bind.find("boundView = view").unwrap());
+        let listener = section(bind, "override fun onLayoutChange(", "pendingStart = listener");
+        assert!(listener.contains("if (pendingStart !== this || changed.width <= 0) return"));
+        assert!(listener.find("cancelPendingStart()").unwrap() < listener.find("start()").unwrap());
+        let release = section(motion, "    fun release(", "    override fun toString()");
+        assert!(release.find("cancelPendingStart()").unwrap() < release.find("boundView = null").unwrap());
+        assert!(motion.contains("boundView?.removeOnLayoutChangeListener(listener)"));
+        assert!(motion.contains("private const val SETTLE_MILLIS = 240L"));
     }
 
     #[test]

@@ -11,6 +11,7 @@ const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
 #[allow(dead_code)]
 #[path = "../native/gridtimer_native/src/android_release_identity.rs"]
 mod android_release_identity;
+mod android_directory_bursts;
 mod android_directory_evidence;
 mod android_knowledge_motion_replay;
 use android_release_identity::installed_version;
@@ -371,6 +372,12 @@ fn open_folder_with_motion(root: &Path) -> Result<Option<String>, String> {
     let stages = android_frame_timings::Samples::parse(&timing).report();
     fs::write(root.join("motion_frame_durations.txt"), &stages).map_err(|e| e.to_string())?;
     println!("Unrecorded frame stage durations:\n{stages}");
+    // Diagnose the same retained rows after timing. No extra device requests or gate conditions.
+    let bursts = android_directory_bursts::report(&timing);
+    println!("{bursts}");
+    if let Err(error) = fs::write(root.join("motion_directory_bursts.txt"), bursts) {
+        eprintln!("Unscored burst report not saved: {error}");
+    }
     // Keep the original gate; these independent Android counters distinguish
     // scheduling, input, UI thread, upload and draw pressure for the next fix.
     let counters = timing.lines().filter(|line| {

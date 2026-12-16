@@ -1551,3 +1551,85 @@ jobs:
           path: game_mode_evidence/
           if-no-files-found: warn
           retention-days: 21
+
+  timer-trace-unscored:
+    name: Unscored Work timer crossover and Perfetto on API ${{ matrix.api }}
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[timer-trace]')
+    needs: release
+    continue-on-error: true
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tenrate-signed-apk
+          path: timer_apk
+      - name: Verify signed input and build isolated Rust instrument
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_ACTIONS" = true
+          cd timer_apk
+          shopt -s nullglob
+          files=(tenfold_v*.apk)
+          test "${#files[@]}" -eq 1
+          tr -d '\r' < "${files[0]}.sha256" | sha256sum -c -
+          digest=$(sha256sum "${files[0]}" | cut -d ' ' -f1)
+          test "$(awk 'NR==1 {print $1}' "${files[0]}.sha256")" = "$digest"
+          version=${files[0]#tenfold_v}
+          echo "TIMER_SHA=$digest" >> "$GITHUB_ENV"
+          echo "TIMER_VERSION=${version%.apk}" >> "$GITHUB_ENV"
+          cd ..
+          rustc --edition=2021 -D warnings --test tools/android_timer_frame_experiment.rs -o timer_experiment_tests
+          ./timer_experiment_tests
+          rustc --edition=2021 -D warnings -O tools/android_timer_frame_experiment.rs -o timer_experiment
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          test -e /dev/kvm
+      - name: Fresh native-size emulator, untraced 2x2 first then independent traces
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          # New AVD only; no device snapshot, user profile, account or backup.
+          force-avd-creation: true
+          emulator-port: 5554
+          disable-animations: false
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: |
+            test "$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
+            adb -s emulator-5554 install timer_apk/tenfold_v*.apk
+            adb -s emulator-5554 shell pm grant com.ofairyo.gridtimer android.permission.POST_NOTIFICATIONS
+            adb -s emulator-5554 shell settings put global window_animation_scale 1.0
+            adb -s emulator-5554 shell settings put global transition_animation_scale 1.0
+            adb -s emulator-5554 shell settings put global animator_duration_scale 1.0
+            adb -s emulator-5554 shell cmd locale set-app-locales com.ofairyo.gridtimer --user 0 --locales zh-CN
+            adb -s emulator-5554 shell am start -W -n com.ofairyo.gridtimer/.MainActivity
+            timeout -k 5s 600s ./timer_experiment --ci-fresh-trace emulator-5554 "$GITHUB_SHA" "$TIMER_VERSION" "$TIMER_SHA" timer_unscored
+      - name: Report observations only, never a release verdict
+        if: always()
+        shell: bash
+        run: |
+          echo 'Unscored diagnostics. The separate work/game gate still requires the full 16.7 ms budget.' >> "$GITHUB_STEP_SUMMARY"
+          if test -s timer_unscored/windows.csv; then cat timer_unscored/windows.csv; else echo 'No controlled timing matrix.'; fi
+          if test -s timer_unscored/trace_complete.txt; then cat timer_unscored/trace_observations.csv; else echo 'Trace pair incomplete.'; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timer-unscored-api${{ matrix.api }}-${{ github.sha }}
+          path: timer_unscored/
+          if-no-files-found: warn
+          retention-days: 7
