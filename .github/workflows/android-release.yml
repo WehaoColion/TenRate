@@ -1150,6 +1150,11 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           test -e /dev/kvm
+      - name: Select API 35 functional AVD resources
+        if: matrix.api == 35
+        id: functional_avd
+        shell: bash
+        run: bash tools/android_functional_avd_capacity.sh
       - name: Boot Android emulator, install signed APK and inspect AI chat
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -1157,6 +1162,8 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
+          cores: ${{ steps.functional_avd.outputs.cores || '2' }}
+          ram-size: ${{ steps.functional_avd.outputs.ram || '' }}
           disable-animations: true
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
@@ -1213,6 +1220,8 @@ jobs:
           test "${#packages[@]}" -eq 1
           tr -d '\r' < "${packages[0]}.sha256" | sha256sum -c -
           cd ..
+          rustc --edition=2021 -D warnings --test tools/android_locale_probe.rs -o android_locale_probe_tests
+          ./android_locale_probe_tests
           rustc --edition=2021 -D warnings -O tools/android_locale_probe.rs -o android_locale_probe
       - name: Enable KVM acceleration
         shell: bash
@@ -1221,6 +1230,11 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           test -e /dev/kvm
+      - name: Select API 35 functional AVD resources
+        if: matrix.api == 35
+        id: functional_avd
+        shell: bash
+        run: bash tools/android_functional_avd_capacity.sh
       - name: Boot Android emulator, install signed APK and verify ten non-Chinese locales
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -1228,6 +1242,8 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
+          cores: ${{ steps.functional_avd.outputs.cores || '2' }}
+          ram-size: ${{ steps.functional_avd.outputs.ram || '' }}
           disable-animations: true
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
