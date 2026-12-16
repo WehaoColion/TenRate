@@ -2,10 +2,17 @@
 //! real SQLite and emitted into the Android schema upgrade.
 const PAYLOAD: &str = "CREATE TABLE IF NOT EXISTS history_chunk_payload (workspace_key TEXT NOT NULL, digest BLOB NOT NULL CHECK(length(digest)=32), payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 2048), PRIMARY KEY(workspace_key,digest)) WITHOUT ROWID";
 const MANIFEST: &str = "CREATE TABLE IF NOT EXISTS history_chunk_manifest (workspace_key TEXT NOT NULL, history_id INTEGER NOT NULL, raw_bytes INTEGER NOT NULL CHECK(raw_bytes BETWEEN 1 AND 134217728), raw_digest BLOB NOT NULL CHECK(length(raw_digest)=32), ordered_ids BLOB NOT NULL CHECK(length(ordered_ids)>0 AND length(ordered_ids)%32=0), PRIMARY KEY(workspace_key,history_id)) WITHOUT ROWID";
-const REFERENCE: &str = "CREATE TABLE IF NOT EXISTS history_chunk_reference (workspace_key TEXT NOT NULL, history_id INTEGER NOT NULL, digest BLOB NOT NULL CHECK(length(digest)=32), PRIMARY KEY(workspace_key,history_id,digest)) WITHOUT ROWID";
-const BY_DIGEST: &str = "CREATE INDEX IF NOT EXISTS history_chunk_reference_digest ON history_chunk_reference(workspace_key,digest)";
+const REFERENCE: &str = "CREATE TABLE IF NOT EXISTS history_chunk_reference (workspace_key TEXT NOT NULL, history_id INTEGER NOT NULL, digest BLOB NOT NULL CHECK(length(digest)=32), PRIMARY KEY(workspace_key,digest,history_id)) WITHOUT ROWID";
+// The previous WITHOUT ROWID secondary index repeated every digest and
+// primary key. New stores use one tree; both point lookups and manifest-based
+// release bind its leading key columns. Existing tables/triggers are untouched.
 const REMOVE_REFERENCES: &str = "CREATE TRIGGER IF NOT EXISTS history_manifest_release AFTER DELETE ON history_chunk_manifest BEGIN
-    DELETE FROM history_chunk_reference WHERE workspace_key=OLD.workspace_key AND history_id=OLD.history_id; END";
+    DELETE FROM history_chunk_reference
+    WHERE workspace_key=OLD.workspace_key AND history_id=OLD.history_id AND digest IN (
+        WITH RECURSIVE offsets(p) AS (VALUES(1) UNION ALL
+            SELECT p+32 FROM offsets WHERE p+32<=length(OLD.ordered_ids))
+        SELECT substr(OLD.ordered_ids,p,32) FROM offsets
+    ); END";
 const REMOVE_UNUSED: &str = "CREATE TRIGGER IF NOT EXISTS history_chunk_release AFTER DELETE ON history_chunk_reference BEGIN
     DELETE FROM history_chunk_payload WHERE workspace_key=OLD.workspace_key AND digest=OLD.digest
     AND NOT EXISTS (SELECT 1 FROM history_chunk_reference WHERE workspace_key=OLD.workspace_key AND digest=OLD.digest); END";
@@ -24,7 +31,7 @@ fn index_manifest(owner: &str, id: &str, ids: &str) -> String {
 }
 
 fn schema() -> Vec<String> {
-    let mut statements: Vec<_> = [PAYLOAD, MANIFEST, REFERENCE, BY_DIGEST, REMOVE_UNUSED,
+    let mut statements: Vec<_> = [PAYLOAD, MANIFEST, REFERENCE, REMOVE_UNUSED,
         REMOVE_REFERENCES, REMOVE_DELETED, REMOVE_REWRITTEN].iter().map(|s| s.to_string()).collect();
     let insert = index_manifest("NEW.workspace_key", "NEW.history_id", "NEW.ordered_ids");
     statements.push(format!("CREATE TRIGGER IF NOT EXISTS history_manifest_index AFTER INSERT ON history_chunk_manifest BEGIN {insert}; END"));

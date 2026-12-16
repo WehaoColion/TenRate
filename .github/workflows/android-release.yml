@@ -502,7 +502,7 @@ jobs:
 
   storage-growth-emulator:
     name: Android ${{ matrix.api }} signed APK fixed-length storage growth measurement
-    needs: release
+    needs: [release, history-readback-probe]
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     strategy:
@@ -518,6 +518,16 @@ jobs:
         with:
           name: tenrate-signed-apk
           path: signed_apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-sqlite-readback-x86_64
+          path: readback_probe
+      - name: Verify and extract this run's device verifier
+        working-directory: readback_probe
+        run: |
+          sha256sum -c tenrate-readback.tar.sha256
+          tar -xf tenrate-readback.tar android_history_fixture
+          test -x android_history_fixture
       - name: Verify exact APK and compile Rust storage measurement
         shell: bash
         run: |
@@ -562,8 +572,19 @@ jobs:
             set -eu
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             adb install -r signed_apk/tenfold_v*.apk
+            adb push readback_probe/android_history_fixture /data/local/tmp/tenrate_history_readback
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             ./knowledge_save_probe storage_growth_evidence --storage-growth
+      - name: Require both durability and allocated-size receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd storage_growth_evidence
+          for phase in stopped restarted; do
+            grep -Fx 'verified_history_rows=3003 current=exact quarantine=0 quick_check=ok' "verified_growth_${phase}.txt"
+          done
+          grep -F 'size_gate=PASS api=${{ matrix.api }} edits=3000 ' growth_gate.txt
+          grep -Fx 'Overall: PASS' report.md
       - name: Upload storage measurements and exact save receipts
         if: always()
         uses: actions/upload-artifact@v4

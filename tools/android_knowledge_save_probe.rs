@@ -34,6 +34,7 @@
 mod android_ime_paced_text;
 use android_ime_paced_text::ImeStableText;
 mod android_storage_growth_evidence;
+mod android_storage_growth_gate;
 mod android_storage_migration_probe;
 mod android_probe_root;
 mod android_share_cache_listing;
@@ -1747,13 +1748,18 @@ fn run(root: &Path) -> Result<String, String> {
 const STORAGE_CHECKPOINTS: [usize; 5] = [100, 500, 1000, 2500, 3000];
 const STORAGE_ROUNDS: usize = STORAGE_CHECKPOINTS[STORAGE_CHECKPOINTS.len() - 1];
 
-fn storage_body_exact(expected: &str) -> Result<bool, String> {
-    // The fixture has one text block. Compare the actual body, not a substring
-    // or a visible receipt alone. Both alternating values have equal length.
-    let result = live_sqlite(&format!(
-        "SELECT count(*) FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{NESTED_PAGE}' AND json_array_length(n.value,'$.document.blocks')=1 AND json_extract(n.value,'$.document.blocks[0].text')='{expected}';"
+fn storage_receipt(expected: &str) -> Result<Option<String>, String> {
+    // Pin the latest history identity and exact current bytes in the same
+    // read transaction as the single-text-block receipt, without a writer.
+    let result = read_live_sqlite(&format!(
+        "SELECT h.id,h.sha256,h.envelope_sha256,hex(s.app_data_json) \
+         FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n, snapshot_history h \
+         WHERE h.id=(SELECT max(id) FROM snapshot_history) AND h.workspace_key='guest' \
+         AND s.workspace_key='guest' AND json_extract(n.value,'$.title')='{NESTED_PAGE}' \
+         AND json_array_length(n.value,'$.document.blocks')=1 \
+         AND json_extract(n.value,'$.document.blocks[0].text')='{expected}';"
     ))?;
-    Ok(result.trim() == "1")
+    Ok((result.lines().count() == 1).then(|| result.trim().to_owned()))
 }
 
 fn storage_sample(root: &Path, stage: &str) -> Result<(), String> {
@@ -1761,14 +1767,16 @@ fn storage_sample(root: &Path, stage: &str) -> Result<(), String> {
         |script| cmd(&["shell", script]))
 }
 
-fn wait_storage_body(expected: &str, started: std::time::Instant) -> Result<u128, String> {
+fn wait_storage_body(expected: &str, started: std::time::Instant) -> Result<(u128, String), String> {
     while started.elapsed().as_millis() < EDIT_BUDGET_MS {
         let xml = dump()?;
         if append_caret_proven(&xml, expected) &&
-            has_save_state(&xml, "document_save_local_saved") && storage_body_exact(expected)? {
-            let elapsed = started.elapsed().as_millis();
-            if elapsed <= EDIT_BUDGET_MS { return Ok(elapsed); }
-            break;
+            has_save_state(&xml, "document_save_local_saved") {
+            if let Some(receipt) = storage_receipt(expected)? {
+                let elapsed = started.elapsed().as_millis();
+                if elapsed <= EDIT_BUDGET_MS { return Ok((elapsed, receipt)); }
+                break;
+            }
         }
         sleep(Duration::from_millis(120));
     }
@@ -1875,8 +1883,9 @@ fn storage_growth(root: &Path) -> Result<String, String> {
     let mut body = String::from("7391804025006010");
     let started = std::time::Instant::now();
     cmd(&["shell", "input", "text", &body])?;
-    wait_storage_body(&body, started)?;
+    let (_, initial) = wait_storage_body(&body, started)?;
     storage_sample(root, "0000")?;
+    let mut original = android_storage_growth_gate::Original::capture(&initial)?;
     let mut elapsed_csv = String::from("round,elapsed_ms,authored_body_bytes\n");
     for round in 1..=STORAGE_ROUNDS {
         // Only the final digit changes; actual user content does not grow.
@@ -1886,8 +1895,9 @@ fn storage_growth(root: &Path) -> Result<String, String> {
         cmd(&["shell", &format!("input keyevent KEYCODE_DEL && input text {digit}")])?;
         body.pop();
         body.push(digit);
-        let elapsed = wait_storage_body(&body, started)
+        let (elapsed, receipt) = wait_storage_body(&body, started)
             .map_err(|error| format!("Storage edit round {round}: {error}"))?;
+        original.rotate(&receipt).map_err(|error| format!("Storage history round {round}: {error}"))?;
         elapsed_csv.push_str(&format!("{round},{elapsed},{}\n", body.len()));
         if round % 25 == 0 || STORAGE_CHECKPOINTS.contains(&round) {
             fs::write(root.join("storage_edit_receipts.csv"), &elapsed_csv).map_err(|e| e.to_string())?;
@@ -1898,14 +1908,18 @@ fn storage_growth(root: &Path) -> Result<String, String> {
     }
     cmd(&["shell", "am", "force-stop", PACKAGE])?;
     require_stopped_app()?;
-    if !storage_body_exact(&body)? { return Err("Fixed-length authored body lost after process death".into()); }
+    if storage_receipt(&body)?.is_none() { return Err("Fixed-length authored body lost after process death".into()); }
     storage_sample(root, "stopped")?;
+    original.verify(root, "stopped")?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(7));
     directory(root)?;
-    if !storage_body_exact(&body)? { return Err("Fixed-length authored body lost after restart".into()); }
+    if storage_receipt(&body)?.is_none() { return Err("Fixed-length authored body lost after restart".into()); }
     storage_sample(root, "restarted")?;
-    Ok(format!("Measured Android {version}: {STORAGE_ROUNDS} real fixed-length edits, exact SQLite and UI receipts, and durable content after process death. Storage samples at 0/100/500/1000/2500/3000 edits and restart. This is measurement evidence, not a claim that storage growth has plateaued."))
+    cmd(&["shell", "am", "force-stop", PACKAGE])?;
+    original.verify(root, "restarted")?;
+    let size = android_storage_growth_gate::finish(root)?;
+    Ok(format!("Android {version}: {STORAGE_ROUNDS} fixed-length edits with exact SQLite and UI receipts. Durability PASS: 3003 exact history rows and current bytes verified before and after restart. {size}"))
 }
 
 fn main() {

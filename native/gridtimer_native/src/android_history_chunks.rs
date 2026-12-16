@@ -13,6 +13,9 @@
 //! legacy payload until the new representation has been read back and verified.
 use ring::digest::{digest, SHA256};
 
+#[path = "android_recent_history.rs"]
+mod recent;
+
 pub const MAX_RAW_BYTES: usize = 128 * 1024 * 1024;
 const MIN_CHUNK: usize = 256;
 const MAX_CHUNK: usize = 2048;
@@ -365,7 +368,11 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
         let plan = {
             let bytes = unsafe { env.get_array_elements(&raw, jni::objects::ReleaseMode::NoCopyBack) }.ok()?;
             let buffer = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) };
-            authenticated_chunk_plan(buffer, &prefix, &expected, &envelope, supported)?
+            if length < 16 * 1024 {
+                recent::recent_plan(buffer, &prefix, &expected, &envelope, supported)?
+            } else {
+                authenticated_chunk_plan(buffer, &prefix, &expected, &envelope, supported)?
+            }
         };
         env.byte_array_from_slice(&plan).ok().map(|array| array.into_raw())
     })).ok().flatten().unwrap_or(std::ptr::null_mut());
