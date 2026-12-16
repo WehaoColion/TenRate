@@ -1,3 +1,5 @@
+[Android 3.0.3.105 修正计时工作面板验收定位](android/release_notes_v3.0.3.105.md)。
+
 [Android 3.0.3.104 修复安卓存储压测 SDK 启动](android/release_notes_v3.0.3.104.md)。
 
 [Android 3.0.3.103 修复存储压测镜像准备](android/release_notes_v3.0.3.103.md)。
