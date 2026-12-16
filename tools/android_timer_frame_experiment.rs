@@ -7,6 +7,12 @@ mod android_board_adb;
 mod android_frame_timings;
 #[allow(dead_code)]
 mod android_fresh_hierarchy;
+#[allow(dead_code)] // Shared safe protobuf wire reader, not a directory measurement.
+mod android_owner_buffer_proof;
+#[allow(dead_code)]
+#[path = "../native/gridtimer_native/src/android_release_identity.rs"]
+mod android_release_identity;
+mod android_timer_trace;
 
 use std::{env, fs, path::{Path, PathBuf}, thread::sleep, time::{Duration, Instant}};
 
@@ -251,7 +257,7 @@ impl Metrics {
 
     fn cells(&self) -> String {
         let status = if self.frames == 0 { "no_sample" }
-            else if self.p95_us[0].is_none() || self.missing != 0 || self.retained < self.frames { "partial_ring" }
+            else if self.p95_us[0].is_none() || self.missing != 0 || self.retained != self.frames { "partial_ring" }
             else { "sampled" };
         let values: Vec<_> = self.p95_us.iter().map(|value| value.map(|v| format!("{v:.3}")).unwrap_or_default()).collect();
         format!("{status},{},{},{},{},{},{},{},{}", self.workload_ms, self.frames, self.janky,
@@ -296,7 +302,7 @@ impl Identity {
             if value.parse::<f32>() != Ok(1.0) { return Err(format!("Expected animation scale 1.0: {name}")); }
         }
         let locale = device.shell(&["cmd", "locale", "get-app-locales", PACKAGE, "--user", "0"])?;
-        if !locale.contains("[zh-CN]") { return Err("Expected the disposable work timer to use the zh-CN fixture locale".into()); }
+        if locale != format!("Locales for {PACKAGE} for user 0 are [zh-CN]") { return Err("Expected the disposable work timer to use the zh-CN fixture locale".into()); }
         let process = device.shell(&["pidof", PACKAGE])?;
         if process.is_empty() || !process.bytes().all(|b| b.is_ascii_digit()) { return Err("Expected one foreground timer app process".into()); }
         Ok(Self { version: installed.to_owned(), apk_sha: apk_sha.into(), api,
@@ -320,10 +326,12 @@ impl Identity {
     }
 }
 
-fn probe(device: &Device<'_>, root: &Path, commit: &str, version: &str, apk_sha: &str) -> Result<(), String> {
+fn probe(device: &Device<'_>, root: &Path, commit: &str, version: &str, apk_sha: &str, fresh: bool) -> Result<(), String> {
     let identity = Identity::read(device, version, apk_sha)?;
     fs::write(root.join("identity.tsv"), identity.metadata(device.serial, commit)).map_err(|e| e.to_string())?;
+    if fresh { android_timer_trace::start_fixture(device, version)?; }
     let top = device.top(State::Running)?;
+    let mut comparable = true;
     let mut state = State::Running;
     let mut scroll_anchor: Option<Viewport> = None;
     let mut rows = String::from("trial,state,viewport,elapsed_before_s,elapsed_restored_s,slots_before,slots_at_end,slots_restored,sample_status,workload_ms,android_frames,android_janky,android_p90_ms,retained_rows,flagged_rows,missing_frame_times");
@@ -353,7 +361,8 @@ fn probe(device: &Device<'_>, root: &Path, commit: &str, version: &str, apk_sha:
                     let moved = Viewport::scrolled(&device.tree()?)?;
                     if moved.window != before.viewport.window
                         || scroll_anchor.as_ref().is_some_and(|expected| !expected.matches(&moved)) {
-                        return Err("Scrolling ended at a non-matching board position; the A/B pair is not controlled".into());
+                        // Preserve every raw observation, but withhold the paired report.
+                        comparable = false;
                     }
                     device.swipe(before.viewport.window, false, 3)?;
                     if scroll_anchor.is_none() { scroll_anchor = Some(moved.clone()); }
@@ -362,13 +371,26 @@ fn probe(device: &Device<'_>, root: &Path, commit: &str, version: &str, apk_sha:
                 let after = device.top(state)?;
                 before.check_phase(&after, state)?;
                 let end = scrolled.as_ref().unwrap_or(&after.viewport);
+                if fresh && ((metrics.frames == 0 && (scroll || state == State::Running))
+                    || metrics.retained != metrics.frames || metrics.missing != 0) {
+                    comparable = false;
+                }
                 rows.push_str(&format!("{trial},{},{viewport},{},{},{},{},{},{}\n", state.name(),
                     before.seconds, after.seconds, before.viewport.anchor(), end.anchor(), after.viewport.anchor(), metrics.cells()));
+                fs::write(root.join("observations_unverified.csv"), &rows).map_err(|e| e.to_string())?;
             }
         }
     }
     if Identity::read(device, version, apk_sha)? != identity { return Err("Device, app process, or run identity changed while sampling".into()); }
-    fs::write(root.join("windows.csv"), rows).map_err(|e| e.to_string())?;
+    if comparable {
+        fs::rename(root.join("observations_unverified.csv"), root.join("windows.csv")).map_err(|e| e.to_string())?;
+    }
+    // Only after the untraced crossover has finished. Do not include these rows
+    // in the timing comparison, even if their trace passes the integrity check.
+    if fresh {
+        android_timer_trace::record_pair(device, &identity, root, &top)?;
+    }
+    if !comparable { return Err("Unmatched landing or incomplete frame ring: no controlled A/B result".into()); }
     Ok(())
 }
 
@@ -377,8 +399,9 @@ fn hex(s: &str, width: usize) -> bool {
 }
 
 fn launch(args: &[String]) -> Result<(), String> {
-    let [serial, commit, version, apk_sha, out] = args else {
-        return Err("Usage: timer-frame-experiment emulator-N COMMIT40 VERSION SIGNED_APK_SHA256 NEW_EVIDENCE_DIR".into());
+    let fresh = args.first().is_some_and(|s| s == "--ci-fresh-trace");
+    let [serial, commit, version, apk_sha, out] = &args[usize::from(fresh)..] else {
+        return Err("Usage: timer-frame-experiment [--ci-fresh-trace] emulator-N COMMIT40 VERSION SIGNED_APK_SHA256 NEW_EVIDENCE_DIR".into());
     };
     if !serial.strip_prefix("emulator-").is_some_and(|port| port.parse::<u16>().is_ok())
         || !hex(commit, 40) || !hex(apk_sha, 64) || version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
@@ -387,7 +410,7 @@ fn launch(args: &[String]) -> Result<(), String> {
     let root = PathBuf::from(out);
     fs::create_dir(&root).map_err(|e| format!("Create new evidence directory: {e}"))?;
     let device = Device { serial, xml_path: format!("/sdcard/tenrate-timer-diagnostic-{}.xml", std::process::id()) };
-    let result = probe(&device, &root, commit, version, apk_sha);
+    let result = probe(&device, &root, commit, version, apk_sha, fresh);
     if let Err(error) = &result { let _ = fs::write(root.join("experiment_incomplete.txt"), error); }
     result
 }
