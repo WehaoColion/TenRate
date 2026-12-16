@@ -217,6 +217,16 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.106",
+        updatedAt = "",
+        summary = "核验 Android 语言状态和功能验收环境",
+        sections = listOf(
+            AndroidUpdateSection("设备验收", listOf(
+                "验证切换前后系统语言，并继续检查实际导航标签；Android 15 功能检查仅在宿主资源足够时增配，计时与动效的性能标准不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.105",
         updatedAt = "",
         summary = "修正计时工作面板验收定位",
