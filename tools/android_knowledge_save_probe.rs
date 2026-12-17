@@ -1081,6 +1081,37 @@ fn type_sticky_row(row: &str) -> Result<(), String> {
     Ok(())
 }
 
+// Compare only the synthetic fixture. Offsets are UTF-8 bytes, zero based.
+// Report raw bytes so a missing LF cannot be mistaken for a lost digit.
+fn authored_byte_difference(expected: &str, observed: &str) -> String {
+    let expected = expected.as_bytes();
+    let observed = observed.as_bytes();
+    if expected == observed {
+        return "first_diff=none".to_owned();
+    }
+    let prefix = expected.iter().zip(observed).take_while(|(a, b)| a == b).count();
+    let suffix = expected[prefix..].iter().rev().zip(observed[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b).count();
+    let byte_at = |bytes: &[u8]| bytes.get(prefix)
+        .map_or_else(|| "end".to_owned(), |byte| format!("0x{byte:02X}"));
+    format!("first_diff_offset={prefix} expected_byte={} observed_byte={} unchanged_suffix_bytes={suffix}",
+        byte_at(expected), byte_at(observed))
+}
+
+#[test]
+fn sticky_fixture_reports_lost_fifth_line_break_not_a_digit() {
+    let authored = sticky_authored_body();
+    let first_five = authored.split_inclusive('\n').take(8).collect::<String>();
+    assert_eq!(first_five.len(), 208);
+    assert_eq!(authored_byte_difference(&first_five, first_five.strip_suffix('\n').unwrap()),
+        "first_diff_offset=207 expected_byte=0x0A observed_byte=end unchanged_suffix_bytes=0");
+    assert_eq!(authored_byte_difference("12\n34", "1\n34"),
+        "first_diff_offset=1 expected_byte=0x32 observed_byte=0x0A unchanged_suffix_bytes=3");
+    assert_eq!(authored_byte_difference("短", "短"), "first_diff=none");
+    assert_eq!(authored_byte_difference("短", "矮"),
+        "first_diff_offset=2 expected_byte=0xAD observed_byte=0xAE unchanged_suffix_bytes=0");
+}
+
 fn verify_sticky_body_progress(evidence: &Path, row_index: usize, expected: &str) -> Result<(), String> {
     // A key event updates editor state synchronously, while the accessibility
     // snapshot can publish one frame later. Observe that same input without
@@ -1099,13 +1130,14 @@ fn verify_sticky_body_progress(evidence: &Path, row_index: usize, expected: &str
     fs::write(evidence.join(format!("authored_input_row_{:02}.xml", row_index + 1)), &xml)
         .map_err(|error| error.to_string())?;
     fs::write(evidence.join(format!("authored_input_row_{:02}_comparison.txt", row_index + 1)),
-        format!("expected_bytes={} observed_bytes={} observations={} elapsed_ms={}\nexpected={expected:?}\nobserved={observed:?}\n",
-            expected.len(), observed.len(), observations, started.elapsed().as_millis()))
+        format!("expected_bytes={} observed_bytes={} observations={} elapsed_ms={}\n{}\nexpected={expected:?}\nobserved={observed:?}\n",
+            expected.len(), observed.len(), observations, started.elapsed().as_millis(),
+            authored_byte_difference(expected, &observed)))
         .map_err(|error| error.to_string())?;
     if observed != expected {
         capture(evidence, "authored_input_row_failure");
-        return Err(format!("Sticky input integrity failed after row {} before version creation: expected {} bytes, observed {} bytes; no repair or version timing attempted",
-            row_index + 1, expected.len(), observed.len()));
+        return Err(format!("Sticky input integrity failed after row {} before version creation: expected {} bytes, observed {} bytes ({}); no repair or version timing attempted",
+            row_index + 1, expected.len(), observed.len(), authored_byte_difference(expected, &observed)));
     }
     Ok(())
 }
@@ -1116,12 +1148,12 @@ fn verify_sticky_authored_input(evidence: &Path, xml: &str) -> Result<(), String
     let observed = sticky_body_text(xml).unwrap_or_default();
     fs::write(evidence.join("authored_input.xml"), xml).map_err(|error| error.to_string())?;
     fs::write(evidence.join("authored_input_comparison.txt"),
-        format!("expected_bytes={} observed_bytes={}\nexpected={expected:?}\nobserved={observed:?}\n",
-            expected.len(), observed.len())).map_err(|error| error.to_string())?;
+        format!("expected_bytes={} observed_bytes={}\n{}\nexpected={expected:?}\nobserved={observed:?}\n",
+            expected.len(), observed.len(), authored_byte_difference(&expected, &observed))).map_err(|error| error.to_string())?;
     if observed != expected {
         capture(evidence, "authored_input_failure");
-        return Err(format!("Sticky input integrity failed before version creation: expected {} bytes, observed {} bytes; no repair or version timing attempted",
-            expected.len(), observed.len()));
+        return Err(format!("Sticky input integrity failed before version creation: expected {} bytes, observed {} bytes ({}); no repair or version timing attempted",
+            expected.len(), observed.len(), authored_byte_difference(&expected, &observed)));
     }
     Ok(())
 }
