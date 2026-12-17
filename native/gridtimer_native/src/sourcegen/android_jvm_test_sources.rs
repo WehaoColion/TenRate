@@ -273,6 +273,64 @@ class TenfoldEditingTest {
         assertTrue(StickyEnterFrame().acceptFieldEdit(entered, deleted))
     }
 
+    @Test fun earlierPhysicalDigitCanReachTheProcessorAfterTheEighthEnter() {
+        val prefix = (1..5).joinToString("") { row ->
+            "0$row" + "12345678909876543210".repeat(2).drop(2) + "\n".repeat(listOf(1,2,3,1,1)[row - 1])
+        }.dropLast(2)
+        assertEquals(206, prefix.length)
+        val base = TextFieldValue(prefix, TextRange(206))
+        val entered = TextFieldValue(prefix + "\n", TextRange(207))
+        val processor = androidx.compose.ui.text.input.EditProcessor()
+        processor.reset(base, null)
+        val frame = StickyEnterFrame()
+        frame.observeDigit(base, '0'.code, 4, 10L)
+        frame.appliedEnter(base, entered)
+        assertFalse(frame.acceptFieldEdit(entered, base.copy()))
+        val digit = processor.apply(listOf(androidx.compose.ui.text.input.CommitTextCommand("0", 1)))
+        assertEquals(207, digit.text.length)
+        val ordered = requireNotNull(frame.lateDigit(entered, digit, 100L))
+        assertEquals(TextFieldValue(prefix + "0\n", TextRange(208)), ordered)
+        frame.appliedEnter(digit, ordered)
+        assertFalse(frame.acceptFieldEdit(ordered, digit.copy()))
+        processor.reset(ordered, null)
+        val deleted = processor.apply(listOf(androidx.compose.ui.text.input.DeleteSurroundingTextCommand(1, 0)))
+        assertEquals(digit, deleted)
+        assertTrue(StickyEnterFrame().acceptFieldEdit(ordered, deleted))
+        frame.observeDigit(ordered, -1, 4, 90L) // physical Backspace before recomposition
+        assertTrue(frame.acceptFieldEdit(ordered, deleted))
+    }
+
+    @Test fun delayedDigitRequiresTheExactFrameKeyTailAndUnchangedPrefix() {
+        val base = TextFieldValue("甲🙂", TextRange(3))
+        val entered = TextFieldValue("甲🙂\n", TextRange(4))
+        val digit = TextFieldValue("甲🙂0", TextRange(4))
+        fun pending(key: Int = '0'.code) = StickyEnterFrame().also {
+            it.observeDigit(base, key, 4, 10L)
+            it.appliedEnter(base, entered)
+        }
+        assertNull(pending(-1).lateDigit(entered, digit, 100L))
+        assertNull(pending('1'.code).lateDigit(entered, digit, 100L))
+        assertNull(pending().lateDigit(entered.copy(), digit, 100L))
+        assertNull(pending().lateDigit(entered, digit.copy(composition = TextRange(3, 4)), 100L))
+        assertNull(pending().lateDigit(entered, digit.copy(selection = TextRange(3)), 100L))
+        assertNull(pending().lateDigit(entered, digit.copy(selection = TextRange(4, 3)), 100L))
+        assertNull(pending().lateDigit(entered, TextFieldValue("乙🙂0", TextRange(4)), 100L))
+        assertNull(pending().apply { cancelKey() }.lateDigit(entered, digit, 100L))
+        assertNull(pending().apply { observeDigit(entered, -1, 4, 90L) }.lateDigit(entered, digit, 100L))
+        assertNull(pending().lateDigit(entered, digit, 511L))
+        assertNull(pending().apply { checkEnter(5, 100L) }.lateDigit(entered, digit, 100L))
+        assertNull(pending().apply { checkEnter(4, 9L) }.lateDigit(entered, digit, 100L))
+        val ambiguous = StickyEnterFrame()
+        repeat(3) { ambiguous.observeDigit(base, '0'.code, 4, 10L) }
+        ambiguous.appliedEnter(base, entered)
+        assertNull(ambiguous.lateDigit(entered, digit, 100L))
+        assertTrue(ambiguous.acceptFieldEdit(entered, digit))
+        val repeated = TextFieldValue("甲🙂\n\n", TextRange(5))
+        val frame = pending()
+        frame.appliedEnter(entered, repeated)
+        assertEquals(TextFieldValue("甲🙂0\n\n", TextRange(6)), frame.lateDigit(repeated, digit, 100L))
+    }
+
     @Test fun stickyEnterPreservesDistinctEditsCompositionSelectionAndInterveningChanges() {
         val digit = TextFieldValue("甲🙂0", TextRange(4))
         val entered = TextFieldValue(digit.text + "\n", TextRange(5))

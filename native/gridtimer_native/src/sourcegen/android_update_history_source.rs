@@ -217,6 +217,16 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.116",
+        updatedAt = "",
+        summary = "保护便签实体键连按时的换行",
+        sections = listOf(
+            AndroidUpdateSection("便签", listOf(
+                "限定在同一编辑状态及可核对的按键回调内，保留已输入的换行。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.115",
         updatedAt = "",
         summary = "移除知识目录的冗余透明背景",

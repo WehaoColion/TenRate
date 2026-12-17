@@ -1419,6 +1419,42 @@ fn sticky_blank_body(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Scope the optional audit to this editor run on the signed emulator. A gate
+// PASS with no matching callback is not proof that the ordering fix was hit.
+fn focused_sticky_audit(log: &str, bookmark: &str, pid: &str) -> Option<(usize, String)> {
+    if pid.is_empty() || !pid.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+    let mut started = false;
+    let mut merged = 0;
+    let mut out = String::new();
+    for line in log.lines() {
+        let Some((tag, payload)) = line.split_once("): ") else { continue; };
+        let Some(source) = tag.strip_prefix("I/NoteSaveLatency(") else { continue; };
+        if payload == bookmark { started = true; continue; }
+        if !started || source.trim() != pid { continue; }
+        if !["phase=sticky_enter ", "phase=sticky_enter_applied ", "phase=sticky_enter_callback ",
+            "phase=sticky_enter_layout "].iter().any(|prefix| payload.starts_with(prefix)) { continue; }
+        merged += usize::from(payload.starts_with("phase=sticky_enter_callback ")
+            && payload.split_ascii_whitespace().any(|segment| segment == "ordered_digit_enter=true"));
+        out.push_str(payload);
+        out.push('\n');
+    }
+    started.then_some((merged, out))
+}
+
+#[test]
+fn sticky_audit_scopes_only_current_bookmark_and_process() {
+    let trace = "I/NoteSaveLatency( 9): phase=sticky_enter_callback ordered_digit_enter=true\n\
+        I/NoteSaveLatency( 1): bookmark-current\n\
+        I/NoteSaveLatency(99): phase=sticky_enter_callback ordered_digit_enter=true\n\
+        I/NoteSaveLatency( 9): phase=sticky_enter_applied ordered_digit_enter=true\n\
+        I/NoteSaveLatency( 9): phase=sticky_enter_callback ordered_digit_enter=false\n\
+        I/NoteSaveLatency( 9): phase=sticky_enter_callback ordered_digit_enter=true\n";
+    let (merged, lines) = focused_sticky_audit(trace, "bookmark-current", "9").unwrap();
+    assert_eq!((merged, lines.lines().count()), (1, 3));
+    assert!(focused_sticky_audit(trace, "bookmark-missing", "9").is_none());
+    assert!(focused_sticky_audit(trace, "bookmark-current", "9 99").is_none());
+}
+
 fn sticky_version_pressure(root: &Path, rounds: usize) -> Result<String, String> {
     let evidence = root.join("sticky_version_pressure");
     fs::create_dir_all(&evidence).map_err(|e|e.to_string())?;
@@ -1435,6 +1471,11 @@ fn sticky_version_pressure(root: &Path, rounds: usize) -> Result<String, String>
     let body = elements(&dump()?).into_iter().filter(|n|n.class_name.ends_with("EditText")
         && n.bounds[2]>n.bounds[0] && n.bounds[3]>n.bounds[1]).max_by_key(|n|n.bounds[1])
         .ok_or("Sticky body unavailable")?;
+    let pid = cmd(&["shell", "pidof", PACKAGE]).unwrap_or_default();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos()).unwrap_or_default();
+    let bookmark = format!("tenrate_sticky_authored_{}_{stamp}", std::process::id());
+    let bookmark_written = cmd(&["shell", "log", "-p", "i", "-t", "NoteSaveLatency", &bookmark]).is_ok();
     tap(&body)?;
     let mut expected = String::new();
     for (index, gap) in [1, 2, 3, 1, 1, 1].into_iter().enumerate() {
@@ -1453,7 +1494,20 @@ fn sticky_version_pressure(root: &Path, rounds: usize) -> Result<String, String>
     // Validate input separately from persistence. Preserve the same rapid
     // input sequence and fail rather than retrying or repairing lost digits.
     let authored = reveal_sticky_version_bar(1)?;
-    verify_sticky_authored_input(&evidence, &authored)?;
+    let validation = verify_sticky_authored_input(&evidence, &authored);
+    // Read once after the complete input and before timing any version action.
+    let audit = if bookmark_written {
+        android_board_adb::output_with_limits(
+            "sticky input audit", &["logcat", "-d", "-v", "brief", "-s", "NoteSaveLatency:I"],
+            Duration::from_secs(3), Duration::from_millis(200),
+        ).ok().and_then(|output| String::from_utf8(output.stdout).ok())
+            .and_then(|log| focused_sticky_audit(&log, &bookmark, pid.trim()))
+    } else { None };
+    let report = audit.map_or_else(|| "sticky_enter_audit=unavailable\n".to_owned(),
+        |(merged, lines)| format!("sticky_enter_audit=available ordered_digit_enter_count={merged}\n{lines}"));
+    println!("{}", report.lines().next().unwrap_or_default());
+    let _ = fs::write(evidence.join("sticky_enter_audit.txt"), report);
+    validation?;
     // The real version panel is the same control shown in the reported screenshot.
     let mut metrics = String::new();
     for round in 1..=rounds {

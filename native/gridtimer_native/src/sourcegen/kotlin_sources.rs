@@ -738,6 +738,15 @@ internal object NativeOptimizerBridge {
         if (!nativeAvailable) -1 else nativeStickyEnterCursor(event.action, event.keyCode, event.flags,
             event.hasNoModifiers(), composing, start, end, length)
 
+    @JvmStatic
+    private external fun nativeStickyPhysicalDigit(key: Int, unicode: Int, flags: Int,
+        plain: Boolean, composing: Boolean, start: Int, end: Int, length: Int): Int
+
+    fun stickyPhysicalDigit(event: android.view.KeyEvent, composing: Boolean, start: Int, end: Int, length: Int): Int =
+        if (!nativeAvailable || event.repeatCount != 0 || event.keyCode !in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) -1
+        else nativeStickyPhysicalDigit(event.keyCode, event.unicodeChar, event.flags,
+            event.hasNoModifiers(), composing, start, end, length)
+
     fun transformNoteContent(
         action: NoteTextAction,
         content: String,
@@ -55891,7 +55900,59 @@ internal class StickyEnterFrame {
     private var lastFieldEdit: TextFieldValue? = null
     private var pendingTail: TextFieldValue? = null
 
+    // One pre-IME physical digit may still be waiting in the IME when
+    // Enter reaches the live value. Never infer event order from length.
+    private var keyBase: TextFieldValue? = null
+    private var keyDigit = -1
+    private var keyDevice = 0
+    private var keyAt = 0L
+    private var ambiguous = false
+    private var overtakingTail: TextFieldValue? = null
+
+    fun observeDigit(live: TextFieldValue, digit: Int, device: Int, at: Long) {
+        if (digit < 0) { cancelKey(); return }
+        if (keyBase != null || ambiguous) {
+            cancelKey()
+            ambiguous = true
+            return
+        }
+        keyBase = live
+        keyDigit = digit
+        keyDevice = device
+        keyAt = at
+    }
+
+    fun cancelKey() {
+        keyBase = null
+        keyDigit = -1
+        pendingTail = null
+        overtakingTail = null
+        ambiguous = false
+    }
+
+    fun checkEnter(device: Int, at: Long) {
+        if (keyBase != null && (device != keyDevice || at - keyAt !in 0L..500L)) cancelKey()
+    }
+
+    fun lateDigit(live: TextFieldValue, incoming: TextFieldValue, now: Long): TextFieldValue? {
+        if (live !== overtakingTail) return null
+        if (now - keyAt !in 0L..500L) { cancelKey(); return null }
+        val base = keyBase ?: return null
+        if (incoming.composition != null || !incoming.selection.collapsed ||
+            incoming.selection.end != incoming.text.length || incoming.text.length != base.text.length + 1 ||
+            incoming.text.last().code != keyDigit || !incoming.text.startsWith(base.text)) return null
+        // Keep only the already-applied Enter suffix, not a guessed extra LF.
+        val text = incoming.text + live.text.substring(base.text.length)
+        cancelKey()
+        lastFieldEdit = incoming
+        return TextFieldValue(text, TextRange(text.length))
+    }
+
     fun appliedEnter(before: TextFieldValue, after: TextFieldValue) {
+        overtakingTail = if ((before === keyBase || before === overtakingTail) &&
+            after.composition == null && after.selection.collapsed && after.selection.end == after.text.length &&
+            after.text.length == before.text.length + 1 && after.text.endsWith('\n') && after.text.startsWith(before.text)
+        ) after else null
         pendingTail = if (before === pendingTail ||
             (before == lastFieldEdit && before.composition == null &&
                 before.selection.collapsed && before.selection.end == before.text.length)
@@ -55899,7 +55960,9 @@ internal class StickyEnterFrame {
     }
 
     fun acceptFieldEdit(live: TextFieldValue, incoming: TextFieldValue): Boolean {
+        if (live === overtakingTail && incoming == keyBase) return false
         if (live === pendingTail && incoming == lastFieldEdit) return false
+        cancelKey()
         pendingTail = null
         lastFieldEdit = incoming
         return true
@@ -55934,7 +55997,11 @@ private class StickyEnterObservation {
         return value
     }
 
+    var orderedDigitEnter = false
+    fun orderedSequence(): Long? = if (orderedDigitEnter) window?.sequence else null
+
     fun nextCallback(nowMillis: Long, changesText: () -> Boolean): Long? {
+        orderedDigitEnter = false
         val value = active(nowMillis) ?: return null
         if (value.callbackSeen || !changesText()) return null
         value.callbackSeen = true
@@ -57514,11 +57581,27 @@ internal fun SmartisanNoteEditorContent(
                             // A new projection resets the guard. After recomposition even a
                             // deletion back to the identical pre-Enter value is a real edit.
                             val enterFrame = remember(bodyFieldState, bodyFieldValue) { StickyEnterFrame() }
+                            val activeEnterFrame = rememberUpdatedState(enterFrame)
                             val acceptFieldEdit: (TextFieldValue) -> Unit = { updated ->
-                                if (enterFrame.acceptFieldEdit(bodyFieldState.value, updated)) acceptBodyEdit(updated)
+                                val ordered = enterFrame.lateDigit(bodyFieldState.value, updated, android.os.SystemClock.uptimeMillis())
+                                if (ordered != null) {
+                                    acceptBodyEdit(ordered)
+                                    enterFrame.appliedEnter(updated, bodyFieldState.value)
+                                    stickyEnterObservation?.orderedDigitEnter = true
+                                } else if (enterFrame.acceptFieldEdit(bodyFieldState.value, updated)) acceptBodyEdit(updated)
                             }
                             val handlePhysicalEnter: (androidx.compose.ui.input.key.KeyEvent, String) -> Boolean = enter@ { event, route ->
                                 val key = event.nativeKeyEvent
+                                if (route == "pre_ime") {
+                                    if (key.isCanceled) enterFrame.cancelKey()
+                                    else if (key.action == android.view.KeyEvent.ACTION_DOWN &&
+                                        key.keyCode != android.view.KeyEvent.KEYCODE_ENTER) {
+                                        val value = bodyFieldState.value
+                                        enterFrame.observeDigit(value, NativeOptimizerBridge.stickyPhysicalDigit(key,
+                                            value.composition != null, value.selection.start, value.selection.end, value.text.length),
+                                            key.deviceId, key.eventTime)
+                                    }
+                                }
                                 if (key.keyCode != android.view.KeyEvent.KEYCODE_ENTER ||
                                     key.action != android.view.KeyEvent.ACTION_DOWN) return@enter false
                                 val live = bodyFieldState.value
@@ -57533,10 +57616,11 @@ internal fun SmartisanNoteEditorContent(
                                             "seq=$sequence before_utf16=${live.text.length} selected_utf16=${live.selection.max - live.selection.min} " +
                                             "caret_at_end=${live.selection.collapsed && live.selection.end == live.text.length}")
                                 }
-                                if (cursor < 0) return@enter false
+                                if (cursor < 0) { enterFrame.cancelKey(); return@enter false }
                                 val proposed = live.text.replaceRange(live.selection.min, live.selection.max, "\n")
                                 acceptBodyEdit(TextFieldValue(proposed, TextRange(cursor)))
                                 val after = bodyFieldState.value
+                                enterFrame.checkEnter(key.deviceId, key.eventTime)
                                 enterFrame.appliedEnter(live, after)
                                 if (sequence != null) {
                                     audit.applied(sequence, android.os.SystemClock.uptimeMillis())
@@ -57550,16 +57634,17 @@ internal fun SmartisanNoteEditorContent(
                             value = bodyFieldValue,
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),
                             onValueChange = if (stickyEnterObservation == null) acceptFieldEdit else { updated ->
-                                val sequence = stickyEnterObservation.nextCallback(android.os.SystemClock.uptimeMillis()) {
+                                val firstSequence = stickyEnterObservation.nextCallback(android.os.SystemClock.uptimeMillis()) {
                                     updated.text != bodyFieldState.value.text
                                 }
-                                val beforeLength = sequence?.let { bodyFieldState.value.text.length }
+                                val beforeLength = bodyFieldState.value.text.length
                                 acceptFieldEdit(updated)
+                                val sequence = firstSequence ?: stickyEnterObservation.orderedSequence()
                                 if (sequence != null) {
                                     android.util.Log.i("NoteSaveLatency", "phase=sticky_enter_callback seq=$sequence " +
                                         "before_utf16=$beforeLength incoming_utf16=${updated.text.length} " +
                                         "model_utf16=${bodyFieldState.value.text.length} composing=${updated.composition != null} " +
-                                        "selection_collapsed=${updated.selection.collapsed}")
+                                        "selection_collapsed=${updated.selection.collapsed} ordered_digit_enter=${stickyEnterObservation.orderedDigitEnter}")
                                 }
                             },
                             onTextLayout = { layout ->
@@ -57580,9 +57665,19 @@ internal fun SmartisanNoteEditorContent(
                                 .bringIntoViewRequester(editorBodyBringIntoViewRequester)
                                 // Some IMEs can consume a physical Enter before preview dispatch.
                                 // A handled pre-IME event never goes through the preview fallback.
+                                .pointerInput(bodyFieldState) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val pointer = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                            if (pointer.type == androidx.compose.ui.input.pointer.PointerEventType.Press)
+                                                activeEnterFrame.value.cancelKey()
+                                        }
+                                    }
+                                }
                                 .onPreInterceptKeyBeforeSoftKeyboard { handlePhysicalEnter(it, "pre_ime") }
                                 .onPreviewKeyEvent { handlePhysicalEnter(it, "post_ime") }
                                 .onFocusChanged {
+                                    if (!it.isFocused) enterFrame.cancelKey()
                                     bodyFieldFocused = it.isFocused
                                     if (it.isFocused) {
                                         requestEditorBodyVisible(keyboardAware = true)
