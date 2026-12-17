@@ -34,6 +34,7 @@
 mod android_ime_paced_text;
 use android_ime_paced_text::ImeStableText;
 mod android_storage_growth_evidence;
+mod android_storage_page_report;
 mod android_storage_growth_gate;
 mod android_storage_migration_probe;
 mod android_probe_root;
@@ -1997,6 +1998,7 @@ fn storage_growth(root: &Path) -> Result<String, String> {
     if storage_receipt(&body)?.is_none() { return Err("Fixed-length authored body lost after process death".into()); }
     storage_sample(root, "stopped")?;
     original.verify(root, "stopped")?;
+    android_storage_page_report::verified_pages(root, "stopped", DATABASE);
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(7));
     directory(root)?;
@@ -2004,6 +2006,7 @@ fn storage_growth(root: &Path) -> Result<String, String> {
     storage_sample(root, "restarted")?;
     cmd(&["shell", "am", "force-stop", PACKAGE])?;
     original.verify(root, "restarted")?;
+    android_storage_page_report::verified_pages(root, "restarted", DATABASE);
     let size = android_storage_growth_gate::finish(root)?;
     Ok(format!("Android {version}: {STORAGE_ROUNDS} fixed-length edits with exact SQLite and UI receipts. Durability PASS: 3003 exact history rows and current bytes verified before and after restart. {size}"))
 }
