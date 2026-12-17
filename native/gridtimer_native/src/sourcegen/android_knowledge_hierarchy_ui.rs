@@ -1793,9 +1793,9 @@ private data class KnowledgeDirectoryDragVisual(
 )
 
 // Keep the original critically damped spring on the bounded platform view.
-// ViewPropertyAnimator samples the spring without invalidating Compose state;
-// SurfaceView applies the position from its RenderNode without repainting the
-// archive title or re-recording the stationary directory's display lists.
+// ViewPropertyAnimator still invalidates view properties on each sample.
+// Keep the title pixels in the separate surface; the translating host view
+// needs no window-side background or per-frame Compose state.
 private class KnowledgeDirectoryMotion(
     private val routeKey: String,
     private val initialOffset: Float
@@ -1935,7 +1935,9 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
         setZOrderOnTop(true)
         holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
         holder.addCallback(this)
-        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        // A transparent ColorDrawable still disables the host's skip-draw
+        // path. The separate top surface is cleared on every actual post.
+        background = null
     }
 
     fun update(next: KnowledgeIdentityModel) {
@@ -3052,6 +3054,22 @@ mod retained_directory_identity_tests {
         assert!(release.contains("clearPostedFrame()"));
         assert!(release.contains("visibility = INVISIBLE"));
         assert!(release.contains("holder.removeCallback(this)"));
+    }
+
+    #[test]
+    fn transparent_title_pixels_belong_only_to_the_top_surface() {
+        let generated = super::render(super::PATH, CONTENTS).unwrap();
+        let surface = section(&generated, "private class KnowledgeIdentitySurface(", "private class KnowledgeIdentityHost(");
+        let init = section(surface, "    init {", "    fun update(next: KnowledgeIdentityModel)");
+        assert!(init.contains("setZOrderOnTop(true)"));
+        assert!(init.contains("holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)"));
+        assert!(init.contains("background = null"));
+        assert!(!surface.contains("setBackgroundColor("));
+        let paint = section(surface, "    private fun renderSurface(): Boolean", "    private fun drawGlyph(");
+        let clear = paint.find("canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)").unwrap();
+        assert!(clear < paint.find("drawGlyph(canvas, current)").unwrap());
+        assert!(clear < paint.find("prepared.title.draw(canvas)").unwrap());
+        assert!(clear < paint.find("prepared.subtitle.draw(canvas)").unwrap());
     }
 
     #[test]

@@ -1,3 +1,5 @@
+[Android 3.0.3.115 移除知识目录冗余背景](android/release_notes_v3.0.3.115.md)。
+
 [Android 3.0.3.114 减少新历史库占用](android/release_notes_v3.0.3.114.md)。
 
 [Android 3.0.3.113 减少自动修订的历史占用](android/release_notes_v3.0.3.113.md)。
