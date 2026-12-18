@@ -1,3 +1,5 @@
+[Android 3.0.3.122 加强文档输入验收的设备回执](android/release_notes_v3.0.3.122.md)。
+
 [Android 3.0.3.121 校正签名安装包的 SDK 核验](android/release_notes_v3.0.3.121.md)。
 
 [Android 3.0.3.120 接入 Android 16 的编译与目标 SDK 验收](android/release_notes_v3.0.3.120.md)。

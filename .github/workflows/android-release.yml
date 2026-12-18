@@ -42,6 +42,8 @@ jobs:
           ./android_game_probe_tests
           rustc +stable --edition=2021 -D warnings --test tools/android_knowledge_save_probe.rs -o android_save_probe_tests
           ./android_save_probe_tests
+          rustc +stable --edition=2021 -D warnings --test tools/android_document_typing_probe.rs -o android_document_typing_probe_tests
+          ./android_document_typing_probe_tests
 
   history-readback-probe:
     name: Build the read-only Android SQLite history verifier
