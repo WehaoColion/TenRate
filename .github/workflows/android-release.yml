@@ -1432,11 +1432,7 @@ jobs:
             adb shell settings put global transition_animation_scale 1.0
             adb shell settings put global animator_duration_scale 1.0
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
-            if test '${{ github.ref == 'refs/heads/diag/directory-buffer-3.0.3.90' || (startsWith(github.ref, 'refs/heads/verify/') && contains(github.event.head_commit.message, '[directory-trace]')) }}' = true; then
-              TENRATE_DIRECTORY_DIAGNOSTIC=1 bash tools/android_directory_motion_post_gate.sh
-            else
-              ./knowledge_motion_probe knowledge_motion_evidence
-            fi
+            if test '${{ github.ref == 'refs/heads/diag/directory-buffer-3.0.3.90' || (startsWith(github.ref, 'refs/heads/verify/') && contains(github.event.head_commit.message, '[directory-trace]')) }}' = true; then TENRATE_DIRECTORY_DIAGNOSTIC=1 bash tools/android_directory_motion_post_gate.sh; else ./knowledge_motion_probe knowledge_motion_evidence; fi
       - name: Record simulator result
         if: always()
         shell: bash
