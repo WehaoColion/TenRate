@@ -48,6 +48,12 @@ jobs:
           set -euo pipefail
           sdkmanager --install 'build-tools;35.0.0'
           test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          # Retry only SDK acquisition, never a device input or acceptance run.
+          for attempt in 1 2 3; do
+            if sdkmanager --install emulator --channel=0 && "$ANDROID_HOME/emulator/emulator" -version; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep "$((5 * attempt))"
+          done
       - name: Prepare KVM
         shell: bash
         run: |

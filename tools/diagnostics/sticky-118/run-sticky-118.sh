@@ -19,7 +19,14 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 work=$(mktemp -d); echo "Evidence and temporary build: $work"
 mkdir "$work/src" "$work/signed" "$work/evidence"
 git -C "$repo" archive "$sha" | tar -x -C "$work/src"
-(cd "$work/src"; git apply --check "$here/TenRate-3.0.3.118-sticky-ordered-input.patch"; git apply "$here/TenRate-3.0.3.118-sticky-ordered-input.patch"; rustc --edition=2021 -D warnings -O tools/android_knowledge_save_probe.rs -o "$work/probe")
+# TMPDIR may be nested inside the checkout. Otherwise git apply can skip the
+# target as outside its prefix, return zero and compile the generic stress probe.
+git init -q "$work/src"
+(cd "$work/src"
+ git apply --check "$here/TenRate-3.0.3.118-sticky-ordered-input.patch"
+ git apply "$here/TenRate-3.0.3.118-sticky-ordered-input.patch"
+ echo '9949f6134e904a392df8fa11b68b7185d43360c4312ac2e9c76cdc69d87782a9  tools/android_knowledge_save_probe.rs' | sha256sum -c -
+ rustc --edition=2021 -D warnings -O tools/android_knowledge_save_probe.rs -o "$work/probe")
 (cd "$work/signed"; unzip -q "$zip"; tr -d '\r' < tenfold_v3.0.3.118.apk.sha256 | sha256sum -c -)
 apk="$work/signed/tenfold_v3.0.3.118.apk"
 "${APKSIGNER:-apksigner}" verify --verbose --print-certs "$apk" > "$work/evidence/apksigner.txt"
@@ -29,3 +36,4 @@ TENRATE_118_APK_SHA256=$(sha256sum "$apk" | cut -d ' ' -f 1); export TENRATE_118
 printf 'build_run=50207322687\nartifact=17188801185\ncommit=%s\narchive_sha256=%s\napk_sha256=%s\ncert_sha256=%s\napi=%s\nserial=%s\n' "$sha" "$archive" "$TENRATE_118_APK_SHA256" "$certificate" "$api" "$ANDROID_SERIAL" > "$work/evidence/identity.txt"
 adb install "$apk"; adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN
 "$work/probe" "$work/evidence" --sticky-ordered-input 2>&1 | tee "$work/evidence/console.log"
+grep -Ex 'TARGET_PASS: [1-9][0-9]* verified ordered callbacks; 249 exact bytes across all versions after force-stop/restart' "$work/evidence/report.md"
