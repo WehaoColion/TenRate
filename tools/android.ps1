@@ -221,7 +221,7 @@ try {
     Invoke-TaskCommand $taskCargo (@('test') + $cargoBase + @('--bin','gridtimer_packager')) 'packager_tests.log'
     $gradleTasks = @(':app:testReleaseUnitTest',':app:lintRelease')
     if($Mode -eq 'build'){$gradleTasks += ':app:assembleRelease'}
-    Invoke-TaskCommand 'C:\tools\gradle-8.7\bin\gradle.bat' (@('--offline','--no-daemon',('--max-workers='+$GradleWorkers),$taskJvmArgs) + $gradleTasks) 'android_build.log'
+    Invoke-TaskCommand 'C:\tools\gradle-8.11.1\bin\gradle.bat' (@('--offline','--no-daemon',('--max-workers='+$GradleWorkers),$taskJvmArgs) + $gradleTasks) 'android_build.log'
     if([version]$taskVersion -ge [version]'2.23.2.28'){
         Invoke-TaskCommand (Get-Command pwsh -ErrorAction Stop).Source @('-NoProfile','-File',(Join-Path $taskRoot 'tools/verify_document_transition_mutation.ps1'),'-Version',$taskVersion) 'document_transition_mutation.log'
         $transitionReceipt = Get-Content -LiteralPath (Join-Path $taskEvidence 'document_transition_mutation/receipt.json') -Raw | ConvertFrom-Json

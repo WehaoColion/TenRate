@@ -244,18 +244,65 @@ fn parity_rich_to_text_keeps_recovery_content_and_encryption() {
 fn parity_added_finance_pages_render_small_windows_without_changing_data() {
     let dir = temp_test_dir("parity_finance_views");
     let mut client = knowledge_test_client(&dir);
-    client.switch_tab(AppTab::Finance);
-    client.finance_workbench.tab = 5;
     let before = client.state_json.clone();
     let ctx = workspace_test_context();
-    for page in 0..6 {
-        client.finance_workbench.overview.page = page;
+    for (scene, _, _, _) in FINANCE_VISUAL_SCENES {
+        select_finance_visual_scene(&mut client, scene);
         workspace_test_frame(&mut client, &ctx, egui::vec2(760.0, 480.0), vec![]);
         assert_eq!(before, client.state_json);
         assert!(!client.finance_dirty);
     }
     drop(client);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn parity_finance_visual_scenes_show_current_route_content_without_changing_data() {
+    let dir = temp_test_dir("parity_finance_routes");
+    let now = now_millis();
+    let mut fixture: Value = serde_json::from_str(&app_data::default_app_data_json(now)).unwrap();
+    fixture["financeProfile"] = parity_visual_finance_profile();
+    let state = app_data::sanitize_app_data_json(&fixture.to_string(), now).unwrap();
+    let mut client = test_client_for_account_scope(&dir, "finance-view-evidence", state);
+    let before = client.state_json.clone();
+    for (scene, tab, page, marker) in FINANCE_VISUAL_SCENES {
+        select_finance_visual_scene(&mut client, scene);
+        for size in [egui::vec2(760.0, 480.0), egui::vec2(760.0, 560.0), egui::vec2(1240.0, 800.0)] {
+            let ctx = workspace_test_context();
+            workspace_test_frame(&mut client, &ctx, size, vec![]);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                client.ui_workspace(ctx);
+                assert_eq!(client.finance_workbench.tab, tab);
+                if let Some(page) = page {
+                    assert_eq!(client.finance_workbench.risk_route.page, page);
+                }
+                // A narrow viewport may clip content below the fold. Require
+                // the painted marker at every actual native capture size.
+                if size.x == 1240.0 || (tab == 3 && size.y == 560.0) {
+                    assert_eq!(finance_frame_receipt(ctx, &client, scene)["label"], marker);
+                }
+            });
+            assert_eq!(before, client.state_json);
+            assert!(!client.finance_dirty);
+        }
+    }
+    drop(client);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[should_panic(expected = "duplicate finance view: finance_risk_review")]
+fn parity_finance_visual_rejects_relabelled_pixels() {
+    let mut rows = [json!({"scene":"finance_risk_overview"}), json!({"scene":"finance_risk_review"})];
+    let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([12, 34, 56, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageOutputFormat::Png).unwrap();
+    bind_finance_png(&mut rows[..1], "finance_risk_overview", png.get_ref(), image.as_raw());
+    bind_finance_png(&mut rows, "finance_risk_review", png.get_ref(), image.as_raw());
 }
 
 #[cfg(target_os = "windows")]

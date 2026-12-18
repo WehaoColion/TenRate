@@ -13,17 +13,17 @@ const KATEX_JS: &str = include_str!("desktop/assets/katex_v0.18.7.min.js");
 /// Only this trusted shell is executable. Answer text is parsed into safe HTML;
 /// mathematical input reaches KaTeX as an escaped attribute, never JavaScript.
 pub fn render_android_ai_answer_html(content: &str, dark_theme: bool) -> String {
-    render_markdown_html(render_answer_body(content), dark_theme, false, "")
+    render_markdown_html(render_answer_body(content), dark_theme, "")
 }
 
 /// Sticky-note Enter is an authored line boundary, including Unicode task rows.
 /// Keep the original text intact and reuse the same math and HTML safety policy.
 pub fn render_android_sticky_note_html(content: &str, dark_theme: bool) -> String {
-    render_markdown_html(render_markdown_body(content, true), dark_theme, true, "")
+    render_markdown_html(render_markdown_body(content, true), dark_theme, "")
 }
 
 pub fn render_android_knowledge_share_html(markdown: &str) -> String {
-    render_markdown_html(render_answer_body(markdown), false, true, KNOWLEDGE_SHARE_STYLES)
+    render_markdown_html(render_answer_body(markdown), false, KNOWLEDGE_SHARE_STYLES)
 }
 
 const KNOWLEDGE_SHARE_STYLES: &str = r#"
@@ -35,12 +35,7 @@ const KNOWLEDGE_SHARE_STYLES: &str = r#"
 #android-ai-answer > :first-child {margin-top:0}
 "#;
 
-fn render_markdown_html(
-    body: String,
-    dark_theme: bool,
-    omit_unused_math: bool,
-    styles: &str,
-) -> String {
+fn render_markdown_html(body: String, dark_theme: bool, styles: &str) -> String {
     let mut nonce_bytes = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
     let nonce: String = nonce_bytes
@@ -48,9 +43,10 @@ fn render_markdown_html(
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let theme = if dark_theme { "dark" } else { "light" };
-    // Only opt-in renderers can skip the KaTeX assets. The check is against
-    // generated HTML, where untrusted text has already been escaped.
-    let has_math = !omit_unused_math || body.contains("class=\"math-source ");
+    // Look for the renderer's own marker after escaping untrusted text. Code,
+    // currency and incomplete delimiters do not need the offline KaTeX payload.
+    // Keep the nonce and readiness script even for plain desktop/Android readers.
+    let has_math = body.contains("<span class=\"math-source ");
     let katex_css = if has_math { KATEX_CSS } else { "" };
     let katex_js = if has_math { KATEX_JS } else { "" };
     format!(
@@ -376,6 +372,50 @@ mod tests {
                 .split_once(element)
                 .unwrap_or_else(|| panic!("missing {element} in {body}"))
                 .1;
+        }
+    }
+
+    #[test]
+    fn plain_ai_answers_keep_reader_bootstrap_without_embedding_katex() {
+        for source in [
+            "## 回答\n\n第一行\n第二行",
+            "金额 $100 and $200\n\n`$x$`\n\n```latex\n\\[a\\]\n```\n\n\\[未闭合",
+            "<span class=\"math-source math-inline\" data-latex=\"x\">raw</span>",
+        ] {
+            for dark in [false, true] {
+                let page = render_android_ai_answer_html(source, dark);
+                assert!(!page.contains(KATEX_CSS));
+                assert!(!page.contains(KATEX_JS));
+                assert!(page.contains("<main id=\"android-ai-answer\">"));
+                assert!(page.contains("mathReady='true'"));
+                assert!(page.contains("android-ai-answer-ready"));
+                let nonce = page
+                    .split("<script nonce=\"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap();
+                assert_eq!(nonce.len(), 32);
+                assert!(page.contains(&format!("script-src 'nonce-{nonce}'")));
+            }
+        }
+    }
+
+    #[test]
+    fn ai_answers_keep_offline_assets_for_each_math_syntax_and_parse_errors() {
+        for source in [
+            r"$x$",
+            r"$$x$$",
+            r"\( x \)",
+            r"\[x\]",
+            r"\(\unknowncmd{x}\)",
+        ] {
+            let page = render_android_ai_answer_html(source, false);
+            assert!(page.contains("<span class=\"math-source "));
+            assert!(page.contains(KATEX_CSS));
+            assert!(page.contains(KATEX_JS));
+            assert!(page.contains("element.textContent=source"));
         }
     }
 

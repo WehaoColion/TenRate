@@ -414,3 +414,115 @@ fn navigation_knowledge_restore_leaves_trash_and_failed_save_keeps_it_unchanged(
     drop(client);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn sticky_review_matches_android_plain_six_lines() {
+    let source = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sourcegen/kotlin_sources.rs"),
+    )
+    .unwrap();
+    let (_, body) = source
+        .split_once("internal const val STICKY_REVIEW_TEMPLATE_BODY =")
+        .unwrap();
+    let android: String = body
+        .trim_start()
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<String>(line.trim().trim_end_matches(" +")).unwrap())
+        .collect();
+    assert_eq!(STICKY_REVIEW_BODY, android);
+    assert_eq!(STICKY_REVIEW_BODY.split('\n').count(), 6);
+}
+
+#[test]
+fn sticky_review_toolbar_creates_a_separate_editable_note_and_saves_both() {
+    for width in [760.0, 1240.0] {
+        let dir = temp_test_dir("sticky_review_toolbar");
+        let state = app_state_with_note("prior-review", "今日复盘", "原文", None);
+        let mut client = test_client_for_account_scope(&dir, "account-a", state);
+        client.switch_tab(AppTab::Notes);
+        client.select_note_by_id("prior-review");
+        let ctx = workspace_test_context();
+        let size = egui::vec2(width, 600.0);
+        for _ in 0..2 {
+            workspace_test_frame(&mut client, &ctx, size, vec![]);
+        }
+        let frame = workspace_test_frame(&mut client, &ctx, size, vec![]);
+        let button = frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if matches!(
+                        text.galley.text(),
+                        "新建复盘" | "New review" | "振り返りを作成"
+                    ) =>
+                {
+                    let center = text.visual_bounding_rect().center();
+                    shape.clip_rect.contains(center).then_some(center)
+                }
+                _ => None,
+            })
+            .expect("new review button must be visible");
+        client.set_note_canvas_text("上轮证据\n本轮实测");
+        workspace_click(&mut client, &ctx, size, button);
+        assert!(client.desktop_ui.navigation.editor_visible);
+        assert_eq!(client.note_kind_draft, DesktopNoteKind::Sticky);
+        assert_eq!(client.note_title_draft, "今日复盘");
+        assert_eq!(client.note_content_draft, STICKY_REVIEW_BODY);
+        assert_eq!(client.note_accent_draft, "red");
+        client.flush_note_draft().unwrap();
+        let saved = decode_data(&fs::read_to_string(&client.state_path).unwrap());
+        assert_eq!(saved.notes.len(), 2);
+        let find = |id: &str| saved.notes.iter().find(|note| note.id == id).unwrap();
+        assert_ne!(client.selected_note_id, "prior-review");
+        assert_eq!(note_body_text(find("prior-review")), "上轮证据\n本轮实测");
+        let review = find(&client.selected_note_id);
+        assert_eq!(review.content, STICKY_REVIEW_BODY);
+        assert_eq!(review.document.blocks.len(), 1);
+        assert_eq!(review.document.blocks[0].text, STICKY_REVIEW_BODY);
+        assert!(!review.document.markdown_enabled);
+        assert!(!sticky_note_simple_editor_is_read_only(review));
+        drop(client);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn sticky_review_never_replaces_an_unsaved_or_exiting_draft() {
+    let dir = temp_test_dir("sticky_review_barrier");
+    let state = app_state_with_note("original", "上轮", "正文", None);
+    let mut client = test_client_for_account_scope(&dir, "account-a", state);
+    assert!(!client.new_sticky_review());
+    client.switch_tab(AppTab::Notes);
+    client.note_trash_mode = true;
+    assert!(!client.new_sticky_review());
+    client.note_trash_mode = false;
+    client.select_note_by_id("original");
+    client.note_search_draft = "上轮".into();
+    client.set_note_canvas_text("还有未保存的证据\n");
+    let before = client.current_note_draft_snapshot();
+    let undo = client.note_undo_stack.clone();
+    client.desktop_ui.navigation.pending_exit = Some(desktop_exit_test_binding(&client));
+    assert!(!client.new_sticky_review());
+    client.desktop_ui.navigation.pending_exit = None;
+    let blocker = dir.join("not-a-directory");
+    fs::write(&blocker, b"blocked").unwrap();
+    let original_path = client.sync_path.clone();
+    client.sync_path = blocker.join("sync_account.json");
+    assert!(client.sticky_review_available());
+    assert!(!client.new_sticky_review());
+    assert_eq!(client.current_note_draft_snapshot(), before);
+    assert_eq!(client.note_undo_stack, undo);
+    assert_eq!(client.note_search_draft, "上轮");
+    assert_eq!(client.selected_note_id, "original");
+    assert!(client.note_dirty);
+    client.sync_path = original_path;
+    assert!(client.new_sticky_review());
+    assert_eq!(client.note_content_draft, STICKY_REVIEW_BODY);
+    assert!(client.note_search_draft.is_empty());
+    client.flush_note_draft().unwrap();
+    assert_eq!(client.data.notes.len(), 2);
+    drop(client);
+    fs::remove_dir_all(dir).unwrap();
+}

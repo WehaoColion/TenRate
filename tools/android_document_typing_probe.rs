@@ -34,19 +34,10 @@ fn adb(args: &[&str]) -> Result<Output,String> {
     Command::new("adb").args(args).output().map_err(|e| e.to_string())
 }
 fn command(args: &[&str]) -> Result<String,String> {
-    // The 3.0.2.35 and .36 jobs both lost the read-only IME dump. Retry only
-    // this diagnostic, never a mutating action or an input event.
-    let attempts = if args == ["shell", "dumpsys", "input_method"] { 3 } else { 1 };
-    for attempt in 0..attempts {
-        let out = adb(args)?;
-        if out.status.success() { return Ok(String::from_utf8_lossy(&out.stdout).into_owned()); }
-        let error = format!("adb {args:?}: status={} stderr={} stdout_bytes={}",
-            out.status, String::from_utf8_lossy(&out.stderr), out.stdout.len());
-        if attempt + 1 == attempts { return Err(error); }
-        eprintln!("Read-only IME diagnostic retry: {error}");
-        sleep(Duration::from_millis(350 * (attempt as u64 + 1)));
-    }
-    unreachable!("at least one ADB attempt")
+    let out = adb(args)?;
+    if out.status.success() { return Ok(String::from_utf8_lossy(&out.stdout).into_owned()); }
+    Err(format!("adb {args:?}: status={} stderr={} stdout_bytes={}",
+        out.status, String::from_utf8_lossy(&out.stderr), out.stdout.len()))
 }
 fn attr(node: &str,key:&str)->String{
     let pat=format!("{key}=\"");
@@ -196,6 +187,14 @@ fn grips()->Result<Vec<Node>,String>{
 }
 fn run(out:&Path)->Result<String,String>{
     command(&["wait-for-device"])?;
+    // This single-threaded probe sets the adb target before running the scenario.
+    // All later commands (including read-only recovery and Back) stay on it.
+    let serial_reply = command(&["get-serialno"])?;
+    let serial = serial_reply.trim();
+    if serial.is_empty() || serial == "unknown" || serial.bytes().any(|b| !b.is_ascii_graphic()) {
+        return Err("Could not establish the unique adb target for this typing scenario".into());
+    }
+    env::set_var("ANDROID_SERIAL", serial);
     let info=command(&["shell","dumpsys","package",APP])?;
     installed_version(&info)?;
     command(&["root"])?;

@@ -1,6 +1,8 @@
 //! Verify heading hierarchy from the pixels written by the Android share action.
 #[path = "android_heading_ink.rs"]
 mod android_heading_ink;
+#[path = "android_document_ime_snapshot.rs"]
+mod android_document_ime_snapshot;
 use android_heading_ink::select_heading_ink_sequence;
 use super::{adb, command, evidence, key, seek, tap, tap_label, write_text, NO_JUMP_TEXT, PARAGRAPH_TEXT};
 use std::{fs, path::Path, process::Command, str, thread::sleep, time::Duration};
@@ -27,8 +29,16 @@ pub(super) fn export_and_check(out: &Path) -> Result<String, String> {
         }
     }
 
-    if command(&["shell", "dumpsys", "input_method"])?.contains("mInputShown=true") {
-        key("KEYCODE_BACK")?;
+    if android_document_ime_snapshot::shown()? {
+        // Transport may have disconnected. Never send Back to another screen.
+        let now = super::tree()?;
+        if !has_sample_editor(&now) {
+            return Err("Fresh TenRate sample editor missing before IME Back".into());
+        }
+        key("KEYCODE_BACK")?; // once only; never retry a key on ambiguous transport
+        if android_document_ime_snapshot::shown()? {
+            return Err("IME still shown after a single Back; refusing a second Back".into());
+        }
     }
     for _ in 0..3 {
         if seek(&["返回", "Back"])?.is_some() {
@@ -116,4 +126,24 @@ fn check_heading_hierarchy(png: &Path) -> Result<String, String> {
         sample.first_h2, sample.second_h2,
         sample.first_body, sample.second_body
     ))
+}
+
+// Match only an app-owned editable sample, not the IME's candidates or another window.
+fn has_sample_editor(xml: &str) -> bool {
+    xml.split("<node ").skip(1).filter_map(|n| n.split_once('>').map(|v| v.0)).any(|n|
+        super::attr(n, "package") == super::APP &&
+        super::attr(n, "class") == "android.widget.EditText" &&
+        super::attr(n, "text").contains("MMMMMMMM66"))
+}
+#[cfg(test)]
+mod ime_target_tests {
+    use super::has_sample_editor;
+    #[test]
+    fn no_back_for_another_package_or_a_label() {
+        let node = |p: &str, c: &str, t: &str| format!("<node package=\"{p}\" class=\"{c}\" text=\"{t}\"/>");
+        assert!(has_sample_editor(&node(super::super::APP, "android.widget.EditText", "MMMMMMMM66")));
+        assert!(!has_sample_editor(&node("ime", "android.widget.EditText", "MMMMMMMM66")));
+        assert!(!has_sample_editor(&node(super::super::APP, "android.widget.TextView", "MMMMMMMM66")));
+        assert!(!has_sample_editor(&node(super::super::APP, "android.widget.EditText", "MMMMMMMM55")));
+    }
 }

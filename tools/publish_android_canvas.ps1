@@ -54,7 +54,7 @@ $oldPath=$env:PATH
 try {
     $env:JAVA_HOME='C:\tools\java\jdk-17.0.18+8'
     $env:PATH="$env:JAVA_HOME\bin;$env:PATH"
-    $sdk='C:\tools\android-sdk\build-tools\35.0.0'
+    $sdk='C:\tools\android-sdk\build-tools\36.0.0'
     & (Join-Path $sdk 'apksigner.bat') verify --verbose --print-certs $apk *> (Join-Path $evidence 'apk_signature.txt')
     if($LASTEXITCODE -ne 0){throw 'Release signature verification failed'}
     $signature=Get-Content (Join-Path $evidence 'apk_signature.txt') -Raw

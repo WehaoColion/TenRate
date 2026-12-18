@@ -15,6 +15,25 @@ include!("sync_preschema_privacy_tests.rs");
 use std::collections::VecDeque;
 
 #[test]
+fn merging_a_different_tombstone_must_not_revive_a_deleted_note() {
+    let account = serde_json::json!({
+        "schemaVersion": 15,
+        "tombstones":[{"entityType":"note","entityId":"archive\nx","deletedAtEpochMillis":120}]
+    });
+    let incoming = serde_json::json!({
+        "schemaVersion":15,
+        "notes":[{"id":"archive\nx","content":"older","updatedAtEpochMillis":110,"createdAtEpochMillis":100}],
+        "tombstones":[{"entityType":"note\narchive","entityId":"x","deletedAtEpochMillis":130}]
+    });
+    for (left, right) in [(&account, &incoming), (&incoming, &account)] {
+        let raw = merge_sync_app_data_json(&left.to_string(), &right.to_string(), 200).unwrap();
+        let saved: Value = serde_json::from_str(&raw).unwrap();
+        assert!(saved["notes"].as_array().unwrap().is_empty());
+        assert_eq!(saved["tombstones"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
 fn snapshot_quota_failure_reports_reconciled_breakdown_without_committing() {
     let breakdown = crate::server_store::SnapshotHistorySpaceBreakdown {
         snapshot_json_bytes: 512,
@@ -2326,6 +2345,69 @@ fn category_merge_uses_revision_instead_of_longer_stale_name() {
 }
 
 #[test]
+fn indexed_conflict_backlog_matches_sequential_replay_byte_for_byte() {
+    let record = |id: &str, revision: i64| {
+        json!({
+            "id": id,
+            "entityType": "session",
+            "entityId": "task",
+            "losingRevisionEpochMillis": revision,
+            "capturedAtEpochMillis": revision,
+            "payload": {"slotTitle": format!("计时 {revision}")}
+        })
+    };
+    let existing = json!([
+        record("a", 4),
+        record("a", 8),
+        record(" b ", 9),
+        record("", 1),
+        {"payload": "legacy"}
+    ]);
+    let tied = |id: &str, title: &str| {
+        let mut value = record(id, 17);
+        value["payload"]["slotTitle"] = json!(title);
+        value
+    };
+    let mut incoming = vec![
+        record("a", 7),
+        record("a", 3),
+        record("b", 1),
+        record("", 6),
+        record("b", 5),
+        json!({"payload": "legacy"}),
+        tied("lexical", "zz"),
+        tied("lexical", "aa"),
+        tied("weight", "zz"),
+        tied("weight", "aaa"),
+    ];
+    incoming.extend((0..512).map(|i| record(&format!("id-{}", i % 300), i)));
+    for initial in [json!({}), json!({"syncConflictHistory": existing})] {
+        for count in [0, 1, 127, 128, 129, incoming.len()] {
+            let mut expected = initial.as_object().unwrap().clone();
+            let mut actual = expected.clone();
+            for _ in 0..2 {
+                for entry in &incoming[..count] {
+                    append_sync_conflicts(&mut expected, std::iter::once(entry.clone()));
+                }
+                append_sync_conflicts(&mut actual, incoming[..count].iter().cloned());
+                assert_eq!(
+                    serde_json::to_vec(&expected).unwrap(),
+                    serde_json::to_vec(&actual).unwrap()
+                );
+                if count >= 127 {
+                    let history = actual["syncConflictHistory"].as_array().unwrap();
+                    let winner = |id: &str| history.iter().find(|row| row["id"] == id).unwrap();
+                    assert_eq!(&tied("lexical", "zz"), winner("lexical"));
+                    assert_eq!(&tied("weight", "aaa"), winner("weight"));
+                    assert_eq!(&record("a", 7), winner("a"));
+                    assert_eq!(&record("b", 5), winner("b"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn session_and_archive_same_id_losers_are_deduplicated_in_conflict_history() {
     let mut account: Value = serde_json::from_str(&app_data::default_app_data_json(1)).unwrap();
     account["sessions"] = json!([{
@@ -2580,6 +2662,82 @@ fn auth_rate_limiter_combines_register_and_login_budget() {
     }
     assert!(!limiter.allow(address, LOGIN_RATE_MAX_ATTEMPTS as i64));
     assert!(limiter.allow(address, LOGIN_RATE_WINDOW_MILLIS + 1));
+}
+
+#[test]
+fn recovery_sidecars_block_both_empty_initialization_and_verified_restore() {
+    let fixture = account_test_store("orphaned-sidecars", note_app_data("preserve", 100));
+    let backup = fixture
+        .store
+        .create_verified_backup(fixture.directory.join("source.sqlite3"), 150)
+        .unwrap();
+    let target = fixture.directory.join("missing.sqlite3");
+    let runtime = fixture.directory.join("runtime");
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let sidecar = sync_sqlite_sidecar_path(&target, suffix);
+        let evidence = format!("orphaned {suffix}");
+        fs::write(&sidecar, &evidence).unwrap();
+        let error = recover_missing_sqlite_store_if_needed(&target, &runtime, 200)
+            .expect_err("a database with an orphaned sidecar is not a first run");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let error = restore_verified_backup_to_missing_database(
+            &backup.destination,
+            &target,
+            150,
+            &backup.sha256,
+            backup.size_bytes,
+            200,
+        )
+        .expect_err("a sidecar must still block publication after a backup was chosen");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(SqliteServerStore::open(&target, None).is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), evidence);
+        assert!(!fs::read_dir(&fixture.directory).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".restore_incomplete_")));
+        fs::remove_file(sidecar).unwrap();
+    }
+    restore_verified_backup_to_missing_database(
+        &backup.destination,
+        &target,
+        150,
+        &backup.sha256,
+        backup.size_bytes,
+        200,
+    )
+    .unwrap();
+    let restored = SqliteServerStore::verify_existing_backup(&target, 150).unwrap();
+    assert_eq!(restored.sha256, backup.sha256);
+}
+
+#[test]
+fn recovery_publication_has_one_winner_without_overwriting_either_image() {
+    let fixture = sqlite_test_store(ServerStore::default());
+    let target = fixture.directory.join("restored.sqlite3");
+    let candidates = ["first", "second"].map(|name| fixture.directory.join(name));
+    for (i, path) in candidates.iter().enumerate() {
+        fs::write(path, [i as u8]).unwrap();
+    }
+    let barrier = std::sync::Barrier::new(2);
+    let publish = |path: &Path| {
+        barrier.wait();
+        publish_new_sqlite_file(path, &target)
+    };
+    let results = thread::scope(|scope| {
+        let workers = candidates
+            .each_ref()
+            .map(|path| scope.spawn(move || publish(path)));
+        workers.map(|worker| worker.join().unwrap())
+    });
+    let winner = results.iter().position(Result::is_ok).unwrap();
+    let other = 1 - winner;
+    assert!(results[other].is_err());
+    assert_eq!(fs::read(&target).unwrap(), [winner as u8]);
+    assert!(!candidates[winner].exists());
+    assert_eq!(fs::read(&candidates[other]).unwrap(), [other as u8]);
 }
 
 #[test]
@@ -3146,6 +3304,24 @@ fn startup_backup_pruning_matches_only_owned_files_and_uses_both_limits() {
         None,
         startup_backup_timestamp(protected_near_match.file_name().unwrap())
     );
+}
+
+#[test]
+fn recovery_startup_state_does_not_truncate_an_existing_staging_file() {
+    let fixture = account_test_store("state-publication", note_app_data("state", 100));
+    let database = fixture.store.database_path();
+    let previous = ensure_startup_backup(&fixture.store, database, 1000, true).unwrap();
+    let staging = fixture.directory.join(format!(
+        ".{STARTUP_BACKUP_STATE_FILE}.{}.tmp",
+        std::process::id()
+    ));
+    fs::write(&staging, b"other in-progress state").unwrap();
+    let next = ensure_startup_backup(&fixture.store, database, 2000, true).unwrap();
+    assert_ne!(previous, next);
+    assert_eq!(fs::read(&staging).unwrap(), b"other in-progress state");
+    let (_, selected) = load_valid_startup_backup_state(database).unwrap().unwrap();
+    assert_eq!(selected, next);
+    assert!(previous.exists());
 }
 
 #[test]

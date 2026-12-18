@@ -1,4 +1,4 @@
-//! Signed Android API 35 acceptance for work/game timer mode selection and reminders.
+//! Signed Android API 35/36 acceptance for work/game timer mode selection and reminders.
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -15,6 +15,9 @@ mod android_release_identity;
 mod android_fresh_hierarchy;
 mod android_launcher_overlay;
 mod android_timer_frames;
+mod android_frame_timings;
+mod android_board_acceptance;
+mod android_board_adb;
 use android_release_identity::{installed_version, ANDROID_APP_VERSION as VERSION};
 const MODE_WORK_ID: &str = "game_timer_mode_work";
 const MODE_GAME_ID: &str = "game_timer_mode_game";
@@ -23,6 +26,7 @@ const GAME_ACTION: &str = "com.ofairyo.gridtimer.action.GAME_TIMER_REMINDER";
 #[derive(Clone, Debug)]
 struct Node {
     text: String,
+    editable: bool,
     description: String,
     resource_id: String,
     selected: bool,
@@ -80,6 +84,7 @@ fn nodes(xml: &str) -> Vec<Node> {
         }
         Some(Node {
             text: attr(head, "text"),
+            editable: attr(head, "class") == "android.widget.EditText",
             description,
             resource_id,
             selected: attr(head, "selected") == "true" || attr(head, "checked") == "true",
@@ -100,7 +105,10 @@ fn capture(root: &Path, name: &str) -> Result<String, String> {
 }
 
 fn screenshot(root: &Path, name: &str) -> Result<(), String> {
-    let image = adb(&["exec-out", "screencap", "-p"])?;
+    write_screenshot(root, name, adb(&["exec-out", "screencap", "-p"])?)
+}
+
+fn write_screenshot(root: &Path, name: &str, image: Output) -> Result<(), String> {
     if !image.status.success() || !image.stdout.starts_with(b"\x89PNG") {
         return Err(format!("{name}: screenshot not available"));
     }
@@ -269,12 +277,18 @@ fn capture_mode(root: &Path, name: &str, expected: &str) -> Result<(), String> {
 
 mod android_launcher_ready;
 
-fn run(root: &Path) -> Result<(), String> {
+fn verify_sdk(expected: &str, observed: &str) -> Result<(), String> {
+    if matches!(expected, "35" | "36") && observed.trim() == expected { return Ok(()); }
+    Err(format!("Expected scored API 35 or 36 matching the matrix lane; requested {expected:?}, observed {:?}", observed.trim()))
+}
+
+fn run(root: &Path, expected_api: &str) -> Result<(), String> {
     cmd(&["wait-for-device"])?;
     let package = cmd(&["shell", "dumpsys", "package", PACKAGE])?;
     installed_version(&package)?;
     let sdk = cmd(&["shell", "getprop", "ro.build.version.sdk"])?;
-    if sdk.trim() != "35" { return Err(format!("Expected Android API 35, observed {}", sdk.trim())); }
+    verify_sdk(expected_api, &sdk)?;
+    fs::write(root.join("verified_device_api.txt"), sdk.trim()).map_err(|e| e.to_string())?;
 
     cmd(&["shell", "pm", "clear", PACKAGE])?;
     cmd(&["shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS"])?;
@@ -324,9 +338,30 @@ fn run(root: &Path) -> Result<(), String> {
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(2));
     capture_mode(root, "13_work_mode_after_restart", MODE_WORK_ID)?;
-    android_timer_frames::scroll(root)?;
+    let scroll = android_timer_frames::scroll(root);
+    if let Err(error) = &scroll { eprintln!("Scroll verification failed: {error}"); }
+    let board = android_board_acceptance::exercise(root);
+    if let Err(error) = &board { eprintln!("Board verification failed: {error}"); }
+    if let Err(error) = &board {
+        if android_board_adb::is_disconnected(error) {
+            // A different transport after disconnect cannot complete this
+            // run's evidence. Keep the first explicit loss and prior files.
+            return Err(error.clone());
+        }
+    }
+    let runtime = verify_runtime(root);
+    if let Err(error) = &runtime { eprintln!("Android runtime verification failed: {error}"); }
+    board?;
+    runtime?;
+    scroll
+}
 
-    let runtime = cmd(&["logcat", "-d", "-s", "AndroidRuntime:E"])?;
+fn verify_runtime(root: &Path) -> Result<(), String> {
+    let events = android_board_adb::text("post-board ANR or crash events", &["logcat", "-b", "events", "-d", "-s", "am_anr:I", "am_crash:I"])?;
+    let failures: Vec<_> = events.lines().filter(|line| line.contains(PACKAGE)).collect();
+    fs::write(root.join("app_anr_crash_events.txt"), failures.join("\n")).map_err(|e| e.to_string())?;
+    if !failures.is_empty() { return Err("Android recorded an app crash or ANR".into()); }
+    let runtime = android_board_adb::text("post-board runtime log", &["logcat", "-d", "-s", "AndroidRuntime:E"])?;
     fs::write(root.join("android_runtime.log"), &runtime).map_err(|e| e.to_string())?;
     if runtime.contains("FATAL EXCEPTION") {
         return Err("The game-mode exercise produced an AndroidRuntime fatal exception".into());
@@ -341,22 +376,31 @@ fn main() {
         eprintln!("Could not create evidence directory: {error}");
         std::process::exit(2);
     }
-    let result = run(&root);
-    if result.is_err() {
-        let _ = capture(&root, "failure");
-        if let Ok(events) = cmd(&["logcat", "-b", "events", "-d", "-s", "am_anr:I"]) {
-            let _ = fs::write(root.join("failure_anrs.txt"), events);
+    let expected_api = env::args().nth(2).unwrap_or_else(|| "35".to_owned());
+    let result = run(&root, &expected_api);
+    if let Err(error) = &result {
+        // After a transport deadline, do not repeat the blocked snapshot.
+        // Other failures still get a fresh, bounded screen if available.
+        if !android_board_adb::is_terminal(error) {
+            let _ = android_board_acceptance::board_capture(&root, "failure");
+        }
+        if !android_board_adb::is_disconnected(error) {
+            if let Ok(events) = android_board_adb::text("failure ANR events", &["logcat", "-b", "events", "-d", "-s", "am_anr:I"]) {
+                let _ = fs::write(root.join("failure_anrs.txt"), events);
+            }
         }
     }
     let report = match &result {
         Ok(()) => format!(
             "# Android {VERSION} work/game mode acceptance\n\n\
-             PASS: signed candidate installed on API 35; work is the default; \
+             PASS: signed candidate installed on API {expected_api}; work is the default; \
              game mode selection persisted across force-stop; the ten-minute alarm \
              was present while running, re-armed after restart and resume, cancelled \
              on pause and work-mode switch; the background game notification coincided \
              with one successful BREAK SoundPool stream (no physical speaker test), the next \
              interval was armed and switching to work cleared the notification; work mode survived restart. \
+             The Chinese board showed slots 01 through 14 in order. Timer detail opened and closed. \
+             A synthetic income of 12.34 was visible after force-stop and restart in risk control. \
              Screenshots, accessibility hierarchies, alarm dumps and runtime logs are attached.\n"
         ),
         Err(error) => format!(
@@ -373,6 +417,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn acceptance_checks_requested_lane_against_device() {
+        for api in ["35", "36"] { assert!(verify_sdk(api, &format!("{api}\r\n")).is_ok()); }
+        for (expected, actual) in [("35", "36"), ("36", "35"), ("", "36"), ("37", "37"), ("35", "")] {
+            assert!(verify_sdk(expected, actual).is_err());
+        }
+    }
     #[test]
     fn notification_requires_one_fresh_successful_break_stream_for_the_same_slot() {
         let start = "1797038601.111 9042 9088 I TimerBell: started slot=1 kind=BREAK stream=7";

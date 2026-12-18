@@ -141,11 +141,16 @@ fn publish(source: &Path, destination: &Path) -> io::Result<()> {
 
 #[cfg(not(windows))]
 fn publish(source: &Path, destination: &Path) -> io::Result<()> {
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory = fs::File::open(parent)?;
     fs::rename(source, destination)?;
-    fs::File::open(destination.parent().unwrap_or_else(|| Path::new(".")))?.sync_all()
+    directory.sync_all()
 }
 
-fn write_metadata(path: &Path, value: &impl Serialize) -> io::Result<()> {
+pub(super) fn write_metadata(path: &Path, value: &impl Serialize) -> io::Result<()> {
     ordinary(path)?;
     let temporary = side_path(path, &format!(".{}.tmp", random_token(8)));
     let mut file = OpenOptions::new()
