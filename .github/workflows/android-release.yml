@@ -155,7 +155,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.11.1'
           cache-read-only: false
       - uses: android-actions/setup-android@v3
         with:
@@ -181,7 +181,7 @@ jobs:
           New-Item -ItemType Directory -Force C:\gt | Out-Null
           [IO.File]::WriteAllText($env:GRID_TIMER_PUBLIC_SERVER_URL_FILE, 'https://lasting-multi-indirect-belong.trycloudflare.com')
           "GRID_TIMER_NATIVE_LIB_PATH=$env:LIB" >> $env:GITHUB_ENV
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.1.12297006'
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006'
           if ($LASTEXITCODE -ne 0) { throw 'Android SDK installation failed' }
           "GRID_TIMER_NDK_DIR=$env:ANDROID_HOME\ndk\27.1.12297006" >> $env:GITHUB_ENV
           rustup toolchain install stable --profile minimal --component rustfmt
@@ -283,12 +283,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Release build or checks failed' }
           $version = [regex]::Match((Get-Content app/build.gradle -Raw), "versionName '([^']+)'").Groups[1].Value
           $apk = "app/build/outputs/apk/release/tenfold_v$version.apk"
-          $verification = & "$env:ANDROID_HOME\build-tools\35.0.0\apksigner.bat" verify --verbose --print-certs $apk
+          $verification = & "$env:ANDROID_HOME\build-tools\36.0.0\apksigner.bat" verify --verbose --print-certs $apk
           if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed' }
           $verification | Write-Output
           if (($verification -join "`n") -notmatch 'Signer #1 certificate SHA-256 digest: 4ac7b86a600bbb3215a6187018c1442efcf3ffb25cdbeea0082cab81ef4d605f') {
             throw 'Packaged APK certificate differs from the original APK'
           }
+          $badging = & "$env:ANDROID_HOME\build-tools\36.0.0\aapt2.exe" dump badging $apk
+          if ($LASTEXITCODE -ne 0 -or $badging -cnotcontains "sdkVersion:'26'" -or $badging -cnotcontains "targetSdkVersion:'36'") {
+            throw 'Signed Android package must declare minSdk 26 and targetSdk 36'
+          }
+          "Verified signed APK Android manifest: minSdk 26, targetSdk 36" >> $env:GITHUB_STEP_SUMMARY
           $source = Get-Content app/build/generated/source/rustAndroid/main/com/ofairyo/gridtimer/data/SyncRemoteRendezvous.kt -Raw
           if (!$source.Contains($env:GRID_TIMER_ANDROID_RENDEZVOUS_PUBLIC_KEY) -or !$source.Contains('2b91568570d864be134fb6392e68d135cde0ea3a60f85166bc1e9d015adfaa49')) {
             throw 'Generated sync discovery configuration changed'

@@ -301,7 +301,7 @@ pub fn cargo_toolchain_exe() -> PathBuf {
 }
 
 pub fn gradle_home() -> PathBuf {
-    PathBuf::from(r"C:\tools\gradle-8.7")
+    PathBuf::from(r"C:\tools\gradle-8.11.1")
 }
 
 pub fn java_home() -> PathBuf {
@@ -324,7 +324,7 @@ pub fn apk_analyzer_path(android_sdk_dir: &Path) -> PathBuf {
 }
 
 pub fn apksigner_path(android_sdk_dir: &Path) -> PathBuf {
-    android_sdk_dir.join(r"build-tools\34.0.0\apksigner.bat")
+    android_sdk_dir.join(r"build-tools\36.0.0\apksigner.bat")
 }
 
 pub fn resolve_xiaomi_app_id(project_root: &Path) -> Option<String> {
