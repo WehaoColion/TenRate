@@ -598,8 +598,8 @@ jobs:
 
   publish-signed-test-candidate:
     name: Publish signed Android test APK after device acceptance
-    # This verification branch must not publish before the outstanding device and platform review.
-    if: github.ref != 'refs/heads/main' && github.ref != 'refs/heads/verify/android-render-3.0.3.118'
+    # Verification branches build evidence only, both on push and manual dispatch.
+    if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/verify/')
     needs:
       - release
       - history-reclaim-extreme
@@ -1359,8 +1359,12 @@ jobs:
           retention-days: 21
 
   knowledge-motion-emulator:
-    name: Android signed APK continuous knowledge motion on API 35
+    name: Android signed APK continuous knowledge motion on API ${{ matrix.api }}
     needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
     runs-on: ubuntu-22.04
     timeout-minutes: 95
     permissions:
@@ -1394,7 +1398,7 @@ jobs:
       - name: Launch, enable animations, interact and record real Android UI
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_6
@@ -1405,6 +1409,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: |
             set -eu
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             adb install -r motion_apk/tenfold_v*.apk
             adb shell wm size
             adb shell wm density
@@ -1418,18 +1423,15 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if test -f knowledge_motion_evidence/report.md; then
-            cat knowledge_motion_evidence/report.md >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "No signed APK could be validated on the emulator." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          test -s knowledge_motion_evidence/report.md
+          cat knowledge_motion_evidence/report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload screenshot, accessibility tree and video
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: knowledge-motion-api35-evidence-${{ github.sha }}
+          name: knowledge-motion-api${{ matrix.api }}-evidence-${{ github.sha }}
           path: knowledge_motion_evidence/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 21
 
 
@@ -1438,7 +1440,7 @@ jobs:
         if: always() && github.ref == 'refs/heads/diag/directory-buffer-3.0.3.90'
         uses: actions/upload-artifact@v4
         with:
-          name: knowledge-directory-unscored-api35-${{ github.sha }}
+          name: knowledge-directory-unscored-api${{ matrix.api }}-${{ github.sha }}
           path: knowledge_directory_unscored/
           if-no-files-found: ignore
           retention-days: 21
@@ -1510,8 +1512,12 @@ jobs:
 
 
   game-work-mode-emulator:
-    name: Android work/game timer mode acceptance on API 35
+    name: Android work/game timer mode acceptance on API ${{ matrix.api }}
     needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
     runs-on: ubuntu-22.04
     timeout-minutes: 80
     permissions:
@@ -1545,7 +1551,7 @@ jobs:
       - name: Install exact signed APK and exercise work/game timer modes
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_6
@@ -1554,26 +1560,23 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: |
             set -eu
-            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "35"
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             adb install -r game_mode_apk/tenfold_v*.apk
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
-            ./android_game_timer_mode_probe game_mode_evidence
+            ./android_game_timer_mode_probe game_mode_evidence "${{ matrix.api }}"
       - name: Publish actual mode and reminder result
         if: always()
         shell: bash
         run: |
-          if test -f game_mode_evidence/report.md; then
-            cat game_mode_evidence/report.md >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "No work/game mode emulator report was produced." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          test -s game_mode_evidence/report.md
+          cat game_mode_evidence/report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Archive actual screenshots, hierarchies, alarm dumps and runtime logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-game-work-mode-api35
+          name: android-game-work-mode-api${{ matrix.api }}-${{ github.sha }}
           path: game_mode_evidence/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 21
 
   timer-trace-unscored:

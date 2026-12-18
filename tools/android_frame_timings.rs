@@ -81,6 +81,14 @@ impl Samples {
         lines.join("\n")
     }
 
+    pub fn whole_scroll_budget(&self, rendered: u32) -> Result<(), String> {
+        // The aggregate can outlive the timestamp ring. A surviving suffix cannot clear this gate.
+        if self.rows as u64 != u64::from(rendered) {
+            return Err(format!("Incomplete scroll capture: gfxinfo rendered {rendered} frames, framestats retained {}; whole-window P95 not verified", self.rows));
+        }
+        self.scroll_budget()
+    }
+
     pub fn scroll_budget(&self) -> Result<(), String> {
         let samples = &self.stages[0];
         if samples.is_empty() || self.rows != samples.len() {
@@ -103,6 +111,15 @@ fn nearest_rank(sorted: &[u64], percentile: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_scroll_requires_complete_coverage() {
+        let one = Samples::parse("---PROFILEDATA---\nFlags,IntendedVsync,FrameCompleted,\n0,1,2,\n---PROFILEDATA---");
+        assert!(one.whole_scroll_budget(1).is_ok());
+        assert!(one.whole_scroll_budget(200).unwrap_err().contains("whole-window P95 not verified"));
+        assert!(one.whole_scroll_budget(0).is_err());
+        assert!(Samples::default().whole_scroll_budget(0).is_err());
+    }
 
     #[test]
     fn incomplete_and_flagged_frames_cannot_silently_pass_the_budget() {
