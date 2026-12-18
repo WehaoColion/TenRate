@@ -308,6 +308,7 @@ jobs:
           }
           $hash = (Get-FileHash $apk -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  tenfold_v$version.apk" | Set-Content "$apk.sha256" -Encoding ascii
+          Write-Output "Signed APK SHA-256 (tenfold_v$version.apk): $hash"
           Copy-Item $apk "tenfold_v$version.apk"
           New-Item -ItemType Directory -Force APK | Out-Null
           Copy-Item $apk "APK/tenfold_v$version.apk"
@@ -1431,7 +1432,11 @@ jobs:
             adb shell settings put global transition_animation_scale 1.0
             adb shell settings put global animator_duration_scale 1.0
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
-            if test "$GITHUB_REF" = "refs/heads/diag/directory-buffer-3.0.3.90"; then TENRATE_DIRECTORY_DIAGNOSTIC=1 bash tools/android_directory_motion_post_gate.sh; else ./knowledge_motion_probe knowledge_motion_evidence; fi
+            if test '${{ github.ref == 'refs/heads/diag/directory-buffer-3.0.3.90' || (startsWith(github.ref, 'refs/heads/verify/') && contains(github.event.head_commit.message, '[directory-trace]')) }}' = true; then
+              TENRATE_DIRECTORY_DIAGNOSTIC=1 bash tools/android_directory_motion_post_gate.sh
+            else
+              ./knowledge_motion_probe knowledge_motion_evidence
+            fi
       - name: Record simulator result
         if: always()
         shell: bash
@@ -1450,7 +1455,7 @@ jobs:
 
       - name: Archive the unscored directory-only display experiment
         continue-on-error: true
-        if: always() && github.ref == 'refs/heads/diag/directory-buffer-3.0.3.90'
+        if: always() && (github.ref == 'refs/heads/diag/directory-buffer-3.0.3.90' || (startsWith(github.ref, 'refs/heads/verify/') && contains(github.event.head_commit.message, '[directory-trace]')))
         uses: actions/upload-artifact@v4
         with:
           name: knowledge-directory-unscored-api${{ matrix.api }}-${{ github.sha }}
