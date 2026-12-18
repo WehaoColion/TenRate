@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/sticky-ordered-118.yml'
       - 'tools/diagnostics/sticky-118/**'
+concurrency:
+  group: sticky-ordered-118-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
@@ -20,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 8
           persist-credentials: false
       - name: Download and verify the immutable signed archive
         shell: bash
