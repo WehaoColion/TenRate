@@ -1110,7 +1110,17 @@ mod tests {
             assert!(manual.contains("check(db.inTransaction())"));
             let compaction = db.split_once("private fun compactHistoryRow(").unwrap().1
                 .split_once("\n    }\n").unwrap().0;
-            assert!(compaction.contains("database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS"));
+            assert!(compaction.contains("database.querySnapshotRows(HISTORY_TABLE, columns, filter"));
+            assert!(compaction.contains("val largeRaw = manual && measuredBytes > 2L * 1024L * 1024L"));
+            assert!(compaction.contains("measuredBytes > 4L * 1024L * 1024L"));
+            assert!(compaction.contains("if (!manualLargeRawFitsHeap(measuredBytes)) throw StorageMaintenanceInsufficientMemory()"));
+            let storage_repository = fs::read_to_string(root.join("com/ofairyo/gridtimer/data/TimerRepository.kt"))?;
+            assert!(storage_repository.contains("catch (failure: StorageMaintenanceInsufficientMemory)"));
+            assert!(storage_repository.contains("StorageMaintenancePhase.INSUFFICIENT_MEMORY, progress = progress"));
+            assert!(compaction.contains("Charsets.UTF_8.newDecoder()"));
+            assert!(compaction.contains("if (!largeRaw && NativeSnapshotVerifier.publishHistoryChunks"));
+            assert!(compaction.contains("storage_encoding = 0 AND sha256 = ? AND envelope_sha256 = ?"));
+            assert!(compaction.contains("NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 4 * 1024 * 1024) == raw"));
             assert!(compaction.contains("NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,"));
             assert!(db.contains("if (oldVersion < 11) NativeSnapshotVerifier.installHistoryChunkSchema(database)"));
             let publish = db.split_once("fun publishHistoryChunks(").unwrap().1.split_once("fun readPersistedHistoryChunks(").unwrap().0;
@@ -1133,6 +1143,25 @@ mod tests {
             assert!(dock.contains("activeCount > 0 && selectedDestination != HomeNavigationDestination.NOTEBOOK"));
             let sticky = fs::read_to_string(root.join("com/ofairyo/gridtimer/ui/SmartisanNoteUi.kt"))?;
             assert!(sticky.contains("fun authoredBody(document: NoteDocument)"));
+            let (handler, body) = sticky.split_once("val handlePhysicalEnter:")
+                .unwrap().1.split_once("BasicTextField(").unwrap();
+            assert!(handler.contains("val live = bodyFieldState.value"));
+            assert!(handler.contains("stickyEnterCursor(key, composing,"));
+            assert!(handler.contains("return@enter false"));
+            assert!(handler.contains("key.action != android.view.KeyEvent.ACTION_DOWN"));
+            assert!(handler.contains("val composing = live.composition != null"));
+            assert!(!handler.contains("repeatCount"));
+            assert!(handler.contains("EmulatorNumericInputAudit.enabled"));
+            assert_eq!(handler.matches("acceptBodyEdit(TextFieldValue(").count(), 1);
+            assert!(sticky.contains("remember(bodyFieldState, bodyFieldValue) { StickyEnterFrame() }"));
+            assert!(sticky.contains("if (enterFrame.acceptFieldEdit(bodyFieldState.value, updated)) acceptBodyEdit(updated)"));
+            assert!(handler.contains("enterFrame.appliedEnter(live, after)"));
+            assert!(body.contains("onValueChange = if (stickyEnterObservation == null) acceptFieldEdit else"));
+            assert!(body.contains("acceptFieldEdit(updated)"));
+            let before_ime = body.find(r#".onPreInterceptKeyBeforeSoftKeyboard { handlePhysicalEnter(it, "pre_ime") }"#).unwrap();
+            let fallback = body.find(r#".onPreviewKeyEvent { handlePhysicalEnter(it, "post_ime") }"#).unwrap();
+            assert_eq!(body.matches("handlePhysicalEnter(it, ").count(), 2);
+            assert!(before_ime < fallback, "physical sticky Enter must not wait for the soft input method");
             Ok(())
         })();
         let _ = fs::remove_dir_all(&root);

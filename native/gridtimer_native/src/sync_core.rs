@@ -66,11 +66,12 @@ use crate::app_data;
 use crate::product_identity;
 #[cfg(not(target_os = "android"))]
 use crate::server_store::{
-    valid_media_attachment_id, valid_media_mime_type, AuthenticatedToken,
-    BoundSnapshotImportOutcome, DiscoveryTokenKeyLookup, MediaMetadata, MediaUpsertOutcome,
-    NewStoredUser, PendingTokenActivation, ServerStoreOpenOptions, SnapshotHistoryQuotaStatus,
-    SqliteServerStore, StoreError, StoredUser, SyncRequestOutcome, TokenAuthentication,
-    ACCOUNT_APP_DATA_HARD_LIMIT_BYTES, DEFAULT_LEGACY_TOKEN_TTL_MILLIS, MAX_MEDIA_BYTES,
+    publish_new_sqlite_file, sqlite_sidecars_present, valid_media_attachment_id,
+    valid_media_mime_type, AuthenticatedToken, BoundSnapshotImportOutcome, DiscoveryTokenKeyLookup,
+    MediaMetadata, MediaUpsertOutcome, NewStoredUser, PendingTokenActivation,
+    ServerStoreOpenOptions, SnapshotHistoryQuotaStatus, SqliteServerStore, StoreError, StoredUser,
+    SyncRequestOutcome, TokenAuthentication, ACCOUNT_APP_DATA_HARD_LIMIT_BYTES,
+    DEFAULT_LEGACY_TOKEN_TTL_MILLIS, MAX_MEDIA_BYTES,
 };
 pub use crate::sync_identity::{account_namespace_identifier, ACCOUNT_NAMESPACE_DOMAIN};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -1127,6 +1128,10 @@ fn inspect_app_data_schema(raw: &str) -> AppDataSchemaStatus {
     let Ok(Value::Object(root)) = serde_json::from_str::<Value>(raw) else {
         return AppDataSchemaStatus::Invalid;
     };
+    inspect_root_schema(&root)
+}
+
+fn inspect_root_schema(root: &serde_json::Map<String, Value>) -> AppDataSchemaStatus {
     let Some(version) = root.get("schemaVersion") else {
         return AppDataSchemaStatus::Supported;
     };
@@ -1157,6 +1162,18 @@ pub fn sanitize_sync_app_data(raw: &str, now: i64) -> Option<String> {
     app_data::sanitize_app_data_json(raw, now)
 }
 
+fn supported_merge_input(raw: &str) -> Option<Value> {
+    let input: Value = serde_json::from_str(raw).ok()?;
+    (inspect_root_schema(input.as_object()?) == AppDataSchemaStatus::Supported).then_some(input)
+}
+
+fn finish_merge(mut merged: Value, now: i64) -> Option<String> {
+    crate::knowledge::resolve_parent_cycles(&mut merged);
+    let raw = serde_json::to_string(&merged).ok()?;
+    drop(merged);
+    app_data::sanitize_app_data_json(&raw, now)
+}
+
 pub fn merge_sync_app_data_json(account_json: &str, local_json: &str, now: i64) -> Option<String> {
     #[cfg(not(target_os = "android"))]
     {
@@ -1172,17 +1189,12 @@ pub fn merge_sync_app_data_json(account_json: &str, local_json: &str, now: i64) 
     }
     #[cfg(target_os = "android")]
     {
-        if inspect_app_data_schema(account_json) != AppDataSchemaStatus::Supported
-            || inspect_app_data_schema(local_json) != AppDataSchemaStatus::Supported
-        {
-            return None;
-        }
-        let mut account_value = serde_json::from_str::<Value>(account_json).ok()?;
-        let mut local_value = serde_json::from_str::<Value>(local_json).ok()?;
+        let mut account_value = supported_merge_input(account_json)?;
+        let mut local_value = supported_merge_input(local_json)?;
         crate::finance_precision_guard::reconcile_peer(&account_value, &mut local_value).ok()?;
         merge_app_data_values(&mut account_value, &local_value);
-        crate::knowledge::resolve_parent_cycles(&mut account_value);
-        app_data::sanitize_app_data_json(&account_value.to_string(), now)
+        drop(local_value);
+        finish_merge(account_value, now)
     }
 }
 
@@ -1207,20 +1219,16 @@ pub(crate) fn merge_sync_app_data_json_with_media_intents(
         infer_snapshot_detachments, infer_transition_detachments, merge_detachments,
         normalize_legacy_media_tombstones, project_current_detachments,
     };
-    if inspect_app_data_schema(account_json) != AppDataSchemaStatus::Supported
-        || inspect_app_data_schema(local_raw_json) != AppDataSchemaStatus::Supported
-    {
-        return Err("media intent merge requires a supported app data schema".into());
-    }
+    const UNSUPPORTED: &str = "media intent merge requires a supported app data schema";
+    let empty;
     let account_json = if account_json.trim().is_empty() {
-        app_data::default_app_data_json(0)
+        empty = app_data::default_app_data_json(0);
+        empty.as_str()
     } else {
-        account_json.to_owned()
+        account_json
     };
-    let before: Value =
-        serde_json::from_str(&account_json).map_err(|_| "invalid account app data")?;
-    let mut local: Value =
-        serde_json::from_str(local_raw_json).map_err(|_| "invalid incoming app data")?;
+    let before = supported_merge_input(account_json).ok_or(UNSUPPORTED)?;
+    let mut local = supported_merge_input(local_raw_json).ok_or(UNSUPPORTED)?;
     crate::finance_precision_guard::reconcile_peer(&before, &mut local)?;
     let mut detachments = durable_detachments.clone();
     merge_detachments(&mut detachments, &infer_snapshot_detachments(&before)?)?;
@@ -1234,11 +1242,12 @@ pub(crate) fn merge_sync_app_data_json_with_media_intents(
         &mut detachments,
         &infer_transition_detachments(&local, &before)?,
     )?;
-    let mut merged = before.clone();
+    let prior = crate::note_media_intent::PriorDeletions::capture(&before);
+    let mut merged = before;
     merge_app_data_values(&mut merged, &local);
     project_current_detachments(&mut merged, &detachments)?;
     let normalization = normalize_legacy_media_tombstones(
-        &before,
+        prior,
         &local,
         &mut merged,
         &detachments,
@@ -1249,8 +1258,8 @@ pub(crate) fn merge_sync_app_data_json_with_media_intents(
             "attachment deletion intent is ambiguous; original references require recovery".into(),
         );
     }
-    crate::knowledge::resolve_parent_cycles(&mut merged);
-    let app_data_json = app_data::sanitize_app_data_json(&merged.to_string(), now)
+    drop(local);
+    let app_data_json = finish_merge(merged, now)
         .ok_or("app data could not be projected safely")?;
     Ok(NoteMediaMergePlan {
         app_data_json,
@@ -1452,13 +1461,11 @@ fn recover_missing_sqlite_store_if_needed(
     now: i64,
 ) -> io::Result<Option<PathBuf>> {
     backup_privacy::resume(sqlite_path, runtime_backup_directory)?;
-    if sqlite_path.exists() {
+    if sqlite_path.try_exists()? {
         return Ok(None);
     }
     let parent = sqlite_path.parent().unwrap_or_else(|| Path::new("."));
-    let stale_wal = sync_sqlite_sidecar_path(sqlite_path, "-wal");
-    let stale_shm = sync_sqlite_sidecar_path(sqlite_path, "-shm");
-    if stale_wal.exists() || stale_shm.exists() {
+    if sqlite_sidecars_present(sqlite_path)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -1629,7 +1636,7 @@ fn restore_verified_backup_to_missing_database(
     expected_size_bytes: u64,
     now: i64,
 ) -> io::Result<()> {
-    if sqlite_path.exists() {
+    if sqlite_path.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "refusing to overwrite an existing sync database during recovery",
@@ -1645,31 +1652,31 @@ fn restore_verified_backup_to_missing_database(
     }
     let parent = sqlite_path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    let file_name = sqlite_path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("server_store.sqlite3");
-    let temp_path = (0..10_000_u32)
-        .map(|sequence| {
-            parent.join(format!(
-                ".{file_name}.restore_incomplete_{now}_{sequence}.sqlite3"
-            ))
-        })
-        .find(|candidate| !candidate.exists())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "could not allocate a temporary sync database recovery path",
-            )
-        })?;
-
+    let temp_path = parent.join(format!(
+        ".restore_incomplete_{now}_{}.sqlite3",
+        random_token(8)
+    ));
+    if sqlite_sidecars_present(&temp_path)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "recovery staging path has SQLite sidecars",
+        ));
+    }
+    let input = fs::File::open(backup_path)?;
+    // Reserve before entering cleanup. A failed create_new never grants
+    // ownership of another recovery's staging file.
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)?;
     let recovery_result = (|| -> io::Result<()> {
-        let mut input = fs::File::open(backup_path)?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)?;
-        io::copy(&mut input, &mut output)?;
+        let mut bounded = input.take(expected_size_bytes.saturating_add(1));
+        if io::copy(&mut bounded, &mut output)? != expected_size_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "verified backup size changed during recovery",
+            ));
+        }
         output.sync_all()?;
         drop(output);
         let copied = SqliteServerStore::verify_existing_backup(&temp_path, backup_timestamp)
@@ -1686,13 +1693,7 @@ fn restore_verified_backup_to_missing_database(
             backup_timestamp,
         )
         .map_err(store_io_error)?;
-        if sqlite_path.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "sync database appeared during recovery; refusing to overwrite it",
-            ));
-        }
-        fs::rename(&temp_path, sqlite_path)?;
+        publish_new_sqlite_file(&temp_path, sqlite_path)?;
         let published = SqliteServerStore::verify_existing_backup(sqlite_path, backup_timestamp)
             .map_err(store_io_error)?;
         if published.sha256 != protected.sha256 || published.size_bytes != protected.size_bytes {
@@ -2563,25 +2564,9 @@ fn write_startup_backup_state(sqlite_path: &Path, state: &StartupBackupState) ->
     let destination = startup_backup_state_path(sqlite_path);
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    let raw = serde_json::to_vec_pretty(state).map_err(io::Error::other)?;
-    let temp = parent.join(format!(
-        ".{STARTUP_BACKUP_STATE_FILE}.{}.tmp",
-        std::process::id()
-    ));
-    let mut file = fs::File::create(&temp)?;
-    file.write_all(&raw)?;
-    file.sync_all()?;
-    drop(file);
-    if destination.exists() {
-        fs::remove_file(&destination)?;
-    }
-    match fs::rename(&temp, &destination) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = fs::remove_file(&temp);
-            Err(error)
-        }
-    }
+    // Share the privacy rewrite's atomic replacement of this same pointer.
+    // Never unlink the last valid state or truncate a sibling writer's temp.
+    backup_privacy::write_metadata(&destination, state)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -7385,16 +7370,21 @@ fn merge_app_data_values(account_value: &mut Value, local_value: &Value) {
     merge_theme_preference(account_root, local_root);
 }
 
+// Only the in-memory merge candidate is mutable. Reuse the owned account
+// rows and leave the peer snapshot borrowed until a new row must be inserted.
+fn take_merge_rows(root: &mut serde_json::Map<String, Value>, name: &str) -> Vec<Value> {
+    root.get_mut(name)
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .unwrap_or_default()
+}
+
 fn merge_tombstones(
     account_root: &mut serde_json::Map<String, Value>,
     local_root: &serde_json::Map<String, Value>,
 ) {
-    let mut merged = account_root
-        .get("tombstones")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut positions = HashMap::<String, usize>::new();
+    let mut merged = take_merge_rows(account_root, "tombstones");
+    let mut positions = HashMap::with_capacity(merged.len());
     for (index, value) in merged.iter().enumerate() {
         if let Some(key) = tombstone_identity_key(value) {
             positions.entry(key).or_insert(index);
@@ -7415,14 +7405,14 @@ fn merge_tombstones(
     account_root.insert("tombstones".to_string(), Value::Array(merged));
 }
 
-fn tombstone_identity_key(value: &Value) -> Option<String> {
+fn tombstone_identity_key(value: &Value) -> Option<(String, String)> {
     let object = value.as_object()?;
     let entity_type = object.get("entityType")?.as_str()?.trim();
     let entity_id = object.get("entityId")?.as_str()?.trim();
     if entity_type.is_empty() || entity_id.is_empty() {
         None
     } else {
-        Some(format!("{entity_type}\n{entity_id}"))
+        Some((entity_type.to_owned(), entity_id.to_owned()))
     }
 }
 
@@ -7432,12 +7422,8 @@ fn merge_array_by_identity(
     field_name: &str,
     choose_value: fn(&Value, &Value) -> Value,
 ) {
-    let mut merged = account_root
-        .get(field_name)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut positions = HashMap::new();
+    let mut merged = take_merge_rows(account_root, field_name);
+    let mut positions = HashMap::with_capacity(merged.len());
     for (index, value) in merged.iter().enumerate() {
         if let Some(key) = identity_key(value) {
             positions.entry(key).or_insert(index);
@@ -7470,12 +7456,8 @@ fn merge_array_by_identity_with_conflicts(
     choose_value: fn(&Value, &Value) -> Value,
     revision_value: fn(&Value) -> i64,
 ) {
-    let mut merged = account_root
-        .get(field_name)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut positions = HashMap::new();
+    let mut merged = take_merge_rows(account_root, field_name);
+    let mut positions = HashMap::with_capacity(merged.len());
     for (index, value) in merged.iter().enumerate() {
         if let Some(key) = identity_key(value) {
             positions.entry(key).or_insert(index);
@@ -7521,9 +7503,7 @@ fn merge_array_by_identity_with_conflicts(
         }
     }
     account_root.insert(field_name.to_string(), Value::Array(merged));
-    for conflict in conflicts {
-        append_sync_conflict(account_root, conflict);
-    }
+    append_sync_conflicts(account_root, conflicts.into_iter());
 }
 
 fn history_entities_equivalent(entity_type: &str, left: &Value, right: &Value) -> bool {
@@ -7635,53 +7615,77 @@ fn sync_conflict_record_at(
     })
 }
 
-fn append_sync_conflict(root: &mut serde_json::Map<String, Value>, conflict: Value) {
-    let history = root
-        .entry("syncConflictHistory".to_string())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    let Some(history) = history.as_array_mut() else {
-        *history = Value::Array(vec![conflict]);
+fn append_sync_conflicts(
+    root: &mut serde_json::Map<String, Value>,
+    conflicts: impl ExactSizeIterator<Item = Value>,
+) {
+    // The history cap is applied only after all merge phases. Index large
+    // batches without changing the exact, first-match ID or winner rules.
+    const LINEAR_LOOKUP_LIMIT: usize = 128;
+    if conflicts.len() == 0 {
         return;
-    };
-    let conflict_id = conflict.get("id").and_then(Value::as_str);
-    if let Some(index) = conflict_id.and_then(|id| {
-        history
-            .iter()
-            .position(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
-    }) {
-        history[index] = choose_newer_value(&history[index], &conflict);
-    } else {
-        history.push(conflict);
     }
+    let mut history = take_merge_rows(root, "syncConflictHistory");
+    let mut positions = (conflicts.len() > LINEAR_LOOKUP_LIMIT).then(|| {
+        let mut index = HashMap::with_capacity(history.len() + conflicts.len());
+        for (position, entry) in history.iter().enumerate() {
+            if let Some(id) = entry.get("id").and_then(Value::as_str) {
+                index.entry(id.to_owned()).or_insert(position);
+            }
+        }
+        index
+    });
+    for conflict in conflicts {
+        let conflict_id = conflict.get("id").and_then(Value::as_str);
+        let position = conflict_id.and_then(|id| {
+            let Some(index) = positions.as_mut() else {
+                return history
+                    .iter()
+                    .position(|entry| entry.get("id").and_then(Value::as_str) == Some(id));
+            };
+            if let Some(&position) = index.get(id) {
+                return Some(position);
+            }
+            index.insert(id.to_owned(), history.len());
+            None
+        });
+        if let Some(position) = position {
+            history[position] = choose_newer_value(&history[position], &conflict);
+        } else {
+            history.push(conflict);
+        }
+    }
+    root.insert("syncConflictHistory".into(), Value::Array(history));
 }
 
 fn merge_notes(
     account_root: &mut serde_json::Map<String, Value>,
     local_root: &serde_json::Map<String, Value>,
 ) {
-    let account_notes = account_root
-        .get("notes")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    use std::borrow::Cow;
+    let account_notes = take_merge_rows(account_root, "notes");
     let local_notes = local_root
         .get("notes")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut merged = Vec::<Value>::new();
-    let mut positions = HashMap::<String, usize>::new();
+        .map_or(&[][..], Vec::as_slice);
+    let capacity = account_notes.len().max(local_notes.len());
+    let mut merged = Vec::<Value>::with_capacity(capacity);
+    let mut positions = HashMap::<String, usize>::with_capacity(capacity);
 
-    for note in account_notes.iter().chain(local_notes.iter()) {
-        if let Some(key) = identity_key(note) {
+    for note in account_notes
+        .into_iter()
+        .map(Cow::Owned)
+        .chain(local_notes.iter().map(Cow::Borrowed))
+    {
+        if let Some(key) = identity_key(&note) {
             if let Some(index) = positions.get(&key).copied() {
-                merged[index] = merge_note_value(&merged[index], note);
+                merged[index] = merge_note_value(&merged[index], &note);
             } else {
                 positions.insert(key, merged.len());
-                merged.push(note.clone());
+                merged.push(note.into_owned());
             }
-        } else if !merged.contains(note) {
-            merged.push(note.clone());
+        } else if !merged.contains(&note) {
+            merged.push(note.into_owned());
         }
     }
 
@@ -8429,15 +8433,9 @@ fn merge_finance_profile(
         "financeProfileUpdatedAtEpochMillis".to_string(),
         json!(account_revision.max(local_revision)),
     );
-    for conflict in daily_conflicts
-        .into_iter()
-        .chain(monthly_conflicts.into_iter())
-    {
-        append_sync_conflict(account_root, conflict);
-    }
-    if let Some(conflict) = scalar_conflict {
-        append_sync_conflict(account_root, conflict);
-    }
+    append_sync_conflicts(account_root, daily_conflicts.into_iter());
+    append_sync_conflicts(account_root, monthly_conflicts.into_iter());
+    append_sync_conflicts(account_root, scalar_conflict.into_iter());
 }
 
 fn choose_finance_profile_scalars_deterministically(

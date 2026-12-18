@@ -102,15 +102,48 @@ private fun directoryOrderIsPermutation(scope: KnowledgeDirectoryOrderScope, ids
     scope.valid() && ids.size == scope.items.size && ids.distinct().size == ids.size &&
         ids.toSet() == scope.items.map { it.id }.toSet()
 
+// No other sibling changes relative order during a one-row drag. Each view
+// captures one target position, so a LazyColumn never sees a mutable list.
+private class KnowledgeDirectoryDragPreview(
+    private val initialIds: List<String>,
+    private val origin: Int,
+    private val position: Int
+) : AbstractList<String>(), java.util.RandomAccess {
+    override val size: Int get() = initialIds.size
+    override fun get(index: Int): String {
+        if (index !in indices) throw IndexOutOfBoundsException("Index $index, size $size")
+        return when {
+            index == position -> initialIds[origin]
+            origin < position && index >= origin && index < position -> initialIds[index + 1]
+            position < origin && index > position && index <= origin -> initialIds[index - 1]
+            else -> initialIds[index]
+        }
+    }
+}
+
 internal class KnowledgeDirectoryDragSession private constructor(
     val expectedScope: KnowledgeDirectoryOrderScope,
     private val initialIds: List<String>,
     val draggedId: String
 ) {
-    private var pendingIds = initialIds
+    private val initialPositions = HashMap<String, Int>(initialIds.size).apply {
+        initialIds.forEachIndexed { index, id -> put(id, index) }
+    }
+    private val origin = initialPositions.getValue(draggedId)
+    private var position = origin
     var isActive: Boolean = true
         private set
-    val previewIds: List<String> get() = pendingIds.toList()
+    var previewIds: List<String> = initialIds
+        private set
+
+    // Remove the original row, then account for its new insertion point.
+    // This same inverse mapping serves only the bounded visible hit targets.
+    fun indexInPreview(id: String): Int {
+        val original = initialPositions[id] ?: return -1
+        if (original == origin) return position
+        val withoutDragged = if (original < origin) original else original - 1
+        return if (withoutDragged < position) withoutDragged else withoutDragged + 1
+    }
 
     /** True only when the target position changed. Invalid snapshots consume the gesture. */
     fun move(currentScope: KnowledgeDirectoryOrderScope, targetId: String): Boolean {
@@ -119,14 +152,16 @@ internal class KnowledgeDirectoryDragSession private constructor(
             cancel()
             return false
         }
-        val from = pendingIds.indexOf(draggedId)
-        val to = pendingIds.indexOf(targetId)
-        if (from < 0 || to < 0) {
+        // Match removeAt(old) / add(target's pre-move index) exactly.
+        val next = indexInPreview(targetId)
+        if (next < 0) {
             cancel()
             return false
         }
-        if (from == to) return false
-        pendingIds = pendingIds.toMutableList().apply { add(to, removeAt(from)) }.toList()
+        if (position == next) return false
+        position = next
+        previewIds = if (position == origin) initialIds
+            else KnowledgeDirectoryDragPreview(initialIds, origin, position)
         return true
     }
 
@@ -135,12 +170,13 @@ internal class KnowledgeDirectoryDragSession private constructor(
         if (!isActive) return null
         isActive = false
         if (!expectedScope.isSameSnapshot(currentScope) || !currentScope.valid()) return null
-        return pendingIds.takeIf { it != initialIds }?.toList()
+        return if (position == origin) null else previewIds.toList()
     }
 
     fun cancel() {
         isActive = false
-        pendingIds = initialIds
+        position = origin
+        previewIds = initialIds
     }
 
     companion object {
@@ -148,7 +184,9 @@ internal class KnowledgeDirectoryDragSession private constructor(
             if (!scope.canReorder || scope.items.size < 2 ||
                 scope.items.none { it.id == draggedId && it.canDrag } ||
                 !directoryOrderIsPermutation(scope, shownIds)) return null
-            return KnowledgeDirectoryDragSession(scope.frozen(), shownIds.toList(), draggedId)
+            // This list escapes as the initial preview. Copy and seal it once.
+            val initial = java.util.Collections.unmodifiableList(ArrayList(shownIds))
+            return KnowledgeDirectoryDragSession(scope.frozen(), initial, draggedId)
         }
     }
 }
@@ -300,6 +338,54 @@ class KnowledgeDirectoryOrderTest {
         assertNull(drag.finish(source))
         assertFalse(drag.move(source, "folder"))
         assertEquals(listOf("page", "folder", "legacy"), source.items.map { it.id })
+    }
+
+    @Test fun frozenIndexedPreviewMatchesTheOldExactPermutationInBothDirections() {
+        for (count in 2..12) {
+            val ids = (0 until count).map { "row-$it" }
+            val original = scope().copy(items = ids.map { KnowledgeDirectoryOrderItem(it, true) }.reversed())
+            val sameMembershipDifferentDefault = original.copy(items = original.items.reversed())
+            for (dragged in ids) {
+                val input = ids.toMutableList()
+                val session = requireNotNull(KnowledgeDirectoryDragSession.start(original, input, dragged))
+                input.reverse() // The drag owns the initial visible order, not the caller's list.
+                val expected = ids.toMutableList()
+                for (target in ids + ids.asReversed() + listOf(ids.last(), ids.first(), dragged)) {
+                    val previous = session.previewIds
+                    val snapshot = expected.toList()
+                    val from = expected.indexOf(dragged)
+                    val to = expected.indexOf(target)
+                    if (from != to) expected.add(to, expected.removeAt(from))
+                    assertEquals(from != to, session.move(sameMembershipDifferentDefault, target))
+                    assertEquals(snapshot, previous) // Older lazy item providers retain the old projection.
+                    assertEquals(expected, session.previewIds)
+                    expected.forEachIndexed { index, id -> assertEquals(index, session.indexInPreview(id)) }
+                    assertEquals(-1, session.indexInPreview("foreign-depth"))
+                    assertSame(session.previewIds, session.previewIds)
+                    if (from == to) assertSame(previous, session.previewIds)
+                }
+                assertEquals(expected.takeIf { it != ids }, session.finish(original))
+            }
+        }
+    }
+
+    @Test fun inverseDoesNotAdmitMissingIdOrInPlacePermissionChanges() {
+        val mutableItems = scope().items.toMutableList()
+        val source = scope().copy(items = mutableItems)
+        val drag = session(source)
+        mutableItems[0] = mutableItems.first().copy(canDrag = false)
+        assertFalse(drag.move(source, "legacy"))
+        assertFalse(drag.isActive)
+        assertNull(drag.finish(source))
+
+        val ordinary = session()
+        val initial = ordinary.previewIds
+        assertEquals(-1, ordinary.indexInPreview("missing"))
+        assertTrue(ordinary.isActive)
+        assertFalse(ordinary.move(scope(), "missing"))
+        assertFalse(ordinary.isActive)
+        assertSame(initial, ordinary.previewIds)
+        assertNull(ordinary.finish(scope()))
     }
 
     @Test fun cancelAfterMovingNeverReturnsACommitAndRestoresThePreview() {

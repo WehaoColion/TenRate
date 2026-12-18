@@ -233,33 +233,33 @@ fn render_screen(base: &str) -> Result<String, String> {
         )
     }
 "####,
-        r####"    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .drawBehind {
-                val pulse = runningPulse.value
-                if (hasRunningSlots || pulse > 0f) {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                runningAccent.copy(
-                                    alpha = if (lightBackdrop) {
-                                        0.035f + pulse * 0.030f
-                                    } else {
-                                        0.060f + pulse * 0.045f
-                                    }
-                                ),
-                                Color.Transparent
-                            ),
-                            center = Offset(540f, 1_640f),
-                            radius = 420f + pulse * 180f
-                        )
-                    )
+        r####"    if (hasRunningSlots || runningPulse.value > 0f) {
+        val pulseBaseAlpha = if (lightBackdrop) 0.035f else 0.060f
+        val pulseExtraAlpha = if (lightBackdrop) 0.030f else 0.045f
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val pulse = runningPulse.value
+                    val radiusScale = (420f + pulse * 180f) / 600f
+                    scaleX = radiusScale
+                    scaleY = radiusScale
+                    alpha = pulseBaseAlpha + pulse * pulseExtraAlpha
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.68333334f)
+                    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                 }
-            }
-    )
+                .drawWithCache {
+                    val glow = Brush.radialGradient(
+                        colors = listOf(runningAccent, Color.Transparent),
+                        center = Offset(size.width * 0.5f, size.height * 0.68333334f),
+                        radius = 600f
+                    )
+                    onDrawBehind { drawRect(brush = glow) }
+                }
+        )
+    }
 "####,
-        "draw-phase ambient running glow",
+        "retained ambient running glow",
     )?;
 
     replace_exactly_once(
@@ -1810,7 +1810,10 @@ mod tests {
             "private fun AmbientBackdrop(",
             "@OptIn(ExperimentalLayoutApi::class)",
         );
-        assert!(ambient.contains(".drawBehind {"));
+        assert!(ambient.contains(".drawWithCache {"));
+        assert!(ambient.contains("CompositingStrategy.ModulateAlpha"));
+        assert!(ambient.contains("val radiusScale = (420f + pulse * 180f) / 600f"));
+        assert!(ambient.contains("alpha = pulseBaseAlpha + pulse * pulseExtraAlpha"));
         assert!(ambient.contains("val pulse = runningPulse.value"));
         assert!(!ambient.contains("runningPulse *"));
 

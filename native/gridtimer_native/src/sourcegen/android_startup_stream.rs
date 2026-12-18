@@ -88,6 +88,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 "internal class SnapshotVerificationWindow {",
                 "internal class SnapshotVerificationWindow {\n    private var nativeHistoryReceipt: Pair<String, Any>? = null\n    private var nativeCurrentReceipt: Pair<String, Any>? = null\n\n    fun recordNativeHistory(workspace: String, stamp: Any) {\n        record(workspace, true, stamp)\n        nativeHistoryReceipt = workspace to stamp\n    }\n\n    fun recordNativeCurrent(workspace: String, stamp: Any) {\n        record(workspace, false, stamp)\n        nativeCurrentReceipt = workspace to stamp\n    }\n\n    fun hasFullHistoryReceipt(workspace: String, stamp: Any): Boolean =\n        nativeHistoryReceipt == (workspace to stamp) && covers(workspace, true, stamp)\n\n    fun hasCurrentOnlyReceipt(workspace: String, stamp: Any): Boolean =\n        nativeCurrentReceipt == (workspace to stamp) && covers(workspace, false, stamp)\n\n    fun canSkipVerifiedHistory(workspace: String, stamp: Any, acceptedCurrent: Boolean): Boolean =\n        acceptedCurrent && (hasFullHistoryReceipt(workspace, stamp) ||\n            nativeCurrentReceipt == (workspace to stamp) && covers(workspace, false, stamp))\n")?;
             source.push_str(NATIVE_BRIDGE);
+            source.push_str(VERIFICATION_PREFIX);
             source.push_str(VERIFICATION_PIPELINE);
         }
         _ => {}
@@ -198,13 +199,13 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
                         else cursor.getLong(cursor.getColumnIndexOrThrow("id")).toString()
                     val timestamp = if (table == CURRENT_TABLE) "updated_at_epoch_millis"
                         else "created_at_epoch_millis"
-                    val prefix = listOf(
-                        "gridtimer-snapshot-envelope-v1", table, rowId, owner,
-                        cursor.getLong(cursor.getColumnIndexOrThrow("schema_version")).toString(),
-                        cursor.getLong(cursor.getColumnIndexOrThrow("revision")).toString(),
-                        cursor.getInt(cursor.getColumnIndexOrThrow("item_count")).toString(),
-                        cursor.getLong(cursor.getColumnIndexOrThrow(timestamp)).toString()
-                    ).joinToString(separator = "\u0000", postfix = "\u0000")
+                    val prefix = snapshotVerificationPrefix(
+                        table, rowId, owner,
+                        cursor.getLong(cursor.getColumnIndexOrThrow("schema_version")),
+                        cursor.getLong(cursor.getColumnIndexOrThrow("revision")),
+                        cursor.getInt(cursor.getColumnIndexOrThrow("item_count")),
+                        cursor.getLong(cursor.getColumnIndexOrThrow(timestamp))
+                    )
                     check(owner == workspaceKey) { "Snapshot workspace changed during its read" }
                     val stored = cursor.getBlob(cursor.getColumnIndexOrThrow("app_data_json"))
                     val raw = if (stored != null && SnapshotPayload.isChunkMarker(stored)) {
@@ -260,10 +261,9 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
                 val owner = row.getColumnText(1)
                 check(owner == workspaceKey) { "Snapshot workspace changed during its read" }
                 val rowId = if (table == CURRENT_TABLE) owner else row.getColumnLong(0).toString()
-                val prefix = listOf("gridtimer-snapshot-envelope-v1", table, rowId, owner,
-                    row.getColumnLong(2).toString(), row.getColumnLong(3).toString(),
-                    row.getColumnInt(4).toString(), row.getColumnLong(5).toString())
-                    .joinToString(separator = "\u0000", postfix = "\u0000")
+                val prefix = snapshotVerificationPrefix(table, rowId, owner,
+                    row.getColumnLong(2), row.getColumnLong(3),
+                    row.getColumnInt(4), row.getColumnLong(5))
                 val digest = row.getColumnText(7)
                 val envelope = row.getColumnText(8)
                 val length = row.getColumnLength(6)
@@ -336,6 +336,25 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
             }
         } while (rows == batchSize)
     }
+"####;
+
+const VERIFICATION_PREFIX: &str = r####"
+// Same envelope input as the writer, including all eight NUL separators.
+// Only the initial buffer is bounded; older workspace/row strings are not cut.
+internal fun snapshotVerificationPrefix(
+    table: String, rowId: String?, owner: String?,
+    schema: Long, revision: Long, itemCount: Int, timestamp: Long
+): String = buildString(96 + (rowId?.length ?: 4).coerceAtMost(128) +
+    (owner?.length ?: 4).coerceAtMost(128)) {
+    append("gridtimer-snapshot-envelope-v1\u0000")
+    append(table).append('\u0000')
+    append(rowId).append('\u0000')
+    append(owner).append('\u0000')
+    append(schema).append('\u0000')
+    append(revision).append('\u0000')
+    append(itemCount).append('\u0000')
+    append(timestamp).append('\u0000')
+}
 "####;
 
 const VERIFICATION_PIPELINE: &str = r####"
@@ -548,6 +567,16 @@ mod tests {
         assert!(source.contains("fun verifiedReadHasFullHistoryReceipt("));
         assert!(source.contains("val tables = if (currentOnly) arrayOf(CURRENT_TABLE)"));
         assert!(source.contains("CAST(app_data_json AS BLOB) AS app_data_json"));
+        assert_eq!(
+            source
+                .matches("val prefix = snapshotVerificationPrefix(")
+                .count(),
+            2
+        );
+        assert!(source.contains("row.getColumnLong(2), row.getColumnLong(3),"));
+        assert!(
+            source.contains("cursor.getLong(cursor.getColumnIndexOrThrow(\"schema_version\")),")
+        );
         assert!(source.contains("finally {\n                snapshotReadWindow.remove()"));
         let base = super::super::android_local_startup::tests::rendered(REPOSITORY);
         let source = render(REPOSITORY, &base).unwrap();
@@ -583,6 +612,29 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class SnapshotPipelineSchedulingTest {
+    @Test fun verificationPrefixMatchesExistingWireBytesAtWideAndLegacyLimits() {
+        val owners = listOf(null, "", "guest", "account:历史😀", "a\u0000b", "\uD800",
+            "超长😀".repeat(96))
+        val ids = listOf(null, "", "0", "-1", Long.MAX_VALUE.toString(), "历史😀", "\uDFFF")
+        val numbers = listOf(Long.MIN_VALUE, -1L, 0L, 15L, 4_294_967_311L, Long.MAX_VALUE)
+        val counts = listOf(Int.MIN_VALUE, -1, 0, 17, Int.MAX_VALUE)
+        for (table in listOf("current_snapshot", "snapshot_history")) {
+            for (owner in owners) for (rowId in ids) for ((index, schema) in numbers.withIndex()) {
+                val revision = numbers[(index + 1) % numbers.size]
+                val timestamp = numbers[(index + 2) % numbers.size]
+                for (count in counts) {
+                    val old = listOf("gridtimer-snapshot-envelope-v1", table, rowId, owner,
+                        schema.toString(), revision.toString(), count.toString(), timestamp.toString())
+                        .joinToString(separator = "\u0000", postfix = "\u0000")
+                    val actual = snapshotVerificationPrefix(table, rowId, owner,
+                        schema, revision, count, timestamp)
+                    assertEquals(old, actual)
+                    assertArrayEquals(old.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
     @Test fun hugeFirstRowDoesNotBlockCompletedSmallRowsFromFeedingWorkers() {
         val slowRow = CountDownLatch(1)
         val fifthStarted = CountDownLatch(1)

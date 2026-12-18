@@ -22,9 +22,16 @@ private fun englishHomeTitle(slot: TimerSlot): String =
     slot.title.ifBlank { "Task " + slot.id.toString().padStart(2, '0') }
 
 @Composable
-private fun localizedHomeSlotTitle(slot: TimerSlot): String =
-    if (isEnglishTimerUi() && slot.title.isBlank()) englishHomeTitle(slot)
-    else TimerRepository.slotDisplayTitle(slot)
+private fun localizedHomeSlotTitle(slot: TimerSlot, displayId: Int = slot.id): String {
+    val english = isEnglishTimerUi()
+    // Title presentation depends only on these three inputs. Keep the original
+    // English fallback and Rust formatter, including its whitespace rules.
+    return remember(slot.title, displayId, english) {
+        val shown = if (displayId == slot.id) slot else slot.copy(id = displayId)
+        if (english && shown.title.isBlank()) englishHomeTitle(shown)
+        else TimerRepository.slotDisplayTitle(shown)
+    }
+}
 
 private fun englishHomeRhythm(
     activeCount: Int,
@@ -214,7 +221,7 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
     replace_exact(
         &mut output,
         "val timerDialTitle = TimerRepository.slotDisplayTitle(slot.copy(id = displayIndex))",
-        "val timerDialTitle = localizedHomeSlotTitle(slot.copy(id = displayIndex))",
+        "val timerDialTitle = localizedHomeSlotTitle(slot, displayIndex)",
         1,
     )?;
     replace_exact(
@@ -262,6 +269,15 @@ mod tests {
         ] {
             assert!(actual.contains(expected), "missing {expected}");
         }
+        let title = actual.split_once("private fun localizedHomeSlotTitle(").unwrap().1
+            .split_once("private fun englishHomeRhythm(").unwrap().0;
+        assert!(title.contains("val english = isEnglishTimerUi()"));
+        assert!(title.contains("return remember(slot.title, displayId, english) {"));
+        assert!(title.contains("if (displayId == slot.id) slot else slot.copy(id = displayId)"));
+        assert!(title.contains("if (english && shown.title.isBlank()) englishHomeTitle(shown)"));
+        assert!(title.contains("else TimerRepository.slotDisplayTitle(shown)"));
+        assert_eq!(actual.matches("val timerDialTitle = localizedHomeSlotTitle(slot, displayIndex)").count(), 1);
+        assert!(!actual.contains("localizedHomeSlotTitle(slot.copy("));
         assert!(actual.contains("text = footerLabel,"), "user-authored note content must remain untouched");
         assert!(actual.contains("note = slot.note"), "do not translate private note data");
         assert!(!actual.contains("text = rhythmNarrative,"), "native narrative must not bypass the locale");

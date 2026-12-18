@@ -1,7 +1,7 @@
 // v2.22.49 - Compile the public transaction-scoped SQLite streaming API.
 use gridtimer_native::tooling::{
     cargo_toolchain_exe, load_signing_properties, project_root, read_project_version_info,
-    resolve_android_sdk_dir, resolve_latest_ndk_directory, resolve_xiaomi_app_id,
+    resolve_android_sdk_dir, resolve_xiaomi_app_id,
 };
 use serde_json::json;
 use std::env;
@@ -18,9 +18,10 @@ fn main() {
 fn run() -> io::Result<()> {
     let project_root = project_root();
     let android_sdk = resolve_android_sdk_dir(&project_root);
-    let ndk_dir = android_sdk
-        .as_ref()
-        .and_then(|sdk| resolve_latest_ndk_directory(sdk));
+    let ndk_dir = env::var_os("GRID_TIMER_NDK_DIR")
+        .map(PathBuf::from)
+        .or_else(|| android_sdk.as_ref().map(|sdk| sdk.join("ndk").join("27.1.12297006")))
+        .filter(|ndk| ndk.is_dir());
     let signing = load_signing_properties(&project_root)?;
     let version = read_project_version_info(&project_root)?;
     let cargo = cargo_toolchain_exe();
@@ -41,13 +42,13 @@ fn run() -> io::Result<()> {
     let payload = json!({
         "namespace": "com.ofairyo.gridtimer",
         "applicationId": "com.ofairyo.gridtimer",
-        "compileSdk": 35,
+        "compileSdk": 36,
+        "buildToolsVersion": "36.0.0",
         "minSdk": 26,
-        "targetSdk": 34,
+        "targetSdk": 36,
         "versionCode": version.version_code,
         "versionName": version.version_name,
         "debugAppName": "十倍率",
-        "composeCompilerExtensionVersion": "1.5.14",
         "composeBomVersion": "2024.06.00",
         "implementationDeps": [
             "androidx.core:core-ktx:1.13.1",

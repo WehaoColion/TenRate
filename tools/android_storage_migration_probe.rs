@@ -186,6 +186,8 @@ fn terminal(root: &Path, stage: &str, expected: &[&str]) -> Result<(), String> {
             &[
                 "整理未完成，请查看诊断日志。",
                 "Maintenance did not complete. Check diagnostics.",
+                "可用内存不足，已保留整理进度。稍后可以继续。",
+                "Not enough memory to continue. Your maintenance progress is saved.",
                 "整理完成，未回收物理空间。有效历史快照不属于空闲页。",
                 "Complete, no physical space reclaimed. Retained history is not free space.",
                 "数据库正在保存，请稍后重试。",
@@ -216,6 +218,50 @@ fn available() -> Result<u64, String> {
         .ok_or_else(|| format!("Invalid /data capacity: {df}"))
 }
 
+fn reclaim_decisions(log: &str) -> Vec<&str> {
+    log.lines().map(str::trim).filter(|line| {
+        (line.starts_with("stage=post_checkpoint decision=")
+            || line.starts_with("stage=post_rewrite_checkpoint decision="))
+            && line.len() <= 250
+    }).collect()
+}
+
+fn current_reclaim_log() -> Result<String, String> {
+    cmd(&["logcat", "-b", "main", "-d", "-v", "raw", "-s", "StorageReclaim:I", "*:S"])
+}
+
+fn capacity_decision(line: &str, expected: &str, denied: bool) -> Result<(), String> {
+    let mut fields = line.split_ascii_whitespace();
+    if fields.next() != Some("stage=post_checkpoint") || fields.next() != Some(expected) {
+        return Err("Unexpected physical rewrite decision".into());
+    }
+    let mut next = |key: &str| fields.next().and_then(|v| v.strip_prefix(key))
+        .and_then(|v| v.parse::<u64>().ok()).ok_or("Missing numeric capacity evidence");
+    let database = next("dbLogicalBytes=")?;
+    let pages = next("freePageBytes=")?;
+    let available = next("volumeAvailableBytes=")?;
+    if fields.next().is_some() || pages < 8 * 1024 * 1024 || database < pages
+        || (database > available.saturating_sub(64 * 1024 * 1024) / 2) != denied
+    {
+        return Err("Physical rewrite decision contradicts the measured reservation".into());
+    }
+    Ok(())
+}
+
+fn validate_reclaim_attempt(before: &str, after: &str, denied: bool) -> Result<String, String> {
+    let old = reclaim_decisions(before);
+    let all = reclaim_decisions(after);
+    let delta = all.as_slice().strip_prefix(old.as_slice())
+        .ok_or("Physical rewrite log rotated before a fresh decision could be verified")?;
+    match delta {
+        [one] if denied => capacity_decision(one, "decision=rewrite_deferred_disk", true)?,
+        [one, "stage=post_rewrite_checkpoint decision=rewrite_finished"] if !denied =>
+            capacity_decision(one, "decision=rewrite_requested", false)?,
+        _ => return Err("Missing, stale or conflicting physical rewrite decision".into()),
+    }
+    Ok(delta.join("\n"))
+}
+
 fn under_low_space(root: &Path, hash: &str) -> Result<(), String> {
     // This private reservation is restricted to the dedicated, verified Actions AVD.
     // Leave ample working space for one bounded history transaction and checkpoints.
@@ -241,8 +287,11 @@ fn under_low_space(root: &Path, hash: &str) -> Result<(), String> {
             "reserved_space.txt",
             &format!("available_bytes={free}\nreserved_bytes={size}\n"),
         )?;
+        let before = current_reclaim_log()?;
         start_sweep()?;
         terminal(root, "low_space", LOW)?;
+        let evidence = validate_reclaim_attempt(&before, &current_reclaim_log()?, true)?;
+        receipt(root, "physical_low_space_decision.txt", &evidence)?;
         stopped()?;
         verify(root, "low-space", hash)
     })();
@@ -304,8 +353,11 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     observe_then_stop(root)?;
     verify(root, "interrupted", &hash)?;
     under_low_space(root, &hash)?;
+    let before = current_reclaim_log()?;
     start_sweep()?;
     terminal(root, "reclaimed", DONE)?;
+    let evidence = validate_reclaim_attempt(&before, &current_reclaim_log()?, false)?;
+    receipt(root, "physical_completed_decision.txt", &evidence)?;
     stopped()?;
     verify(root, "complete", &hash)?;
     android_word_acceptance::reopen_migration_page(root)?;
@@ -315,6 +367,21 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rewrite_needs_a_fresh_numeric_receipt_for_the_expected_path() {
+        let denied = "stage=post_checkpoint decision=rewrite_deferred_disk dbLogicalBytes=12884901888 freePageBytes=10737418240 volumeAvailableBytes=8589934592";
+        let admitted = "stage=post_checkpoint decision=rewrite_requested dbLogicalBytes=12884901888 freePageBytes=10737418240 volumeAvailableBytes=32212254720";
+        let finished = "stage=post_rewrite_checkpoint decision=rewrite_finished";
+        assert_eq!(validate_reclaim_attempt("", denied, true).as_deref(), Ok(denied));
+        assert!(validate_reclaim_attempt(denied, &format!("{denied}\n{admitted}\n{finished}"), false).is_ok());
+        assert!(validate_reclaim_attempt(denied, denied, true).is_err());
+        assert!(validate_reclaim_attempt(denied, admitted, false).is_err());
+        assert!(validate_reclaim_attempt("", &format!("{denied}\n{finished}"), true).is_err());
+        assert!(validate_reclaim_attempt("", admitted, false).is_err());
+        assert!(validate_reclaim_attempt("", &denied.replace("8589934592", "32212254720"), true).is_err());
+        assert!(validate_reclaim_attempt("", &denied.replace("10737418240", "4096"), true).is_err());
+    }
+
     #[test]
     fn maintenance_progress_requires_two_real_counts() {
         assert_eq!(progress("已检查 74 条，已转换 70 条"), Some((74, 70)));

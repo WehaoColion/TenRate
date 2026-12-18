@@ -192,6 +192,27 @@ impl TimerWindowsClient {
         ui.add_space(8.0);
     }
 
+    fn sticky_review_available(&self) -> bool {
+        self.tab == AppTab::Notes
+            && !self.note_trash_mode
+            && self.workspace_persistence_ready
+            && !self.workspace_edit_locked()
+            && !self.rich_editor.active
+            && self.desktop_ui.navigation.pending_exit.is_none()
+    }
+
+    fn new_sticky_review(&mut self) -> bool {
+        // Finish the old draft before assigning any template fields. In
+        // particular, a failed flush must leave its title and blocks alone.
+        if !self.sticky_review_available() || !self.new_note_with_kind(DesktopNoteKind::Sticky) {
+            return false;
+        }
+        self.note_title_draft = "今日复盘".into();
+        self.note_accent_draft = "red".into();
+        self.set_note_canvas_text(STICKY_REVIEW_BODY);
+        true
+    }
+
     fn ui_notes_toolbar(&mut self, ui: &mut egui::Ui) {
         let compact_editor = compact_split_layout(ui.available_width())
             && self.desktop_ui.navigation.editor_visible
@@ -207,6 +228,18 @@ impl TimerWindowsClient {
                 self.new_note();
                 self.rebuild_view_cache();
             }
+            if !self.note_trash_mode {
+                let label = desktop_language_text("新建复盘", "New review", "振り返りを作成");
+                if ui
+                    .add_enabled_ui(self.sticky_review_available(), |ui| {
+                        action_button(ui, label, ButtonTone::Quiet)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    self.new_sticky_review();
+                }
+            }
             if ui
                 .button(if self.note_trash_mode {
                     "返回便签"
@@ -220,6 +253,15 @@ impl TimerWindowsClient {
         });
     }
 }
+
+const STICKY_REVIEW_BODY: &str = concat!(
+    "① 事实：发生了什么？＿＿\n",
+    "② 问题：真的有问题吗？依据是 ＿＿\n",
+    "③ 条件：当时最关键的条件是 ＿＿\n",
+    "④ 重点：下一轮只解决 ＿＿\n",
+    "⑤ 验证：＿＿ 前做 ＿＿，用 ＿＿ 判断结果\n",
+    "⑥ 经验：下次遇到 ＿＿，先 ＿＿（待验证／已验证）",
+);
 
 fn document_body_rows(ui: &egui::Ui) -> usize {
     // Leave room for save controls while keeping the first lines visible on a short window.

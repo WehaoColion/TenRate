@@ -13,6 +13,11 @@ use std::{
     path::{Component, Path},
 };
 
+#[path = "growth_readback.rs"]
+pub mod growth_readback;
+#[path = "growth_pages.rs"]
+pub mod growth_pages;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const OWNER: &str = "guest";
 pub const PAGE_TITLE: &str = "6147082539";

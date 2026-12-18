@@ -25,7 +25,14 @@ fn run() -> io::Result<()> {
 
 const FRAGMENT: &str = r#"import groovy.json.JsonSlurper
 import org.gradle.api.GradleException
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
+// The owning module must declare the same Kotlin Android, serialization,
+// and Compose compiler plugins as app/build.gradle before applying this fragment.
+if (!pluginManager.hasPlugin('org.jetbrains.kotlin.plugin.compose')) {
+    throw new GradleException('Declare the matching Kotlin Compose compiler plugin before applying this Android fragment.')
+}
 
 repositories { google(); mavenCentral() }
 
@@ -74,6 +81,7 @@ def verifyRustInputs = { needsNdk = false ->
 android {
     namespace b.namespace
     compileSdk b.compileSdk
+    buildToolsVersion b.buildToolsVersion
     defaultConfig {
         applicationId b.applicationId
         minSdk b.minSdk
@@ -118,7 +126,6 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = '17' }
     buildFeatures { compose true }
     sourceSets.main {
         def x = g.get().asFile
@@ -130,11 +137,14 @@ android {
     sourceSets.androidTest {
         java.srcDir ga
     }
-    composeOptions { kotlinCompilerExtensionVersion b.composeCompilerExtensionVersion }
     packaging {
         jniLibs { useLegacyPackaging true }
         resources { excludes += '/META-INF/{AL2.0,LGPL2.1}' }
     }
+}
+
+kotlin {
+    compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 }
 
 def src = tasks.register('generateAndroidSourcesFromRust') {

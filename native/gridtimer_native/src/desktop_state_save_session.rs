@@ -8,6 +8,7 @@ pub enum DesktopSavePhase {
     OpenAndFullIntegrity,
     SchemaForeignKeysAndOwners,
     HistoryAudit,
+    WriterReservation,
     IndependentEvidence,
     ParentSelection,
     ProtectedSync,
@@ -71,6 +72,47 @@ impl DesktopCommittedSnapshot {
     }
 }
 
+fn snapshot_error(error: DesktopStateStoreError) -> DesktopStateStoreError {
+    match error {
+        DesktopStateStoreError::Sqlite(ref sqlite)
+            if sqlite.sqlite_extended_error_code() == Some(rusqlite::ffi::SQLITE_BUSY_SNAPSHOT) =>
+        {
+            DesktopStateStoreError::ConcurrentJournalChange
+        }
+        other => other,
+    }
+}
+
+/// Keep the original WAL snapshot pinned from the first read to commit.
+/// An intervening commit prevents promotion. Do not retry this transaction
+/// against a newer head or call any external mirror or sync callback first.
+fn reserve_audited_snapshot(
+    transaction: &rusqlite::Transaction<'_>,
+) -> DesktopStateStoreResult<()> {
+    use rusqlite::{TransactionState, MAIN_DB};
+    match transaction.transaction_state(Some(MAIN_DB))? {
+        TransactionState::Read => {
+            // SQLite obtains the write reservation even for an empty update.
+            // No row, revision or trigger is touched. Verify both properties.
+            let changed = transaction.execute(
+                "UPDATE main.desktop_state_journal_metadata
+                    SET commit_sequence = commit_sequence WHERE 0",
+                [],
+            )?;
+            if changed != 0
+                || transaction.transaction_state(Some(MAIN_DB))? != TransactionState::Write
+            {
+                return Err(integrity("journal writer reservation failed"));
+            }
+            Ok(())
+        }
+        // The audit can already have moved invalid rows to quarantine within
+        // this same transaction. That operation acquired the reservation.
+        TransactionState::Write => Ok(()),
+        _ => Err(integrity("lost audited journal snapshot")),
+    }
+}
+
 impl DesktopStateStore {
     /// The fast path is deliberately limited to ordinary local saves in an
     /// existing current-format journal. Initialization, migrations and media
@@ -127,15 +169,38 @@ impl DesktopStateStore {
         let mut connection = observer.measure(DesktopSavePhase::OpenAndFullIntegrity, || {
             store.open_connection(false)
         })?;
+        // data_version is meaningful only on the same connection. Fail closed
+        // if another writer committed while the incoming bytes were decoded.
+        let data_version = |db: &Connection| {
+            db.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+        };
+        let initial_version = data_version(&connection)?;
         let version: i64 = observer.measure(DesktopSavePhase::OpenAndFullIntegrity, || {
             connection.pragma_query_value(None, "user_version", |row| row.get(0))
         })?;
         if version != STORE_SCHEMA_VERSION {
             return Ok(None);
         }
-        let transaction = observer.measure(DesktopSavePhase::OpenAndFullIntegrity, || {
-            connection.transaction_with_behavior(TransactionBehavior::Immediate)
+        let incoming = observer.measure(DesktopSavePhase::IncomingAnalysis, || {
+            analyze_app_data_json_with_value(app_data_json, 0)
+                .map(privacy::NotePrivacyInput::from_checked)
         })?;
+        let transaction = observer.measure(DesktopSavePhase::OpenAndFullIntegrity, || {
+            connection.transaction_with_behavior(TransactionBehavior::Deferred)
+        })?;
+        // A deferred BEGIN alone has no snapshot. Pin the main database
+        // before comparing the connection-local data version.
+        transaction.query_row("SELECT 1 FROM main.sqlite_schema LIMIT 1", [], |_| Ok(()))?;
+        if transaction.transaction_state(Some(rusqlite::MAIN_DB))?
+            != rusqlite::TransactionState::Read
+        {
+            return Err(integrity(
+                "journal snapshot was not pinned for verification",
+            ));
+        }
+        if data_version(&transaction)? != initial_version {
+            return Err(DesktopStateStoreError::ConcurrentJournalChange);
+        }
         observer.measure(DesktopSavePhase::OpenAndFullIntegrity, || {
             verify_sqlite_full_integrity(&transaction)
         })?;
@@ -144,15 +209,21 @@ impl DesktopStateStore {
             verify_foreign_keys(&transaction)?;
             verify_all_owner_registries(&transaction)
         })?;
-        let (quarantined, audited_head) =
-            observer.measure(DesktopSavePhase::HistoryAudit, || {
+        let (quarantined, audited_head) = observer
+            .measure(DesktopSavePhase::HistoryAudit, || {
                 quarantine_invalid_rows_preserving_evidence_with_head_in_transaction(
                     &transaction,
                     None,
                     now_epoch_millis.max(0),
                     Some(owner),
                 )
-            })?;
+            })
+            .map_err(snapshot_error)?;
+        observer
+            .measure(DesktopSavePhase::WriterReservation, || {
+                reserve_audited_snapshot(&transaction)
+            })
+            .map_err(snapshot_error)?;
         let changes_after_audit = transaction.total_changes();
         observer.measure(DesktopSavePhase::IndependentEvidence, || {
             let evidence = read_journal_evidence(&transaction)?;
@@ -175,36 +246,27 @@ impl DesktopStateStore {
         let protected_sync_state = observer.measure(DesktopSavePhase::ProtectedSync, || {
             protect_sync(parent.as_ref()).map_err(integrity)
         })?;
-        let (prepared_privacy, policy) =
+        let (prepared_privacy, policy, incoming) =
             observer.measure(DesktopSavePhase::PrivacyPrepare, || {
-                let prepared_privacy =
-                    privacy::prepare_privacy_transition(&transaction, owner, app_data_json)?;
+                let (prepared_privacy, incoming) =
+                    privacy::prepare_analyzed_transition(&transaction, owner, incoming)?;
                 let policy = prepared_privacy.policy().clone();
                 check_privacy_mirrors(&policy).map_err(integrity)?;
-                Ok::<_, DesktopStateStoreError>((prepared_privacy, policy))
+                Ok::<_, DesktopStateStoreError>((prepared_privacy, policy, incoming))
             })?;
         let mut parent_for_mirror = None;
-        let (analysis, raw_sha256, sync_state_sha256) =
-            observer.measure(DesktopSavePhase::IncomingAnalysis, || {
-                let (analysis, raw_sha256) =
-                    analyze_app_data_json_with_raw_digest(app_data_json, 0)?;
-                Ok::<_, DesktopStateStoreError>((
-                    analysis,
-                    raw_sha256,
-                    sha256_hex(&protected_sync_state),
-                ))
-            })?;
+        let sync_state_sha256 = sha256_hex(&protected_sync_state);
         let result = record_snapshot_in_transaction_observed(
             &transaction,
             owner,
-            app_data_json,
+            incoming.raw,
             &protected_sync_state,
             now_epoch_millis.max(0),
             &source,
             "",
             &[],
-            analysis,
-            raw_sha256,
+            incoming.analysis,
+            incoming.raw_sha256,
             sync_state_sha256,
             Some(VerifiedSaveHistory {
                 owner_initialized,
@@ -313,6 +375,130 @@ mod tests {
     }
 
     #[test]
+    fn process_exit_at_commit_keeps_exactly_one_complete_workspace_and_sync_pair() {
+        const CHILD: &str = "TENRATE_TEST_JOURNAL_CRASH";
+        const DIR: &str = "TENRATE_TEST_JOURNAL_DIR";
+        struct ExitBeforeCommit(bool);
+        impl DesktopSaveObserver for ExitBeforeCommit {
+            fn measure<T>(&mut self, phase: DesktopSavePhase, operation: impl FnOnce() -> T) -> T {
+                if self.0 && matches!(phase, DesktopSavePhase::SqliteCommit) {
+                    // Exit without dropping or rolling back the live transaction.
+                    std::process::exit(71);
+                }
+                operation()
+            }
+        }
+        let initial = app_data::default_app_data_json(100);
+        let next =
+            app_data::update_slot_title_app_data_json(&initial, 1, "committed", 200).unwrap();
+        if let Ok(mode) = std::env::var(CHILD) {
+            let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
+            assert!(dir.starts_with(std::env::temp_dir()));
+            assert!(dir
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("desktop-save-session-crash-"));
+            let (_, receipt) = DesktopStateStore::record_existing_save_session_observed(
+                &dir.join("state.sqlite3"),
+                "owner",
+                &next,
+                200,
+                "local_save",
+                |_| Ok(b"next".to_vec()),
+                |_| Ok(()),
+                |_| Ok(()),
+                &mut ExitBeforeCommit(mode == "before"),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(receipt.snapshot().app_data_json, next);
+            std::process::exit(72);
+        }
+        for (mode, code) in [("before", 71), ("after", 72)] {
+            let (dir, store, raw) = fixture("crash");
+            store
+                .record_with_sync_state("other", &raw, b"isolated", 100, "local_save")
+                .unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("process_exit_at_commit_keeps_exactly_one_complete_workspace_and_sync_pair")
+                .env(CHILD, mode)
+                .env(DIR, &dir)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(code));
+            let reopened = DesktopStateStore::open(store.database_path()).unwrap();
+            let retained = reopened.latest_valid("owner", 300).unwrap().unwrap();
+            let other = reopened.latest_valid("other", 300).unwrap().unwrap();
+            assert_eq!(other.app_data_json, raw);
+            assert_eq!(other.protected_sync_state, b"isolated");
+            if mode == "before" {
+                assert_eq!(retained.app_data_json, raw);
+                assert_eq!(retained.protected_sync_state, b"protected");
+            } else {
+                assert_eq!(retained.app_data_json, next);
+                assert_eq!(retained.protected_sync_state, b"next");
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn concurrent_commit_during_analysis_keeps_the_newer_snapshot_and_sync_pair() {
+        struct WriteDuringAnalysis<'a> {
+            store: &'a DesktopStateStore,
+            update: &'a str,
+            phase: DesktopSavePhase,
+        }
+        impl DesktopSaveObserver for WriteDuringAnalysis<'_> {
+            fn measure<T>(&mut self, phase: DesktopSavePhase, operation: impl FnOnce() -> T) -> T {
+                let result = operation();
+                if phase == self.phase {
+                    self.store
+                        .record_with_sync_state("owner", self.update, b"newer", 300, "local_save")
+                        .unwrap();
+                }
+                result
+            }
+        }
+        for phase in [
+            DesktopSavePhase::IncomingAnalysis,
+            DesktopSavePhase::SchemaForeignKeysAndOwners,
+            DesktopSavePhase::HistoryAudit,
+        ] {
+            let (directory, store, initial) = fixture("concurrent-save");
+            let pending =
+                app_data::update_slot_title_app_data_json(&initial, 1, "draft", 200).unwrap();
+            let newer =
+                app_data::update_slot_title_app_data_json(&initial, 1, "newer", 300).unwrap();
+            let result = DesktopStateStore::record_existing_save_session_observed(
+                store.database_path(),
+                "owner",
+                &pending,
+                200,
+                "local_save",
+                |_| panic!("a stale write must not prepare sync state"),
+                |_| panic!("a stale write must not refresh external evidence"),
+                |_| panic!("a stale write must not redact mirrors"),
+                &mut WriteDuringAnalysis {
+                    store: &store,
+                    update: &newer,
+                    phase,
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(DesktopStateStoreError::ConcurrentJournalChange)
+            ));
+            let reopened = DesktopStateStore::open(store.database_path()).unwrap();
+            let retained = reopened.latest_valid("owner", 400).unwrap().unwrap();
+            assert_eq!(retained.app_data_json, newer);
+            assert_eq!(retained.protected_sync_state, b"newer");
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
     fn save_session_commits_exact_timer_state_and_reopens_with_sync_pair() {
         let (directory, store, state) = fixture("roundtrip");
         store
@@ -326,7 +512,34 @@ mod tests {
             .unwrap();
         let running = app_data::start_slot_app_data_json(&state, 1, 175).unwrap();
         SAVE_AUDIT_COUNTS.with(|counts| counts.set(SaveAuditCounts::default()));
-        let committed = save(&store, &running).unwrap();
+        let other = Connection::open(store.database_path()).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let committed = DesktopStateStore::record_existing_save_session(
+            store.database_path(),
+            "owner",
+            &running,
+            200,
+            "local_save",
+            |parent| Ok(parent.unwrap().protected_sync_state.clone()),
+            |_| {
+                // Once independent evidence can be refreshed, no other writer
+                // may invalidate the snapshot under that external side effect.
+                let error = other
+                    .execute_batch("BEGIN IMMEDIATE; ROLLBACK")
+                    .unwrap_err();
+                assert_eq!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy)
+                );
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap()
+        .unwrap()
+        .1;
+        other.execute_batch("BEGIN IMMEDIATE; ROLLBACK").unwrap();
+        drop(other);
         assert_eq!(
             SAVE_AUDIT_COUNTS.with(std::cell::Cell::get),
             SaveAuditCounts {

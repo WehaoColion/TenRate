@@ -1,11 +1,14 @@
 // v2.22.39 - Recognize current and legacy backup names in missing-attachment warnings.
 // v2.22.33 - Keep attachment completeness visible throughout export, save and share.
 
+#[path = "android_export_lifecycle.rs"]
+mod export_lifecycle;
+
 pub const PATH: &str = "com/ofairyo/gridtimer/ui/DiagnosticsExportUi.kt";
 
 pub fn render(path: &str, base: &str) -> Result<String, String> {
     if path != "com/ofairyo/gridtimer/ui/GridTimerScreen.kt" {
-        return Ok(base.to_owned());
+        return export_lifecycle::render(path, base);
     }
     let start = "@Composable\nprivate fun DiagnosticsActionPanel(";
     let end = "@Composable\nprivate fun XiaomiIslandDiagnosticsPanel(";
@@ -39,7 +42,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         return Err("missing chooser URI grant flags".into());
     }
     source.replace_range(share_start..share_end, &new);
-    Ok(source)
+    export_lifecycle::render(path, &source)
 }
 
 const PANEL: &str = r####"@Composable
@@ -87,6 +90,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ofairyo.gridtimer.core.NativeOptimizerBridge
 import com.ofairyo.gridtimer.data.AppData
 import com.ofairyo.gridtimer.data.PreparedDataExport
 import com.ofairyo.gridtimer.diagnostics.DiagnosticLogStore
@@ -125,6 +129,10 @@ internal class DiagnosticsExportViewModel(private val saved: SavedStateHandle) :
         pickerLaunched = saved["diagnostic_picker_launched"] ?: false
     ))
     val state = mutable.asStateFlow()
+    // Restored paths are never authority to retire a file. Only this live
+    // model can release a cache artifact that it actually generated.
+    private var owned: File? = null
+    private var grantPossible = true
 
     fun startCollection(context: Context) = changeCollection(context, true)
 
@@ -172,13 +180,33 @@ internal class DiagnosticsExportViewModel(private val saved: SavedStateHandle) :
         mutable.value = mutable.value.copy(busy = progress, message = null, errorDetail = null)
         viewModelScope.launch {
             try {
-                val file = withContext(Dispatchers.IO) {
-                    exporter().also { requireExportFile(context, it) }
+                val previous = owned
+                val previousGrant = grantPossible
+                var unclaimed: File? = null
+                try {
+                    val file = withContext(Dispatchers.IO) {
+                        exporter().also { unclaimed = it; requireExportFile(context, it) }
+                    }
+                    saved["diagnostic_export_path"] = file.absolutePath
+                    saved["diagnostic_export_mime"] = mime
+                    mutable.value = DiagnosticExportState(busy = progress, filePath = file.absolutePath, mimeType = mime,
+                        message = "文件已生成，请保存或分享")
+                    owned = file
+                    grantPossible = false
+                    unclaimed = null
+                } finally {
+                    // Cancellation can discard the IO result before handoff.
+                    unclaimed?.let { abandoned ->
+                        withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                            NativeOptimizerBridge.maintainExportCache(context, abandoned, false)
+                        }
+                    }
                 }
-                saved["diagnostic_export_path"] = file.absolutePath
-                saved["diagnostic_export_mime"] = mime
-                mutable.value = DiagnosticExportState(filePath = file.absolutePath, mimeType = mime,
-                    message = "文件已生成，请保存或分享")
+                previous?.let { superseded ->
+                    withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                        NativeOptimizerBridge.maintainExportCache(context, superseded, previousGrant)
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -264,6 +292,7 @@ internal class DiagnosticsExportViewModel(private val saved: SavedStateHandle) :
             val current = mutable.value
             val file = File(requireNotNull(current.filePath))
             requireExportFile(context, file)
+            grantPossible = true
             shareFileWithChooser(context, file, current.mimeType, "分享导出文件")
             // Opening the chooser is not proof that another app accepted the file.
             mutable.value = mutable.value.copy(message = "已打开分享面板", errorDetail = null)
@@ -294,6 +323,9 @@ internal fun DiagnosticsExportHost(model: DiagnosticsExportViewModel = viewModel
     val state by model.state.collectAsState()
     LaunchedEffect(context.applicationContext) {
         DiagnosticRecordingSessionStore.currentSession(context.applicationContext)
+        withContext(Dispatchers.IO) {
+            NativeOptimizerBridge.maintainExportCache(context.applicationContext)
+        }
     }
     val saveLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
         model.saveResult(context, it)
@@ -479,6 +511,22 @@ mod tests {
         assert!(CONTENTS.contains("if (!mutable.value.pickerPending) return"));
         assert!(CONTENTS.contains("TextButton(onClick = model::cancelPickerWait)"));
         assert!(CONTENTS.contains("saved[\"diagnostic_picker_path\"] = mutable.value.filePath"));
+    }
+
+    #[test]
+    fn only_superseded_or_unclaimed_diagnostics_may_be_released() {
+        let generate = CONTENTS.split_once("    private fun generate(").unwrap().1
+            .split_once("    fun requestSave(").unwrap().0;
+        let mut cursor = generate;
+        for guard in ["mutable.value.pickerPending) return", "val previous = owned",
+            "unclaimed = it", "DiagnosticExportState(busy = progress", "owned = file", "grantPossible = false", "unclaimed = null",
+            "maintainExportCache(context, abandoned, false)", "maintainExportCache(context, superseded, previousGrant)"] {
+            cursor = cursor.split_once(guard).unwrap_or_else(|| panic!("missing {guard}")).1;
+        }
+        let delivery = CONTENTS.split_once("    fun requestSave(").unwrap().1
+            .split_once("    private fun requireExportFile(").unwrap().0;
+        assert!(!delivery.contains("maintainExportCache"));
+        assert!(delivery.contains("grantPossible = true\n            shareFileWithChooser("));
     }
 
     #[test]
