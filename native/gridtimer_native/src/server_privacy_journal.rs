@@ -437,50 +437,9 @@ fn initialize_journal(database: &Path, expected_server: &str) -> StoreResult<()>
         .sync_all()?;
     #[cfg(test)]
     init_checkpoint(2);
-    publish_initial_journal(&temporary, &journal_path(database))?;
+    publish_new_sqlite_file(&temporary, &journal_path(database))?;
     #[cfg(test)]
     init_checkpoint(3);
-    Ok(())
-}
-
-pub(super) fn publish_initial_journal(temporary: &Path, destination: &Path) -> StoreResult<()> {
-    if temporary.parent() != destination.parent() {
-        return Err(failure("initialization must stay in the journal directory"));
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-        }
-        let source = fs::canonicalize(temporary)?;
-        let target = source
-            .parent()
-            .ok_or_else(|| failure("temporary journal has no parent"))?
-            .join(
-                destination
-                    .file_name()
-                    .ok_or_else(|| failure("journal has no name"))?,
-            );
-        let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-        let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-        // WRITE_THROUGH only: replacing an existing journal is forbidden.
-        if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0x8) } == 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        fs::hard_link(temporary, destination)?;
-        fs::remove_file(temporary)?;
-        fs::File::open(
-            destination
-                .parent()
-                .ok_or_else(|| failure("journal has no parent"))?,
-        )?
-        .sync_all()?;
-    }
     Ok(())
 }
 

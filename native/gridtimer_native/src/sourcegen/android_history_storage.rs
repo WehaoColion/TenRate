@@ -13,7 +13,6 @@
 mod chunk_schema;
 
 const DATABASE: &str = "com/ofairyo/gridtimer/data/AppStateDatabase.kt";
-const DIAGNOSTICS: &str = "com/ofairyo/gridtimer/diagnostics/DiagnosticsExporter.kt";
 
 fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
     if source.matches(old).count() != 1 {
@@ -25,13 +24,6 @@ fn replace(source: &mut String, old: &str, new: &str) -> Result<(), String> {
 
 pub fn render(path: &str, base: &str) -> Result<String, String> {
     let mut source = base.to_owned();
-    if path == DIAGNOSTICS {
-        replace(
-            &mut source,
-            "val raw = cursor.getString(4)",
-            "val raw = com.ofairyo.gridtimer.data.SnapshotPayload.decode(cursor.getString(4))",
-        )?;
-    }
     if path == "com/ofairyo/gridtimer/ui/GridTimerScreen.kt" {
         replace(
             &mut source,
@@ -94,8 +86,15 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     replace(&mut insert, "appDataJson = current.appDataJson,",
         "appDataJson = if (current.appDataJson.length <= 2_097_152) \"\" else current.appDataJson,")?;
     source.replace_range(history_insert..history_end, &insert);
-    replace(&mut source, "ContentValues().apply { put(\"envelope_sha256\", historyEnvelope) }",
-        "ContentValues().apply {\n                        put(\"envelope_sha256\", historyEnvelope)\n                        // The old current remains durable until the transaction commits.\n                        // Avoid whole-workspace compression inside the foreground transaction for large payloads.\n                        if (current.appDataJson.length <= 2_097_152) {\n                            val packed = packHistory(current.appDataJson, historyId.toString(), workspaceKey, current.schemaVersion, current.revision, current.itemCount, now, currentDigest, historyEnvelope)\n                            put(\"app_data_json\", packed)\n                            put(\"storage_encoding\", if (SnapshotPayload.isPacked(packed)) 1 else 0)\n                        } else {\n                            put(\"storage_encoding\", 0)\n                            android.util.Log.i(\"NoteSaveLatency\", \"phase=history_pack_deferred\")\n                        }\n                    }")?;
+    replace(&mut source,
+        "                val historyUpdated = database.update(",
+        ROTATION_PREPARE)?;
+    replace(&mut source,
+        "ContentValues().apply { put(\"envelope_sha256\", historyEnvelope) }",
+        ROTATION_VALUES)?;
+    replace(&mut source,
+        "                check(historyUpdated == 1) { \"Could not seal the history snapshot envelope.\" }",
+        ROTATION_FINISH)?;
     let history_start = source
         .find("            historyIds.forEach { id ->")
         .ok_or("missing history rewrite")?;
@@ -128,9 +127,50 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     )?;
     replace(&mut source, "nativeVerify(raw, length, prefix, digest, envelope, schema)",
         "if (raw.isNotEmpty() && raw[0] == 33.toByte()) nativeVerifyPacked(raw, length, prefix, digest, envelope, schema, key)\n            else nativeVerify(raw, length, prefix, digest, envelope, schema)")?;
+    replace(
+        &mut source,
+        "    private val databaseFile = context.applicationContext.getDatabasePath(DATABASE_NAME)",
+        "    private val maintenanceContext = context.applicationContext\n    private val databaseFile = context.applicationContext.getDatabasePath(DATABASE_NAME)",
+    )?;
     source.push_str(PAYLOAD);
     Ok(source)
 }
+
+// Never insert the full packed snapshot just to shrink it in-place: it
+// splits SQLite pages on every edit. The original current row is pinned and
+// still authoritative until either representation is finalized and committed.
+const ROTATION_PREPARE: &str = r#"                val packedHistory = if (current.appDataJson.length <= 2_097_152)
+                    packHistory(current.appDataJson, historyId.toString(), workspaceKey, current.schemaVersion,
+                        current.revision, current.itemCount, now, currentDigest, historyEnvelope)
+                else null
+                val smallHistory = packedHistory != null && SnapshotPayload.isPacked(packedHistory) &&
+                    packedHistory.length >= 2048 && current.appDataJson.length in 4096..16383
+                val historyUpdated = database.update("#;
+
+const ROTATION_VALUES: &str = r#"ContentValues().apply {
+                        put("envelope_sha256", historyEnvelope)
+                        if (packedHistory == null) {
+                            put("storage_encoding", 0)
+                            android.util.Log.i("NoteSaveLatency", "phase=history_pack_deferred")
+                        } else if (!smallHistory) {
+                            put("app_data_json", packedHistory)
+                            put("storage_encoding", if (SnapshotPayload.isPacked(packedHistory)) 1 else 0)
+                        }
+                    }"#;
+
+const ROTATION_FINISH: &str = r#"                check(historyUpdated == 1) { "Could not seal the history snapshot envelope." }
+                if (smallHistory && !NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, historyId,
+                        "", current.appDataJson, historyPrefix(historyId.toString(), workspaceKey,
+                            current.schemaVersion, current.revision, current.itemCount, now),
+                        currentDigest, historyEnvelope, rotating = true)) {
+                    check(database.update(HISTORY_TABLE, ContentValues().apply {
+                        put("app_data_json", checkNotNull(packedHistory))
+                        put("storage_encoding", 1)
+                    }, "id=? AND workspace_key=? AND app_data_json='' AND sha256=? AND envelope_sha256=?",
+                        arrayOf(historyId.toString(), workspaceKey, currentDigest, historyEnvelope)) == 1) {
+                        "Could not finalize the retained history row."
+                    }
+                }"#;
 
 const COPY_BACKUP_HISTORY: &str = r#"                    INSERT INTO app_state_backup.snapshot_history (
                         id, workspace_key, schema_version, revision, item_count,
@@ -240,14 +280,46 @@ const MIGRATION: &str = r####"
         return id
     }
 
+    private fun manualLargeRawFitsHeap(rawBytes: Long): Boolean {
+        val runtime = Runtime.getRuntime()
+        val javaHeadroom = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        val activity = maintenanceContext.getSystemService(android.app.ActivityManager::class.java)
+            ?: return false
+        val memory = android.app.ActivityManager.MemoryInfo()
+        activity.getMemoryInfo(memory)
+        val reserve = 64L * 1024L * 1024L + 8L * rawBytes
+        return !memory.lowMemory && memory.availMem >= reserve && javaHeadroom >= reserve
+    }
+
     private fun compactHistoryRow(database: SQLiteDatabase, workspaceKey: String, id: Long, manual: Boolean): Boolean {
         check(database.inTransaction())
         val filter = if (manual) "id = ? AND workspace_key = ? AND length(CAST(app_data_json AS BLOB)) <= 4194304"
             else "id = ? AND workspace_key = ?"
-        return database.querySnapshotRows(HISTORY_TABLE, HISTORY_QUERY_COLUMNS, filter,
+        val columns = if (manual) HISTORY_QUERY_COLUMNS + arrayOf(
+            "storage_encoding", "typeof(app_data_json) AS payload_type",
+            "length(CAST(app_data_json AS BLOB)) AS stored_bytes"
+        ) else HISTORY_QUERY_COLUMNS
+        return database.querySnapshotRows(HISTORY_TABLE, columns, filter,
             arrayOf(id.toString(), workspaceKey), null, null, null, "1").use { cursor ->
             if (!cursor.moveToFirst()) return@use false
-            val stored = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
+            val measuredBytes = if (manual) cursor.getLong(cursor.getColumnIndexOrThrow("stored_bytes")) else 0L
+            val largeRaw = manual && measuredBytes > 2L * 1024L * 1024L
+            val digest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
+            val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
+            val payloadColumn = cursor.getColumnIndexOrThrow("app_data_json")
+            val stored = if (largeRaw) {
+                if (measuredBytes > 4L * 1024L * 1024L ||
+                    cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding")) != 0 ||
+                    cursor.getString(cursor.getColumnIndexOrThrow("payload_type")) != "text" ||
+                    digest.length != 64 || envelope.length != 64) return@use false
+                // Do not advance the persistent sweep cursor on a transient memory shortage.
+                if (!manualLargeRawFitsHeap(measuredBytes)) throw StorageMaintenanceInsufficientMemory()
+                val bytes = cursor.getBlob(payloadColumn) ?: return@use false
+                if (bytes.size.toLong() != measuredBytes || bytes.firstOrNull() != '{'.code.toByte()) return@use false
+                try {
+                    Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                } catch (_: java.nio.charset.CharacterCodingException) { return@use false }
+            } else cursor.getString(payloadColumn)
             val raw = if (manual && SnapshotPayload.isPacked(stored)) {
                 NativeSnapshotVerifier.decode(stored, 2 * 1024 * 1024) ?: return@use false
             } else runCatching { SnapshotPayload.decode(stored) }.getOrElse {
@@ -260,25 +332,32 @@ const MIGRATION: &str = r####"
                 cursor.getLong(cursor.getColumnIndexOrThrow("revision")),
                 cursor.getInt(cursor.getColumnIndexOrThrow("item_count")),
                 cursor.getLong(cursor.getColumnIndexOrThrow("created_at_epoch_millis")))
-            val digest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
-            val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
-            // A future, corrupt or unrepresentable row stays untouched and
-            // is handled by the original recovery / read-only barriers.
-            if (NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,
+            // Large raw rows only use the existing v1 encoding, whose reader
+            // already supports them. Do not widen the v1 chunk-marker limits.
+            // Native seal validates schema, row digest/envelope and exact inflate by byte.
+            if (!largeRaw && NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,
                     stored, raw, prefix, digest, envelope)) return@use true
             if (manual && SnapshotPayload.isPacked(stored)) return@use false
-            val storedBytes = if (manual) stored.toByteArray(Charsets.UTF_8).size else 0
-            if (manual && storedBytes > 2 * 1024 * 1024) return@use false
+            val storedBytes = if (largeRaw) measuredBytes
+                else if (manual) stored.toByteArray(Charsets.UTF_8).size.toLong() else 0L
+            if (manual && !largeRaw && storedBytes > 2L * 1024L * 1024L) return@use false
             val packed = NativeSnapshotVerifier.seal(raw, prefix, digest, envelope) ?: return@use false
             if (manual) {
-                if (packed.length >= storedBytes) return@use false
+                if (packed.length.toLong() >= storedBytes ||
+                    (largeRaw && storedBytes - packed.length < 4096L)) return@use false
                 val available = android.os.StatFs(requireNotNull(databaseFile.parent)).availableBytes
-                if (available < 64L * 1024L * 1024L + 8L * packed.length) throw StorageMaintenanceInsufficientSpace()
+                val writeBytes = if (largeRaw) measuredBytes else packed.length.toLong()
+                if (available < 64L * 1024L * 1024L + 8L * writeBytes) throw StorageMaintenanceInsufficientSpace()
             }
-            check(database.update(HISTORY_TABLE, ContentValues().apply {
+            val values = ContentValues().apply {
                 put("app_data_json", packed)
                 put("storage_encoding", 1)
-            }, "id = ? AND workspace_key = ?", arrayOf(id.toString(), workspaceKey)) == 1)
+            }
+            val updated = if (largeRaw) database.update(HISTORY_TABLE, values,
+                "id = ? AND workspace_key = ? AND storage_encoding = 0 AND sha256 = ? AND envelope_sha256 = ?",
+                arrayOf(id.toString(), workspaceKey, digest, envelope))
+            else database.update(HISTORY_TABLE, values, "id = ? AND workspace_key = ?", arrayOf(id.toString(), workspaceKey))
+            check(updated == 1)
             // Use the shared pinned payload reader directly; no later generator
             // should rewrite this method based on indentation or SQL text.
             val roundTrip = database.querySnapshotRows(HISTORY_TABLE, arrayOf("app_data_json"),
@@ -286,6 +365,9 @@ const MIGRATION: &str = r####"
                 check(it.moveToFirst()); it.getString(0)
             }
             check(roundTrip == packed) { "Compressed history write did not round-trip" }
+            if (largeRaw) check(NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 4 * 1024 * 1024) == raw) {
+                "Large history readback did not reproduce the original."
+            }
             true
         }
     }
@@ -336,15 +418,41 @@ const BRIDGE: &str = r####"
         }.concatToString()
     }
 
+    // A digest collision or damaged prior payload must not block an ordinary
+    // packed save. This bounded probe never repairs or overwrites an existing
+    // chunk. The pinned post-write byte comparison remains mandatory as well.
+    private fun reusableHistoryChunks(database: SQLiteDatabase, owner: String,
+        plan: java.nio.ByteBuffer, raw: ByteArray): Boolean {
+        var offset = 0
+        while (plan.hasRemaining()) {
+            val size = plan.short.toInt() and 65535
+            if (size !in 1..2048 || size > raw.size - offset) return false
+            val hex = chunkHex(ByteArray(32).also { plan.get(it) })
+            val matches = database.rawQuery(
+                "SELECT CASE WHEN length(payload)=CAST(?1 AS INTEGER) THEN payload ELSE NULL END " +
+                    "FROM history_chunk_payload WHERE workspace_key=?2 AND digest=X'$hex'",
+                arrayOf(size.toString(), owner)
+            ).use { cursor ->
+                !cursor.moveToFirst() || (!cursor.isNull(0) && cursor.getBlob(0).contentEquals(raw.copyOfRange(offset, offset + size)))
+            }
+            if (!matches) return false
+            offset += size
+        }
+        return offset == raw.size
+    }
+
     // Publish only a complete, authenticated row in this pinned transaction.
     // Unsealed legacy records and already-small single-row encodings retain
     // their existing read/pack behavior. Storage failures roll back the row.
     fun publishHistoryChunks(database: SQLiteDatabase, workspaceKey: String, historyId: Long,
-        stored: String, canonical: String, prefix: String, expected: String, envelope: String): Boolean {
+        stored: String, canonical: String, prefix: String, expected: String, envelope: String,
+        rotating: Boolean = false): Boolean {
         check(database.inTransaction())
         if (envelope.length != 64 || canonical.length !in 4096..2097152) return false
         val raw = canonical.toByteArray(Charsets.UTF_8)
-        if (raw.size !in 16384..2097152) return false
+        if (rotating) {
+            if (stored.isNotEmpty() || raw.size !in 4096..16383) return false
+        } else if (raw.size !in 16384..2097152) return false
         require(workspaceKey.isNotEmpty() && historyId > 0L)
         val fields = prefix.split('\u0000')
         require(fields.size == 9 && fields[1] == "snapshot_history" &&
@@ -354,18 +462,45 @@ const BRIDGE: &str = r####"
         // Even with perfect reuse, the manifest has a per-row cost. Keep a
         // packed row when its whole representation is smaller than that cost.
         if (SnapshotPayload.isPacked(stored) && stored.length <= plan.size + 128) return false
-        val availableBytes = android.os.StatFs(requireNotNull(File(database.path).parent)).availableBytes
-        if (availableBytes < 64L * 1024L * 1024L + 8L * raw.size) throw StorageMaintenanceInsufficientSpace()
+        val availableBytes = try {
+            android.os.StatFs(requireNotNull(File(database.path).parent)).availableBytes
+        } catch (failure: IllegalArgumentException) {
+            if (rotating) return false
+            throw failure
+        }
+        if (availableBytes < 64L * 1024L * 1024L + 8L * raw.size) {
+            if (rotating) return false
+            throw StorageMaintenanceInsufficientSpace()
+        }
         val buffer = java.nio.ByteBuffer.wrap(plan).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         check(buffer.int == raw.size)
         val manifestDigest = ByteArray(32).also { buffer.get(it) }
         val count = buffer.int
         check(count in 1..8192 && buffer.remaining() == count * 34)
+        // Optional rotation: reject damaged reuse, unexpected pre-existing
+        // manifests and missing schema before any staged write. The current
+        // owner, revision and exact bytes are still pinned by this transaction.
+        if (rotating) {
+            if (count > 10) return false
+            val usable = try {
+                database.rawQuery("SELECT CAST(app_data_json AS BLOB) FROM current_snapshot " +
+                    "WHERE workspace_key=? AND schema_version=? AND revision=? AND item_count=? " +
+                    "AND length(CAST(app_data_json AS BLOB))=CAST(? AS INTEGER) " +
+                    "AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN " +
+                    "('history_manifest_index','history_manifest_release','history_chunk_release','history_chunk_deleted','history_chunk_rewritten'))=5 " +
+                    "AND NOT EXISTS (SELECT 1 FROM history_chunk_manifest WHERE workspace_key=? AND history_id=?)",
+                    arrayOf(workspaceKey, fields[4], fields[5], fields[6], raw.size.toString(),
+                        workspaceKey, historyId.toString())).use { cursor ->
+                    cursor.moveToFirst() && cursor.getBlob(0).contentEquals(raw)
+                } && reusableHistoryChunks(database, workspaceKey, buffer.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN), raw)
+            } catch (_: android.database.sqlite.SQLiteException) { false }
+            if (!usable) return false
+        }
         // The source row must still exist in the exact workspace and retain
         // its original metadata. No other row can authorize this manifest.
         database.rawQuery("SELECT schema_version,revision,item_count,created_at_epoch_millis,sha256,envelope_sha256,app_data_json FROM snapshot_history WHERE id=? AND workspace_key=? AND length(CAST(app_data_json AS BLOB))<=4194304",
             arrayOf(historyId.toString(), workspaceKey)).use { cursor ->
-            if (cursor is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
+            if (!rotating && cursor is android.database.sqlite.SQLiteCursor && android.os.Build.VERSION.SDK_INT >= 28)
                 cursor.window = android.database.CursorWindow("history-stage-source", 8L * 1024 * 1024)
             check(cursor.moveToFirst())
             check(cursor.getInt(0).toString() == fields[4] &&
@@ -375,15 +510,18 @@ const BRIDGE: &str = r####"
                 cursor.getString(4) == expected && cursor.getString(5) == envelope)
             // Metadata alone cannot authorize staging if the persisted payload
             // changed or was damaged. Compare the actual canonical source bytes.
-            check(cursor.getString(6) == stored) { "History representation changed before compaction." }
-            val persisted = SnapshotPayload.decode(cursor.getString(6))
-            check(persisted.toByteArray(Charsets.UTF_8).contentEquals(raw)) {
-                "History source payload differs from authenticated staging input."
+            val persistedRepresentation = cursor.getString(6)
+            check(persistedRepresentation == stored) { "History representation changed before compaction." }
+            if (!rotating) {
+                val persisted = SnapshotPayload.decode(persistedRepresentation)
+                check(persisted == canonical || persisted.toByteArray(Charsets.UTF_8).contentEquals(raw)) {
+                    "History source payload differs from authenticated staging input."
+                }
             }
         }
         // Earlier staging builds may have a manifest beside the still-valid
         // original. Replace just that row's staging in this transaction.
-        database.delete("history_chunk_manifest", "workspace_key=? AND history_id=?",
+        if (!rotating) database.delete("history_chunk_manifest", "workspace_key=? AND history_id=?",
             arrayOf(workspaceKey, historyId.toString()))
         val orderedIds = ByteArray(count * 32)
         var offset = 0
@@ -527,6 +665,34 @@ internal object SnapshotPayload {
 mod rekey_queue_tests {
     use super::*;
     use rusqlite::{params, Connection, OptionalExtension};
+
+    #[test]
+    fn compaction_keeps_pinned_source_and_independent_readback_before_publish() {
+        let publication = BRIDGE
+            .split_once("fun publishHistoryChunks(")
+            .unwrap()
+            .1
+            .split_once("fun readPersistedHistoryChunks(")
+            .unwrap()
+            .0;
+        let mut remainder = publication;
+        for required in [
+            "check(database.inTransaction())",
+            "val plan = historyChunkPlan(raw, prefix, expected, envelope)",
+            "cursor.getString(4) == expected && cursor.getString(5) == envelope",
+            "val persistedRepresentation = cursor.getString(6)",
+            "check(persistedRepresentation == stored)",
+            "val persisted = SnapshotPayload.decode(persistedRepresentation)",
+            "check(persisted == canonical || persisted.toByteArray(Charsets.UTF_8).contentEquals(raw))",
+            "database.insertOrThrow(\"history_chunk_manifest\"",
+            "val restored = readPersistedHistoryChunks(database, historyId)",
+            "check(restored.contentEquals(raw))",
+            "put(\"app_data_json\", SnapshotPayload.CHUNK_MARKER)",
+        ] {
+            remainder = remainder.split_once(required).expect(required).1;
+        }
+        assert_eq!(publication.matches("cursor.getString(6)").count(), 1);
+    }
 
     #[test]
     fn attached_backup_preserves_all_identities_and_recovers_actual_encoding() {

@@ -56,6 +56,16 @@ fn build(sample: &Path, manifest: &Path, rows: u32) -> Result<(), Box<dyn Error>
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(feature = "device-readback")]
+    if let [mode, database] = args.as_slice() {
+        if mode == "--growth-pages" {
+            print!("{}", migration_fixture::growth_pages::report(Path::new(database))?);
+            return Ok(());
+        }
+        if mode == "--growth-initial" || mode == "--verify-growth" {
+            return migration_fixture::growth_readback::run(Path::new(database), mode == "--verify-growth");
+        }
+    }
     #[cfg(all(target_os = "android", feature = "device-readback"))]
     if let [mode, size] = args.as_slice() {
         if mode == "--reserve-migration-space" {

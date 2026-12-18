@@ -55,19 +55,41 @@ pub fn verify_snapshot(
     envelope: &str,
     supported: i32,
 ) -> bool {
+    check_snapshot(raw, prefix, expected, envelope, supported).is_some()
+}
+
+/// Bound to this exact immutable payload. Only the full verifier can issue it.
+pub(super) struct VerifiedSnapshot<'a> {
+    raw: &'a [u8],
+    digest: [u8; 32],
+}
+
+impl<'a> VerifiedSnapshot<'a> {
+    pub(super) fn into_parts(self) -> (&'a [u8], [u8; 32]) {
+        (self.raw, self.digest)
+    }
+}
+
+pub(super) fn check_snapshot<'a>(
+    raw: &'a [u8],
+    prefix: &str,
+    expected: &str,
+    envelope: &str,
+    supported: i32,
+) -> Option<VerifiedSnapshot<'a>> {
     let Some(table) = snapshot_table(prefix, supported) else {
-        return false;
+        return None;
     };
     // The SQL guard treats a missing digest as a known failed proof, not
     // permission to accept a row. Reject malformed metadata before scanning raw.
     if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
+        return None;
     }
     // Reject malformed nonlegacy envelope metadata before hashing a large
     // payload. Empty legacy history envelopes retain their existing semantics.
     let legacy_history = envelope.is_empty() && table == "snapshot_history";
     if !legacy_history && (envelope.len() != 64 || !envelope.bytes().all(|b| b.is_ascii_hexdigit())) {
-        return false;
+        return None;
     }
     // A cached digest is proof only for the exact previously authenticated bytes.
     // Never trust the row's declared digest as a cache key. Sealed rows always
@@ -77,7 +99,7 @@ pub fn verify_snapshot(
         ring::digest::digest(&SHA256, raw).as_ref().try_into().expect("SHA256 length")
     });
     if !hex_matches(&key, expected) {
-        return false;
+        return None;
     }
     // Old history rows predate envelope seals. They are never selected as current
     // by this fast path: verify their payload and BOTH schema barriers, but do not
@@ -88,7 +110,7 @@ pub fn verify_snapshot(
         digest.update(prefix.as_bytes());
         digest.update(raw);
         if !hex_matches(digest.finish().as_ref(), envelope) {
-            return false;
+            return None;
         }
     }
     // Every row still proves its actual bytes, its applicable envelope and
@@ -108,7 +130,7 @@ pub fn verify_snapshot(
     if accepted && legacy_history && reused.is_none() && raw.len() <= MAX_LEGACY_CACHE_BYTES {
         LEGACY_PAYLOAD_PROOF.with(|slot| *slot.borrow_mut() = Some((raw.to_vec(), key)));
     }
-    accepted
+    accepted.then_some(VerifiedSnapshot { raw, digest: key })
 }
 
 // Bounded per verifier worker, discarded on worker exit. This is only an

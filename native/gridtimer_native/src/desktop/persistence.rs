@@ -149,6 +149,7 @@ pub(super) struct TimerSaveStageTimes {
     controlled_open_and_full_integrity_micros: u64,
     controlled_schema_foreign_keys_and_owners_micros: u64,
     controlled_history_audit_micros: u64,
+    controlled_writer_reservation_micros: u64,
     controlled_independent_evidence_micros: u64,
     controlled_parent_selection_micros: u64,
     controlled_protected_sync_micros: u64,
@@ -224,6 +225,7 @@ pub(super) enum TimerSavePhase {
     ControlledOpenAndFullIntegrity,
     ControlledSchemaForeignKeysAndOwners,
     ControlledHistoryAudit,
+    ControlledWriterReservation,
     ControlledIndependentEvidence,
     ControlledParentSelection,
     ControlledProtectedSync,
@@ -256,6 +258,7 @@ impl gridtimer_native::desktop_state_store::DesktopSaveObserver for TimerControl
                 TimerSavePhase::ControlledSchemaForeignKeysAndOwners
             }
             DesktopSavePhase::HistoryAudit => TimerSavePhase::ControlledHistoryAudit,
+            DesktopSavePhase::WriterReservation => TimerSavePhase::ControlledWriterReservation,
             DesktopSavePhase::IndependentEvidence => TimerSavePhase::ControlledIndependentEvidence,
             DesktopSavePhase::ParentSelection => TimerSavePhase::ControlledParentSelection,
             DesktopSavePhase::ProtectedSync => TimerSavePhase::ControlledProtectedSync,
@@ -320,6 +323,9 @@ impl Drop for TimerSaveStageGuard {
                 }
                 TimerSavePhase::ControlledHistoryAudit => {
                     &mut stages.controlled_history_audit_micros
+                }
+                TimerSavePhase::ControlledWriterReservation => {
+                    &mut stages.controlled_writer_reservation_micros
                 }
                 TimerSavePhase::ControlledIndependentEvidence => {
                     &mut stages.controlled_independent_evidence_micros

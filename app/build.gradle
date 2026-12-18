@@ -1,3 +1,7 @@
+// v3.0.3.57 - Cache bounded static surfaces while they move and preserve exact large-history acceptance.
+// v3.0.3.54 - Keep timer scrolling on the direct render path and pace knowledge motion from one frame clock.
+// v3.0.3.53 - Index attachment deletions once per workspace.
+// v3.0.3.52 - Index revision metadata and stream authenticated history plans.
 // v3.0.3.51 - Stream chronological timer imports and retain moving timer surfaces.
 // v3.0.3.44 - Draw visible timer readings together and reduce board overdraw.
 // v3.0.3.43 - Isolate live timer readings and keep timer cards stable.
@@ -163,12 +167,14 @@
 // v2.22.38 - Build offline report fixes with the installed Cargo cache and formal APK only.
 import java.util.Properties
 import org.gradle.api.GradleException
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    id 'com.android.application' version '8.5.2'
-    id 'org.jetbrains.kotlin.android' version '1.9.24'
-    id 'org.jetbrains.kotlin.plugin.serialization' version '1.9.24'
+    id 'com.android.application' version '8.10.1'
+    id 'org.jetbrains.kotlin.android' version '2.2.21'
+    id 'org.jetbrains.kotlin.plugin.serialization' version '2.2.21'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.2.21'
 }
 
 repositories {
@@ -265,7 +271,8 @@ def versionedArtifactBaseName = { variantName ->
 }
 android {
     namespace 'com.ofairyo.gridtimer'
-    compileSdk 35
+    compileSdk 36
+    buildToolsVersion '36.0.0'
     // Instrument production persistence and JNI behavior against the signed
     // release variant. The final packaging pass runs clean + assembleRelease,
     // so no test/debug APK is retained as a deliverable.
@@ -273,9 +280,9 @@ android {
     defaultConfig {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
-        targetSdk 34
-        versionCode 30185
-        versionName '3.0.3.51'
+        targetSdk 36
+        versionCode 30258
+        versionName '3.0.3.125'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'
@@ -319,18 +326,6 @@ android {
         checkReleaseBuilds true
         abortOnError true
     }
-    kotlinOptions {
-        jvmTarget = '17'
-        freeCompilerArgs += [
-            '-P', 'plugin:androidx.compose.compiler.plugins.kotlin:experimentalStrongSkipping=true'
-        ]
-        if (providers.gradleProperty('gridtimerComposeReports').orNull == 'true') {
-            freeCompilerArgs += [
-                '-P', "plugin:androidx.compose.compiler.plugins.kotlin:reportsDestination=${layout.buildDirectory.dir('reports/compose').get().asFile.absolutePath}",
-                '-P', "plugin:androidx.compose.compiler.plugins.kotlin:metricsDestination=${layout.buildDirectory.dir('reports/compose').get().asFile.absolutePath}"
-            ]
-        }
-    }
     buildFeatures {
         compose true
         buildConfig true
@@ -346,10 +341,22 @@ android {
     sourceSets.androidTest {
         java.srcDir generatedAndroidTestSources
     }
-    composeOptions { kotlinCompilerExtensionVersion '1.5.14' }
     packaging {
         jniLibs { useLegacyPackaging true }
         resources { excludes += '/META-INF/{AL2.0,LGPL2.1}' }
+    }
+}
+
+kotlin {
+    compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
+}
+
+// Strong skipping was explicitly enabled in the previous release build.
+// The Compose compiler plugin enables it by default with Kotlin 2.2.
+composeCompiler {
+    if (providers.gradleProperty('gridtimerComposeReports').orNull == 'true') {
+        reportsDestination.set(layout.buildDirectory.dir('reports/compose'))
+        metricsDestination.set(layout.buildDirectory.dir('reports/compose'))
     }
 }
 
@@ -436,7 +443,7 @@ gradle.taskGraph.whenReady { graph ->
 }
 
 dependencies {
-    def composeBom = platform('androidx.compose:compose-bom:2024.06.00')
+    def composeBom = platform('androidx.compose:compose-bom:2025.04.01')
     implementation composeBom
     androidTestImplementation composeBom
     implementation 'androidx.core:core-ktx:1.13.1'
@@ -452,6 +459,7 @@ dependencies {
     implementation 'androidx.compose.animation:animation'
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.dynamicanimation:dynamicanimation:1.1.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
     implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3'
     debugImplementation 'androidx.compose.ui:ui-tooling'

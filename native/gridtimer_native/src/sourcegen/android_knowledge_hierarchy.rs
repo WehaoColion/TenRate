@@ -70,10 +70,29 @@ internal data class KnowledgeLocation(
 
 
 /** One snapshot index for the current workspace. No static/shared state or document text scan. */
-internal class KnowledgeHierarchy internal constructor(
+internal class KnowledgeHierarchy private constructor(
     val nodes: Map<String, KnowledgeHierarchyNode>,
-    val issues: Map<String, KnowledgeHierarchyIssue>
+    val issues: Map<String, KnowledgeHierarchyIssue>,
+    private val normalizedProjection: Boolean
 ) {
+    internal constructor(
+        nodes: Map<String, KnowledgeHierarchyNode>,
+        issues: Map<String, KnowledgeHierarchyIssue>
+    ) : this(nodes, issues, false)
+
+    companion object {
+        internal fun fromWorkspace(notes: List<NoteEntry>, folders: List<NoteFolder>): KnowledgeHierarchy {
+            val projection = normalizeKnowledgeHierarchy(notes, folders)
+            // The builder owns both maps; never let either direction of
+            // the parent graph or its issue/writability proof mutate.
+            return KnowledgeHierarchy(
+                java.util.Collections.unmodifiableMap(projection.nodes),
+                java.util.Collections.unmodifiableMap(projection.issues),
+                normalizedProjection = true
+            )
+        }
+    }
+
     private val byParent = nodes.values.groupBy(KnowledgeHierarchyNode::parentId)
     fun children(parentId: String?): List<KnowledgeHierarchyNode> = byParent[parentId].orEmpty()
     fun parentOf(id: String): String? = nodes[id]?.parentId
@@ -115,7 +134,12 @@ internal class KnowledgeHierarchy internal constructor(
             KnowledgeHierarchyIssue.MISSING_PARENT, KnowledgeHierarchyIssue.INACCESSIBLE_PARENT,
             KnowledgeHierarchyIssue.CYCLE)
         if (parentId == node.parentId && !repairRoot) return false
-        return parentId == null || moveTargets(id).any { it.id == parentId }
+        if (parentId == null) return true
+        // The normalized index has one canonical parent edge per stable ID:
+        // target is forbidden below source iff source is on the target path.
+        // A confirmation check needs only this path, not every legal target.
+        return if (normalizedProjection) mayCreateAlongPath(parentId, excluded = id)
+            else moveTargets(id).any { it.id == parentId }
     }
 
     fun descendantIds(id: String): Set<String> {
@@ -128,9 +152,11 @@ internal class KnowledgeHierarchy internal constructor(
         return result
     }
     fun pathLabel(id: String): String = breadcrumbs(id).joinToString(" / ") { it.title.ifBlank { "无标题" } }
-    fun mayCreateInside(id: String?): Boolean = id == null ||
-        (nodes[id]?.writable == true && id !in issues &&
-            ancestors(id).all { it.writable && it.id !in issues })
+    fun mayCreateInside(id: String?): Boolean = id == null || mayCreateAlongPath(id)
+
+    private fun mayCreateAlongPath(id: String, excluded: String? = null): Boolean =
+        id != excluded && nodes[id]?.writable == true && id !in issues &&
+            ancestors(id).all { it.id != excluded && it.writable && it.id !in issues }
 }
 
 /** A hierarchy creation depends on the target ancestry, not on every unrelated
@@ -187,7 +213,15 @@ internal fun AppData.knowledgeCreationContext(createdId: String, parentId: Strin
 
 internal fun AppData.knowledgeHierarchy(): KnowledgeHierarchy = buildKnowledgeHierarchy(notes, noteFolders)
 
-internal fun buildKnowledgeHierarchy(notes: List<NoteEntry>, folders: List<NoteFolder>): KnowledgeHierarchy {
+internal fun buildKnowledgeHierarchy(notes: List<NoteEntry>, folders: List<NoteFolder>): KnowledgeHierarchy =
+    KnowledgeHierarchy.fromWorkspace(notes, folders)
+
+private class NormalizedKnowledgeProjection(
+    val nodes: LinkedHashMap<String, KnowledgeHierarchyNode>,
+    val issues: LinkedHashMap<String, KnowledgeHierarchyIssue>
+)
+
+private fun normalizeKnowledgeHierarchy(notes: List<NoteEntry>, folders: List<NoteFolder>): NormalizedKnowledgeProjection {
     val live = notes.filter { it.kind == NoteEntryKind.DOCUMENT && it.deletedAtEpochMillis == null }
     val legacy = folders.associateBy(NoteFolder::id)
     val source = LinkedHashMap<String, KnowledgeHierarchyNode>()
@@ -242,7 +276,7 @@ internal fun buildKnowledgeHierarchy(notes: List<NoteEntry>, folders: List<NoteF
         }
     }
     val projected = source.mapValuesTo(LinkedHashMap()) { (id, item) -> item.copy(parentId = parents[id]) }
-    return KnowledgeHierarchy(projected, issues)
+    return NormalizedKnowledgeProjection(projected, issues)
 }
 "####;
 
@@ -443,6 +477,78 @@ class KnowledgeHierarchyTest {
     }
 
 
+    @Test fun oneDestinationMatchesCompleteEnumerationAcrossHierarchySnapshots() {
+        val legacy = NoteFolder(id = "legacy", name = "旧目录")
+        val locked = page("locked").copy(document = NoteDocument(knowledge = buildJsonObject {
+            put("version", 1); put("locked", true)
+        }))
+        val secret = page("secret").copy(encryption = NoteEncryptionEnvelope(keyId = "secret"))
+        val conflicted = page("duplicate")
+        val common = listOf(
+            page("root"), page("child", "root"), page("grandchild", "child"),
+            page("peer"), page("legacy-leaf").copy(folderId = "legacy"),
+            locked, page("under-lock", "locked"), secret, page("hidden", "secret"),
+            page("orphan", "missing"), page("orphan-child", "orphan"),
+            page("cycle-a", "cycle-b"), page("cycle-b", "cycle-a"), conflicted,
+            page("deleted").copy(deletedAtEpochMillis = 1)
+        )
+        val folders = listOf(legacy, NoteFolder(id = "duplicate", name = "legacy collision"))
+        val liveRows = common.toMutableList()
+        val prior = buildKnowledgeHierarchy(liveRows, folders)
+        // A later workspace projection must observe the copied/moved row,
+        // but mutations to the factory input cannot change the prior graph.
+        val offset = liveRows.indexOfFirst { it.id == "child" }
+        val child = liveRows[offset]
+        liveRows[offset] = child.copy(document = page("child", "peer").document)
+        val snapshots = listOf(prior, buildKnowledgeHierarchy(liveRows, folders))
+        for (normalized in snapshots) {
+            val enumeration = KnowledgeHierarchy(normalized.nodes, normalized.issues)
+            val sources = normalized.nodes.keys.toList() + "absent"
+            val targets = listOf<String?>(null, "absent") + normalized.nodes.keys
+            for (source in sources) {
+                assertEquals(enumeration.moveTargets(source).map { it.id }, normalized.moveTargets(source).map { it.id })
+                for (target in targets) {
+                    assertEquals("source=$source target=$target",
+                        enumeration.canMoveTo(source, target), normalized.canMoveTo(source, target))
+                }
+            }
+        }
+        assertFalse(snapshots[0].canMoveTo("root", "child"))
+        assertTrue(snapshots[1].canMoveTo("root", "child"))
+        assertFalse(snapshots[1].canMoveTo("root", "under-lock"))
+    }
+
+    @Test fun noncanonicalIndexRetainsEnumerationAndFactoryMapsAreSealed() {
+        val factory = buildKnowledgeHierarchy(listOf(page("source"), page("safe")), emptyList())
+        val source = factory.nodes.getValue("source")
+        val alias = factory.nodes.getValue("safe")
+        val raw = KnowledgeHierarchy(linkedMapOf("source" to source, "alias" to alias), emptyMap())
+        // alias is a key, but no node has alias as its stable ID.
+        assertTrue(raw.mayCreateInside("alias"))
+        assertFalse(raw.canMoveTo("source", "alias"))
+        val cycle = KnowledgeHierarchy(linkedMapOf(
+            "source" to source,
+            "safe" to alias.copy(parentId = "cycle"),
+            "cycle" to alias.copy(id = "cycle", parentId = "safe")
+        ), emptyMap())
+        // Raw inputs deliberately keep their pre-normalization enumeration.
+        assertEquals(cycle.moveTargets("source").any { it.id == "safe" }, cycle.canMoveTo("source", "safe"))
+        assertFalse(cycle.canMoveTo("safe", "cycle"))
+
+        val rawNodes = linkedMapOf("source" to source, "safe" to alias)
+        val mutableInput = KnowledgeHierarchy(rawNodes, emptyMap())
+        assertTrue(mutableInput.canMoveTo("source", "safe"))
+        rawNodes["safe"] = alias.copy(writable = false)
+        assertFalse(mutableInput.canMoveTo("source", "safe"))
+        assertTrue(runCatching {
+            (factory.nodes as MutableMap<String, KnowledgeHierarchyNode>)["alias"] = alias
+        }.isFailure)
+        assertTrue(runCatching {
+            (factory.issues as MutableMap<String, KnowledgeHierarchyIssue>)["safe"] = KnowledgeHierarchyIssue.CYCLE
+        }.isFailure)
+        assertTrue(factory.canMoveTo("source", "safe"))
+    }
+
     @Test fun locationUsesRealHierarchyBeforeLegacyFolderAndTracksCurrentSnapshot() {
         val old = NoteFolder(id = "old", name = "Legacy")
         val child = page("child", "folder").copy(folderId = "old")
@@ -552,3 +658,26 @@ class KnowledgeHierarchyTest {
     }
 }
 "####;
+
+
+#[cfg(test)]
+mod move_path_contract_tests {
+    use super::CONTENTS;
+
+    #[test]
+    fn one_legal_destination_walks_only_the_normalized_parent_path() {
+        let confirm = CONTENTS.split_once("    fun canMoveTo(").unwrap().1
+            .split_once("    fun descendantIds(").unwrap().0;
+        assert!(confirm.contains("parentId == node.parentId && !repairRoot"));
+        assert!(confirm.contains("if (parentId == null) return true"));
+        assert!(confirm.contains("if (normalizedProjection) mayCreateAlongPath(parentId, excluded = id)"));
+        assert!(confirm.contains("else moveTargets(id).any { it.id == parentId }"));
+        assert!(CONTENTS.contains("ancestors(id).all { it.id != excluded && it.writable && it.id !in issues }"));
+        assert!(CONTENTS.contains("class KnowledgeHierarchy private constructor("));
+        assert!(CONTENTS.contains("this(nodes, issues, false)"));
+        assert_eq!(CONTENTS.matches("normalizedProjection = true").count(), 1);
+        assert!(CONTENTS.contains("val projection = normalizeKnowledgeHierarchy(notes, folders)"));
+        assert!(CONTENTS.contains("java.util.Collections.unmodifiableMap(projection.nodes)"));
+        assert!(CONTENTS.contains("java.util.Collections.unmodifiableMap(projection.issues)"));
+    }
+}

@@ -140,6 +140,56 @@ fn pull_file(evidence: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(local)
 }
 
+fn pdf_share_receipt(nodes: &[Node]) -> Option<&Node> {
+    editor_control(nodes, "word_pdf_share").filter(|node| node.clickable)
+}
+
+fn pdf_digest<'a>(receipt: &'a str, expected_path: &str) -> Result<&'a str, String> {
+    let (sum, path) = receipt.trim_end().split_once([' ', '\t']).ok_or("Missing PDF checksum")?;
+    if sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit())
+        || path.trim_start_matches([' ', '\t']) != expected_path {
+        return Err("Invalid or ambiguous Word PDF checksum receipt".into());
+    }
+    Ok(sum)
+}
+
+// A failed sync-protocol pull may leave a partial file. Never use it, retry
+// the save, or take a similarly named download. Require device/host parity
+// even on the normal pull path before handing the file to Poppler.
+fn pull_pdf(evidence: &Path) -> Result<PathBuf, String> {
+    let remote = format!("/sdcard/Download/{PDF}");
+    let local = evidence.join(PDF);
+    let stage = evidence.join(".word-pdf-transfer");
+    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    let staged = stage.join(PDF);
+    let result = (|| {
+        if let Err(error) = pull_file(&stage, PDF) {
+            eprintln!("{error}; retrying only the exact PDF read via non-PTY adb shell");
+            // cmd() decodes as text; preserve the PDF's raw binary stream.
+            let out = super::adb(&["shell", "-T", "cat", &remote])?;
+            if !out.status.success() || !out.stdout.starts_with(b"%PDF-") {
+                return Err(format!("Word PDF read failed: {} ({} bytes) {}",
+                    out.status, out.stdout.len(), String::from_utf8_lossy(&out.stderr)));
+            }
+            fs::write(&staged, out.stdout).map_err(|e| e.to_string())?;
+        }
+        let device = cmd(&["shell", "sha256sum", &remote])?;
+        let host_sum = host(Command::new("sha256sum").arg(&staged))?;
+        let digest = pdf_digest(&device, &remote)?;
+        if digest != pdf_digest(std::str::from_utf8(&host_sum).map_err(|e| e.to_string())?,
+                staged.to_str().ok_or("Word PDF evidence path is not UTF-8")?)? {
+            return Err("Word PDF differs from the exact saved download".into());
+        }
+        // Publish atomically without replacing pre-existing evidence.
+        fs::hard_link(&staged, &local).map_err(|e| e.to_string())?;
+        println!("Word PDF transfer verified: sha256={digest}");
+        Ok(local)
+    })();
+    let _ = fs::remove_file(staged);
+    let _ = fs::remove_dir(stage);
+    result
+}
+
 fn documents_save_button(xml: &str, expected_name: &str) -> Option<Node> {
     let nodes = elements(xml);
     let visible = |node: &Node| {
@@ -175,6 +225,13 @@ fn save_download(evidence: &Path, name: &str, ready_target: &str) -> Result<Path
         cmd(&["shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A"])?;
         cmd(&["shell", "input", "text", name])?;
     }
+    if name == PDF {
+        // DocumentsUI can add a numeric suffix on collisions. Do not read
+        // a pre-existing PDF or replace it just to satisfy the receipt.
+        let remote = format!("/sdcard/Download/{PDF}");
+        cmd(&["shell", "test", "!", "-e", &remote])
+            .map_err(|e| format!("Cannot prove the Word PDF target is fresh: {e}"))?;
+    }
     // The keyboard moves this button while the picker is entering. Avoid
     // tapping the previous frame or submitting the same file twice.
     let mut last = None;
@@ -185,8 +242,15 @@ fn save_download(evidence: &Path, name: &str, ready_target: &str) -> Result<Path
         last = bounds;
         Ok(button.filter(|_| stable))
     })?)?;
-    // The app unlocks this action after the provider write and byte readback.
     word_target(ready_target).map_err(|e| format!("After saving {name} in DocumentsUI: {e}"))?;
+    if name == PDF {
+        // Close is also enabled after cancel/failure. The app exposes Share
+        // only after a full byte-for-byte readback of the written URI.
+        wait_for("Word PDF provider readback", || {
+            Ok(pdf_share_receipt(&elements(&dump()?)).cloned())
+        })?;
+        return pull_pdf(evidence);
+    }
     println!("Word acknowledged provider save: {name}");
     pull_file(evidence, name)
 }
@@ -571,6 +635,29 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{documents_save_button, EXPORT, PDF};
+
+    #[test]
+    fn close_alone_does_not_confirm_pdf_writeback() {
+        let share = format!(r#"<node package="{}" resource-id="word_pdf_share" enabled="true" clickable="true" bounds="[459,1828][678,1954]"/>"#, super::PACKAGE);
+        let ready = |xml: &str| super::pdf_share_receipt(&super::elements(xml)).is_some();
+        assert!(ready(&share));
+        assert!(!ready(&share.replace("word_pdf_share", "word_pdf_close")));
+        assert!(!ready(&share.replace(super::PACKAGE, "other.package")));
+        assert!(!ready(&share.replace("true", "false")));
+        assert!(!ready(&share.repeat(2)));
+    }
+
+    #[test]
+    fn pdf_receipt_binds_one_sha256_to_the_exact_file() {
+        let hash = "c930b2d0b75f5ade3b6d80f753524268f19abf8ead3b5918dac42054ef6e7538";
+        let remote = "/sdcard/Download/Word_正文.pdf";
+        let valid = format!("{hash}  {remote}\n");
+        assert_eq!(super::pdf_digest(&valid, remote).unwrap(), hash);
+        for bad in [valid.replace(".pdf", " (1).pdf"), valid.repeat(2),
+            valid.replace("c930", "g930"), valid[1..].to_owned(), String::new()] {
+            assert!(super::pdf_digest(&bad, remote).is_err());
+        }
+    }
 
     #[test]
     fn document_heading_requires_exact_visible_content_in_the_expected_window() {
