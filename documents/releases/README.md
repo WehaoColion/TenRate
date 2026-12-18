@@ -1,3 +1,5 @@
+[Android 3.0.3.118 减少计时标题与目录规则的重复计算](android/release_notes_v3.0.3.118.md)。
+
 [Android 3.0.3.117 拆分历史库占用和计时帧耗时证据](android/release_notes_v3.0.3.117.md)。
 
 [Android 3.0.3.116 保护便签连按时的换行](android/release_notes_v3.0.3.116.md)。

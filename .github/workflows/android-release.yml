@@ -598,7 +598,8 @@ jobs:
 
   publish-signed-test-candidate:
     name: Publish signed Android test APK after device acceptance
-    if: github.ref != 'refs/heads/main'
+    # This verification branch must not publish before the outstanding device and platform review.
+    if: github.ref != 'refs/heads/main' && github.ref != 'refs/heads/verify/android-render-3.0.3.118'
     needs:
       - release
       - history-reclaim-extreme

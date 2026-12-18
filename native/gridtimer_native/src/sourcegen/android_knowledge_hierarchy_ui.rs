@@ -2812,15 +2812,17 @@ private fun KnowledgeLegalExclusionAction(
     var loaded by remember(workspaceKey, revision) {
         mutableStateOf(KnowledgeLegalExclusionRevisions.cached(workspaceKey, revision))
     }
-    LaunchedEffect(context, workspaceKey, revision) {
-        if (loaded == null) loaded = KnowledgeLegalExclusionRevisions.load(context, workspaceKey, revision)
+    if (loaded == null) {
+        LaunchedEffect(context, workspaceKey, revision) {
+            loaded = KnowledgeLegalExclusionRevisions.load(context, workspaceKey, revision)
+        }
     }
     val policy = loaded?.getOrNull()
     val ids = policy?.ids.orEmpty()
     val direct = if (nodeId == null) policy?.rootExcluded == true else nodeId in ids
     val inherited = remember(index, nodeId, policy) {
         nodeId != null && policy != null && (
-            policy.rootExcluded || index.ancestors(nodeId).any { ancestor -> ancestor.id in ids }
+            policy.rootExcluded || (ids.isNotEmpty() && index.ancestors(nodeId).any { ancestor -> ancestor.id in ids })
         )
     }
     var menuOpen by remember(workspaceKey, nodeId, revision) { mutableStateOf(false) }
