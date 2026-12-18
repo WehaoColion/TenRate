@@ -126,6 +126,30 @@ fn require_core_job(yaml: &str, name: &str, dual_api: bool) -> Result<(), String
     Ok(())
 }
 
+// These are the release-scored jobs; an optional trace matrix cannot replace them.
+fn require_scored_perf_lanes(yaml: &str) -> Result<(), String> {
+    let publisher = job_lines(yaml, "publish-signed-test-candidate")?;
+    if !publisher.iter().any(|l| l.trim() == "if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/verify/')") {
+        return Err("Candidate publication must exclude main and every verify/ branch".into());
+    }
+    for (job, artifact) in [
+        ("knowledge-motion-emulator", "name: knowledge-motion-api${{ matrix.api }}-evidence-${{ github.sha }}"),
+        ("game-work-mode-emulator", "name: android-game-work-mode-api${{ matrix.api }}-${{ github.sha }}"),
+    ] {
+        require_core_job(yaml, job, true)?;
+        let lines = job_lines(yaml, job)?;
+        let required = ["fail-fast: false", "api-level: ${{ matrix.api }}", artifact, "if-no-files-found: error",
+            r#"test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}""#];
+        if required.iter().any(|r| !lines.iter().any(|l| l.trim() == *r))
+            || lines.iter().any(|l| ["exclude:", "include:"].iter().any(|p| l.trim().starts_with(p)))
+            || lines.iter().any(|l| indentation(l) == 4 && l.trim().starts_with("continue-on-error:"))
+            || !publisher.iter().any(|l| l.trim() == format!("- {job}")) {
+            return Err(format!("{job} must score and archive both actual SDKs and block candidate publication on failure"));
+        }
+    }
+    Ok(())
+}
+
 fn require_stress_profiles(yaml: &str) -> Result<(), String> {
     let lines = job_lines(yaml, "knowledge-save-emulator")?;
     let history = lines.iter().filter_map(|line| line.trim().strip_prefix("history:")).collect::<Vec<_>>();
@@ -284,13 +308,25 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         return Err("Directory route work must be owned by its keyed coroutine scope; a disposed callback flag can leave a revisited parent permanently loading".into());
     }
     for required in [
-        "LaunchedEffect(workspace, parentId, needsStoredOrder, reload)",
-        "kotlinx.coroutines.currentCoroutineContext().ensureActive()",
-        "if (!needsStoredOrder) {\n            loaded = true\n            loading = false",
+        "var loaded by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(!needsStoredOrder) }",
+        "var loading by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(needsStoredOrder) }",
+        "if (needsStoredOrder) {\n        LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {",
     ] {
         if !frame.contains(required) {
-            return Err(format!("Directory route lifetime contract missing {required}"));
+            return Err(format!("Directory order must be ready immediately for at most one item, but stay route-scoped otherwise: {required}"));
         }
+    }
+    let load = frame.split_once("if (needsStoredOrder) {\n        LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {")
+        .and_then(|(_, body)| body.split_once("\n        }\n    }")).map(|(body, _)| body)
+        .ok_or("Multi-child directory order load must stay inside its conditional effect")?;
+    let read = "KnowledgeDirectoryOrderStore.load(context, workspace, parentId)";
+    if frame.matches(read).count() != 1 || !load.contains(read) ||
+        !load.contains("kotlinx.coroutines.currentCoroutineContext().ensureActive()") ||
+        !load.contains("savedIds = stored\n                loaded = true") ||
+        !load.contains("catch (cancelled: CancellationException) {\n                throw cancelled") ||
+        !load.contains("catch (_: Exception) {\n                loaded = false") ||
+        !load.contains("finally {\n                loading = false") {
+        return Err("Preserve durable ordering, cancellation, retry and pending visibility when a directory needs a load".into());
     }
     let viewport_clips = contents.matches(".clipToBounds()").count();
     if viewport_clips != 1 {
@@ -494,7 +530,7 @@ fn check_repository() -> Result<(), String> {
     require_release_index_head(RELEASE_INDEX, ANDROID_APP_VERSION)?;
     require_candidate_publisher_identity(CANDIDATE_PUBLISHER)?;
     require_core_job(WORKFLOW, "knowledge-save-emulator", true)?;
-    require_core_job(WORKFLOW, "knowledge-motion-emulator", false)?;
+    require_scored_perf_lanes(WORKFLOW)?;
     require_core_job(WORKFLOW, "ai-conversation-emulator", true)?;
     require_core_job(WORKFLOW, "localization-emulator", true)?;
     require_stress_profiles(WORKFLOW)?;
@@ -716,6 +752,26 @@ mod tests {
     }
 
     #[test]
+    fn unseen_order_must_not_launch_for_small_directories_or_leak_across_routes() {
+        require_knowledge_motion_architecture(HIERARCHY_UI_SOURCE).unwrap();
+        let mutations = [
+            ("mutableStateOf(!needsStoredOrder)", "mutableStateOf(false)"),
+            ("if (needsStoredOrder) {\n        LaunchedEffect", "if (true) {\n        LaunchedEffect"),
+            ("LaunchedEffect(workspace, parentId, needsStoredOrder, reload)", "LaunchedEffect(Unit)"),
+            ("KnowledgeDirectoryOrderStore.load(context, workspace, parentId)", "emptyList<String>()"),
+            ("kotlinx.coroutines.currentCoroutineContext().ensureActive()\n                savedIds", "savedIds"),
+            ("savedIds = stored\n                loaded = true", "loaded = true"),
+            ("catch (cancelled: CancellationException) {\n                throw cancelled", "catch (cancelled: CancellationException) {\n                loaded = true"),
+            ("catch (_: Exception) {\n                loaded = false", "catch (_: Exception) {\n                loaded = true"),
+        ];
+        for (original, regression) in mutations {
+            let changed = HIERARCHY_UI_SOURCE.replace(original, regression);
+            assert_ne!(HIERARCHY_UI_SOURCE, changed, "{original}");
+            assert!(require_knowledge_motion_architecture(&changed).is_err(), "{original}");
+        }
+    }
+
+    #[test]
     fn historical_directory_redraw_and_whole_card_motion_are_rejected_before_signing() {
         // The 3.0.2.121 API 35 comparison measured 87 slow draw submissions
         // in 95 frames, with the title's offset sampled during drawing.
@@ -922,6 +978,27 @@ mod tests {
         assert!(error.contains("history is stale"));
         assert!(release.require_history_head("        version = \"3.0.2.18\",\n        version = \"3.0.2.17\",\n").is_ok());
         println!("Historical 3e9f16081e1e rejected: {error}");
+    }
+
+    #[test]
+    fn both_performance_lanes_are_required_before_candidate_publication() {
+        assert!(require_scored_perf_lanes(WORKFLOW).is_ok());
+        for job in ["knowledge-motion-emulator", "game-work-mode-emulator"] {
+            let start = WORKFLOW.find(&format!("  {job}:\n")).unwrap();
+            for (from, to) in [
+                ("api: [35, 36]", "api: [35]"),
+                ("api-level: ${{ matrix.api }}", "api-level: 35"),
+                ("needs: release", "continue-on-error: true\n    needs: release"),
+                ("fail-fast: false", "fail-fast: true"),
+                ("api: [35, 36]", "api: [35, 36]\n        exclude: [{api: 36}]"),
+                ("if-no-files-found: error", "if-no-files-found: warn"),
+            ] {
+                let changed = format!("{}{}", &WORKFLOW[..start], WORKFLOW[start..].replacen(from, to, 1));
+                assert!(require_scored_perf_lanes(&changed).is_err(), "{job}: {to}");
+            }
+            assert!(require_scored_perf_lanes(&WORKFLOW.replace(&format!("      - {job}\n"), "")).is_err());
+        }
+        assert!(require_scored_perf_lanes(&WORKFLOW.replace("!startsWith(github.ref, 'refs/heads/verify/')", "true")).is_err());
     }
 
     #[test]

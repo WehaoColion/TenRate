@@ -82,10 +82,10 @@ pub fn scroll(root: &Path) -> Result<(), String> {
         return Err("The timer grid never scrolled past the focus controls".into());
     }
     for _ in 0..3 { swipe(&top, &bottom)?; }
-    let (_, samples) = metrics(root, "timer_scroll")?;
+    let (rendered, samples) = metrics(root, "timer_scroll")?;
     let restored = capture(root, "16_after_scroll")?;
     let (after, _) = reading(&restored, "focus_timer_pause")?;
     if after <= before { return Err("Work timer stalled across grid scroll".into()); }
     println!("Work timer across grid scroll: {before}s -> {after}s");
-    samples.scroll_budget()
+    samples.whole_scroll_budget(rendered)
 }

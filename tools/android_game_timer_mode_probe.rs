@@ -1,4 +1,4 @@
-//! Signed Android API 35 acceptance for work/game timer mode selection and reminders.
+//! Signed Android API 35/36 acceptance for work/game timer mode selection and reminders.
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -277,12 +277,18 @@ fn capture_mode(root: &Path, name: &str, expected: &str) -> Result<(), String> {
 
 mod android_launcher_ready;
 
-fn run(root: &Path) -> Result<(), String> {
+fn verify_sdk(expected: &str, observed: &str) -> Result<(), String> {
+    if matches!(expected, "35" | "36") && observed.trim() == expected { return Ok(()); }
+    Err(format!("Expected scored API 35 or 36 matching the matrix lane; requested {expected:?}, observed {:?}", observed.trim()))
+}
+
+fn run(root: &Path, expected_api: &str) -> Result<(), String> {
     cmd(&["wait-for-device"])?;
     let package = cmd(&["shell", "dumpsys", "package", PACKAGE])?;
     installed_version(&package)?;
     let sdk = cmd(&["shell", "getprop", "ro.build.version.sdk"])?;
-    if sdk.trim() != "35" { return Err(format!("Expected Android API 35, observed {}", sdk.trim())); }
+    verify_sdk(expected_api, &sdk)?;
+    fs::write(root.join("verified_device_api.txt"), sdk.trim()).map_err(|e| e.to_string())?;
 
     cmd(&["shell", "pm", "clear", PACKAGE])?;
     cmd(&["shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS"])?;
@@ -370,7 +376,8 @@ fn main() {
         eprintln!("Could not create evidence directory: {error}");
         std::process::exit(2);
     }
-    let result = run(&root);
+    let expected_api = env::args().nth(2).unwrap_or_else(|| "35".to_owned());
+    let result = run(&root, &expected_api);
     if let Err(error) = &result {
         // After a transport deadline, do not repeat the blocked snapshot.
         // Other failures still get a fresh, bounded screen if available.
@@ -386,7 +393,7 @@ fn main() {
     let report = match &result {
         Ok(()) => format!(
             "# Android {VERSION} work/game mode acceptance\n\n\
-             PASS: signed candidate installed on API 35; work is the default; \
+             PASS: signed candidate installed on API {expected_api}; work is the default; \
              game mode selection persisted across force-stop; the ten-minute alarm \
              was present while running, re-armed after restart and resume, cancelled \
              on pause and work-mode switch; the background game notification coincided \
@@ -410,6 +417,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn acceptance_checks_requested_lane_against_device() {
+        for api in ["35", "36"] { assert!(verify_sdk(api, &format!("{api}\r\n")).is_ok()); }
+        for (expected, actual) in [("35", "36"), ("36", "35"), ("", "36"), ("37", "37"), ("35", "")] {
+            assert!(verify_sdk(expected, actual).is_err());
+        }
+    }
     #[test]
     fn notification_requires_one_fresh_successful_break_stream_for_the_same_slot() {
         let start = "1797038601.111 9042 9088 I TimerBell: started slot=1 kind=BREAK stream=7";

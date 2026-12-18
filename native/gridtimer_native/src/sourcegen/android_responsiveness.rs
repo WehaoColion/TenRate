@@ -155,17 +155,20 @@ private fun TimerReadout(
         }
         // The badge, tile and hands observe the same clock snapshot during draw.
         // Keep actual text available to accessibility even when no layout is requested.
-        Canvas(
+        Spacer(
             modifier = Modifier
                 .size(with(density) { layout.size.width.toDp() }, with(density) { layout.size.height.toDp() })
                 .semantics { timerText = androidx.compose.ui.text.AnnotatedString(reading.value) }
-        ) {
-            val live = measurer.measure(
-                text = androidx.compose.ui.text.AnnotatedString(reading.value),
-                style = layout.layoutInput.style, softWrap = false, maxLines = 1
-            )
-            drawText(live, color = ink)
-        }
+                .drawWithCache {
+                    // The cache observes the formatted reading. Replaying an unchanged
+                    // readout during scroll does not need another text-layout lookup.
+                    val live = measurer.measure(
+                        text = androidx.compose.ui.text.AnnotatedString(reading.value),
+                        style = layout.layoutInput.style, softWrap = false, maxLines = 1
+                    )
+                    onDrawBehind { drawText(live, color = ink) }
+                }
+        )
     }
 }
 
@@ -382,6 +385,27 @@ mod tests {
         );
         assert!(!face.contains("Path()") && !face.contains("cos(angle)"));
         assert!(screen.contains("testTag(\"slot_timer_toggle_${slot.id}\")"));
+    }
+
+    #[test]
+    fn readout_layout_is_observed_in_the_cache_builder_not_the_draw_callback() {
+        let base = crate::kotlin_sources::SOURCES
+            .iter()
+            .find(|s| s.path.ends_with("/GridTimerScreen.kt"))
+            .unwrap();
+        let previous = crate::android_performance_override::render(base.path, base.contents).unwrap();
+        let screen = render(base.path, &previous).unwrap();
+        let readout = screen.split_once("private fun TimerReadout(").unwrap().1
+            .split_once("\n}\n").unwrap().0;
+        let (sizing, cached) = readout.split_once(".drawWithCache {").unwrap();
+        assert!(sizing.contains(".semantics { timerText = androidx.compose.ui.text.AnnotatedString(reading.value) }"));
+        assert!(sizing.contains("layout.size.width.toDp()"));
+        assert!(sizing.contains("layout.size.height.toDp()"));
+        let (build, draw) = cached.split_once("onDrawBehind {").unwrap();
+        assert_eq!(build.matches("measurer.measure(").count(), 1);
+        assert!(build.contains("text = androidx.compose.ui.text.AnnotatedString(reading.value)"));
+        assert!(build.contains("style = layout.layoutInput.style, softWrap = false, maxLines = 1"));
+        assert_eq!(draw.split_once('}').unwrap().0.trim(), "drawText(live, color = ink)");
     }
 
     #[test]

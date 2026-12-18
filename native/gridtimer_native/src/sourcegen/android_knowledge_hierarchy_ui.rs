@@ -2236,7 +2236,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     // durable order before any drag or accessibility reorder can be admitted.
     val needsStoredOrder = directoryScope.requiresStoredOrder
     var savedIds by remember(workspace, parentId, needsStoredOrder) { mutableStateOf<List<String>>(emptyList()) }
-    var loaded by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(false) }
+    var loaded by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(!needsStoredOrder) }
     var loading by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(needsStoredOrder) }
     var saving by remember(workspace, parentId) { mutableStateOf(false) }
     var reload by remember(workspace, parentId) { mutableIntStateOf(0) }
@@ -2418,25 +2418,24 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             handleBounds.clear()
         }
     }
-    LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {
-        if (!needsStoredOrder) {
-            loaded = true
-            loading = false
-            return@LaunchedEffect
-        }
-        loading = true
-        try {
-            val stored = KnowledgeDirectoryOrderStore.load(context, workspace, parentId)
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            savedIds = stored
-            loaded = true
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            loaded = false
-            orderMessage = "无法读取本机目录顺序，请重试。"
-        } finally {
-            loading = false
+    // A directory with at most one child has no saved order to wait for.
+    // Leaving this branch cancels a pending multi-child load on this route.
+    if (needsStoredOrder) {
+        LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {
+            loading = true
+            try {
+                val stored = KnowledgeDirectoryOrderStore.load(context, workspace, parentId)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                savedIds = stored
+                loaded = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                loaded = false
+                orderMessage = "无法读取本机目录顺序，请重试。"
+            } finally {
+                loading = false
+            }
         }
     }
     LaunchedEffect(directoryScope, active, busy) {
