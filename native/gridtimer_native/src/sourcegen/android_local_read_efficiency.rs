@@ -506,6 +506,31 @@ mod tests {
     }
 
     #[test]
+    fn physical_reclaim_emits_only_phase_scoped_capacity_receipts() {
+        let rewrite = STORAGE_DATABASE.split_once("val before = baselineBytes").unwrap().1;
+        let receipt_order = [
+            "checkpoint()",
+            "scalar(\"freelist_count\")",
+            "decision=rewrite_deferred_disk",
+            "throw StorageMaintenanceInsufficientSpace()",
+            "decision=rewrite_requested",
+            "database.execSQL(\"VACUUM\")",
+            "checkpoint()",
+            "decision=rewrite_finished",
+            "decision=free_pages_below_threshold",
+            "finishStorageSweep(workspaceKey)",
+        ];
+        let mut rest = rewrite;
+        for proof in receipt_order {
+            rest = rest.split_once(proof).unwrap_or_else(|| panic!("missing {proof}")).1;
+        }
+        let diagnostic_lines: Vec<_> = rewrite.lines().filter(|line| line.contains("decision=")).collect();
+        assert_eq!(diagnostic_lines.len(), 4);
+        assert!(diagnostic_lines.iter().all(|line| !line.contains("$workspaceKey")
+            && !line.contains("databaseFile") && !line.contains("appDataJson")));
+    }
+
+    #[test]
     fn final_database_keeps_full_verification_and_packs_only_one_row_after_startup() {
         let source = rendered_database();
         let startup = source
@@ -753,12 +778,19 @@ const STORAGE_DATABASE: &str = r####"    // Only physical allocation changes. No
             val available = android.os.StatFs(requireNotNull(databaseFile.parentFile).path).availableBytes
             val dbBytes = databaseFile.length()
             if (dbBytes > (available - 64L * 1024L * 1024L).coerceAtLeast(0L) / 2L) {
+                android.util.Log.i("StorageReclaim",
+                    "stage=post_checkpoint decision=rewrite_deferred_disk dbLogicalBytes=$dbBytes freePageBytes=$freeBytes volumeAvailableBytes=$available")
                 throw StorageMaintenanceInsufficientSpace()
             }
+            android.util.Log.i("StorageReclaim",
+                "stage=post_checkpoint decision=rewrite_requested dbLogicalBytes=$dbBytes freePageBytes=$freeBytes volumeAvailableBytes=$available")
             onStage(StorageMaintenancePhase.VACUUM)
             database.execSQL("VACUUM")
             onStage(StorageMaintenancePhase.FINAL_CHECKPOINT)
             checkpoint()
+            android.util.Log.i("StorageReclaim", "stage=post_rewrite_checkpoint decision=rewrite_finished")
+        } else {
+            android.util.Log.i("StorageReclaim", "stage=post_checkpoint decision=free_pages_below_threshold freePageBytes=$freeBytes")
         }
         withSnapshotWriteTransaction { finishStorageSweep(workspaceKey) }
         checkpoint()
@@ -837,6 +869,8 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
                     }
                     kotlinx.coroutines.yield()
                 }
+            } catch (failure: StorageMaintenanceInsufficientMemory) {
+                terminal = StorageMaintenanceState(StorageMaintenancePhase.INSUFFICIENT_MEMORY, progress = progress)
             } catch (failure: StorageMaintenanceInsufficientSpace) {
                 terminal = StorageMaintenanceState(StorageMaintenancePhase.INSUFFICIENT_SPACE, progress = progress)
             } catch (failure: android.database.sqlite.SQLiteFullException) {
@@ -864,7 +898,7 @@ internal enum class StorageMaintenancePhase(val running: Boolean) {
     IDLE(false), WAITING(true), HISTORY(true), CHECKPOINT(true), MEASURING(true),
     VACUUM(true), FINAL_CHECKPOINT(true), FINAL_MEASURE(true),
     DONE(false), NO_GAIN(false), BUSY(false), BLOCKED(false),
-    INSUFFICIENT_SPACE(false), FAILED(false)
+    INSUFFICIENT_SPACE(false), INSUFFICIENT_MEMORY(false), FAILED(false)
 }
 
 internal data class StorageMaintenanceResult(
@@ -885,6 +919,7 @@ internal data class StorageMaintenanceState(
     val progress: StorageSweepProgress? = null
 )
 
+internal class StorageMaintenanceInsufficientMemory : IllegalStateException("Insufficient memory for large history packing.")
 internal class StorageMaintenanceInsufficientSpace : IllegalStateException("Insufficient free space for safe SQLite compaction.")
 "####;
 

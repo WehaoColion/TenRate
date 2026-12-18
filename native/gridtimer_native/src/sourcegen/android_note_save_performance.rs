@@ -34,14 +34,6 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         }
         EDITOR => {
             // Keep plain caret scrolling in one cancellable, exact-layout effect.
-            replace_once(&mut source, r####"                                requestEditorBodyVisible(
-                                    throttleMillis = 160L,
-                                    keyboardAware = imeBottomPx > 0
-                                )
-                            },
-                            onTextLayout"####, r####"                                // The layout-owned effect below handles caret visibility.
-                            },
-                            onTextLayout"####)?;
             replace_once(&mut source, r####"                                    bodyFieldFocused = it.isFocused
                                     if (it.isFocused) {
                                         requestEditorBodyVisible(keyboardAware = true)
@@ -98,22 +90,6 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         // No detached scroll coroutine or delayed repeat for the plain editor.
         runCatching { editorBodyBringIntoViewRequester.bringIntoView(target) }
             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }"####)?;
-            // As in the knowledge source editor, preserve literal authored input
-            // instead of inviting keyboard autocorrection on a paragraph commit.
-            replace_once(&mut source,
-                "                            value = bodyFieldValue,\n                            onValueChange = { updated ->",
-                "                            value = bodyFieldValue,\n                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),\n                            onValueChange = { updated ->")?;
-            // Keep undo's previous snapshot, then publish the exact TextFieldValue
-            // before scheduling the journal. Selection/composition-only updates
-            // do not create an undo entry or an unnecessary storage request.
-            replace_once(&mut source, r####"                                    if (safeValue.text != previous.text) {
-                                        pushUndoSnapshot()
-                                        journalLatestDraft(plainBodyOverride = safeValue.text)
-                                    }
-                                    bodyFieldValue = safeValue"####, r####"                                    val textChanged = safeValue.text != previous.text
-                                    if (textChanged) pushUndoSnapshot()
-                                    bodyFieldValue = safeValue
-                                    if (textChanged) journalLatestDraft(plainBodyOverride = safeValue.text)"####)?;
             // rememberUpdatedState of a materialized value can lag a final IME
             // event when disposal precedes the next recomposition. Read the
             // authoritative editor state at disposal rather than a cached value.

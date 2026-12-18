@@ -132,6 +132,73 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
 
+class NoteDraftJournalWriteReceiptTest {
+    @Test fun writtenDraftIsReadBackWithExactUtf8Bytes() {
+        val target = java.io.File.createTempFile("note-draft", ".json")
+        try {
+            val content = "{\"draft\":\"便签🙂\\r\\n\\u0000" + "资料".repeat(10_000) + "\"}"
+            val prepared = content.toByteArray(Charsets.UTF_8)
+            target.writeBytes(prepared)
+            assertEquals(content, readBackNoteDraftJournalWrite(target, prepared))
+            val different = prepared.copyOf()
+            different[32 * 1024] = (different[32 * 1024].toInt() xor 1).toByte()
+            target.writeBytes(different)
+            assertTrue(runCatching { readBackNoteDraftJournalWrite(target, prepared) }.isFailure)
+            assertArrayEquals(different, target.readBytes())
+        } finally {
+            target.delete()
+        }
+    }
+
+    @Test fun differentAndIncompleteReadbacksLeaveTheObservedFileUntouched() {
+        val target = java.io.File.createTempFile("note-draft", ".json")
+        try {
+            val prepared = "{\"draft\":\"new\"}".toByteArray(Charsets.UTF_8)
+            val previous = "{\"draft\":\"old\"}".toByteArray(Charsets.UTF_8)
+            assertEquals(prepared.size, previous.size)
+            for (observed in listOf(previous, prepared.copyOf(prepared.size - 1), prepared + 0.toByte())) {
+                target.writeBytes(observed)
+                assertTrue(runCatching { readBackNoteDraftJournalWrite(target, prepared) }.isFailure)
+                assertArrayEquals(observed, target.readBytes())
+            }
+        } finally {
+            target.delete()
+        }
+    }
+}
+
+class SnapshotStorageDigestTest {
+    @Test fun digestMatchesIndependentUtf8ProtocolVectors() {
+        val raw = "{\"schemaVersion\":15,\"notes\":[{\"text\":\"知识🙂é\\r\\n\\u0000\"}]}"
+        val owner = "访客/资料-é🙂"
+        val digests = SnapshotStorageDigests
+        // Independently hashed UTF-8 bytes: envelope prefix ends in a literal NUL;
+        // the quoted JSON retains its literal backslash escape bytes.
+        assertEquals("fcf54f7daaf08ef961aaf3d9f5e5b6a2f78fe945e0c9894872078303d105e7c5", digests.payload(raw))
+        assertEquals(
+            "84aa347812618e406aeebf16123648045b371746b08c85529becafc1170d9768",
+            digests.envelope("snapshot_history", Long.MAX_VALUE.toString(), owner,
+                15, Long.MAX_VALUE - 1, Int.MAX_VALUE, raw, 1_700_000_000_000L)
+        )
+    }
+
+    @Test fun streamedEnvelopeMatchesLegacyBytesAcrossUtf16Boundaries() {
+        val high = '\uD83D'
+        val low = '\uDE42'
+        val owner = "账户$high"
+        for (raw in listOf("", "$low 末尾$high", "\u0000\r\n\t🙂e\u0301", "保存资料正文".repeat(10_000))) {
+            val canonical = listOf("gridtimer-snapshot-envelope-v1", "current_snapshot", owner, owner,
+                "15", "42", "1", "99", raw).joinToString("\u0000")
+            assertEquals(legacyDigest(raw), SnapshotStorageDigests.payload(raw))
+            assertEquals(legacyDigest(canonical),
+                SnapshotStorageDigests.envelope("current_snapshot", owner, owner, 15, 42, 1, raw, 99))
+        }
+    }
+
+    private fun legacyDigest(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
 class TenfoldEditingTest {
 
     @Test fun hardwareBackDismissesOnlyOneKeyboardWithoutInterceptingComposition() {
@@ -168,6 +235,116 @@ class TenfoldEditingTest {
         assertNull(edit(value = '9'.code))
         assertNull(edit(keyCode = android.view.KeyEvent.KEYCODE_A, value = 'a'.code))
         assertNull(edit(selection.copy(composition = TextRange(1, 3))))
+        val firstEnter = requireNotNull(edit(TextFieldValue(""),
+            keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
+        val secondEnter = requireNotNull(edit(firstEnter,
+            keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
+        val thirdEnter = requireNotNull(edit(secondEnter,
+            keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
+        assertEquals("\n\n\n", thirdEnter.text)
+        assertEquals(TextRange(3), thirdEnter.selection)
+        assertNull(edit(TextFieldValue(""), virtual = false,
+            keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
+        assertNull(edit(TextFieldValue(""), soft = true,
+            keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
+    }
+
+    @Test fun pendingStickyEnterIgnoresOnlyTheSameProcessorResultBeforeProjection() {
+        val prefix = "1".repeat(206)
+        val composed = TextFieldValue(prefix, TextRange(206))
+        val processor = androidx.compose.ui.text.input.EditProcessor()
+        processor.reset(composed, null)
+        val frame = StickyEnterFrame()
+        val digit = processor.apply(listOf(androidx.compose.ui.text.input.CommitTextCommand("0", 1)))
+        assertTrue(frame.acceptFieldEdit(composed, digit))
+        val entered = TextFieldValue(digit.text + "\n", TextRange(208))
+        frame.appliedEnter(digit, entered)
+        val echo = processor.apply(listOf(androidx.compose.ui.text.input.FinishComposingTextCommand()))
+        // BasicTextField compares with the last composed value, not the newer app value.
+        assertNotEquals(composed, echo)
+        assertEquals(digit, echo)
+        assertFalse(frame.acceptFieldEdit(entered, echo))
+        val repeated = TextFieldValue(entered.text + "\n", TextRange(209))
+        frame.appliedEnter(entered, repeated)
+        assertFalse(frame.acceptFieldEdit(repeated, echo))
+        processor.reset(entered, null)
+        val deleted = processor.apply(listOf(androidx.compose.ui.text.input.DeleteSurroundingTextCommand(1, 0)))
+        assertEquals(echo, deleted)
+        assertTrue(StickyEnterFrame().acceptFieldEdit(entered, deleted))
+    }
+
+    @Test fun earlierPhysicalDigitCanReachTheProcessorAfterTheEighthEnter() {
+        val prefix = (1..5).joinToString("") { row ->
+            "0$row" + "12345678909876543210".repeat(2).drop(2) + "\n".repeat(listOf(1,2,3,1,1)[row - 1])
+        }.dropLast(2)
+        assertEquals(206, prefix.length)
+        val base = TextFieldValue(prefix, TextRange(206))
+        val entered = TextFieldValue(prefix + "\n", TextRange(207))
+        val processor = androidx.compose.ui.text.input.EditProcessor()
+        processor.reset(base, null)
+        val frame = StickyEnterFrame()
+        frame.observeDigit(base, '0'.code, 4, 10L)
+        frame.appliedEnter(base, entered)
+        assertFalse(frame.acceptFieldEdit(entered, base.copy()))
+        val digit = processor.apply(listOf(androidx.compose.ui.text.input.CommitTextCommand("0", 1)))
+        assertEquals(207, digit.text.length)
+        val ordered = requireNotNull(frame.lateDigit(entered, digit, 100L))
+        assertEquals(TextFieldValue(prefix + "0\n", TextRange(208)), ordered)
+        frame.appliedEnter(digit, ordered)
+        assertFalse(frame.acceptFieldEdit(ordered, digit.copy()))
+        processor.reset(ordered, null)
+        val deleted = processor.apply(listOf(androidx.compose.ui.text.input.DeleteSurroundingTextCommand(1, 0)))
+        assertEquals(digit, deleted)
+        assertTrue(StickyEnterFrame().acceptFieldEdit(ordered, deleted))
+        frame.observeDigit(ordered, -1, 4, 90L) // physical Backspace before recomposition
+        assertTrue(frame.acceptFieldEdit(ordered, deleted))
+    }
+
+    @Test fun delayedDigitRequiresTheExactFrameKeyTailAndUnchangedPrefix() {
+        val base = TextFieldValue("甲🙂", TextRange(3))
+        val entered = TextFieldValue("甲🙂\n", TextRange(4))
+        val digit = TextFieldValue("甲🙂0", TextRange(4))
+        fun pending(key: Int = '0'.code) = StickyEnterFrame().also {
+            it.observeDigit(base, key, 4, 10L)
+            it.appliedEnter(base, entered)
+        }
+        assertNull(pending(-1).lateDigit(entered, digit, 100L))
+        assertNull(pending('1'.code).lateDigit(entered, digit, 100L))
+        assertNull(pending().lateDigit(entered.copy(), digit, 100L))
+        assertNull(pending().lateDigit(entered, digit.copy(composition = TextRange(3, 4)), 100L))
+        assertNull(pending().lateDigit(entered, digit.copy(selection = TextRange(3)), 100L))
+        assertNull(pending().lateDigit(entered, digit.copy(selection = TextRange(4, 3)), 100L))
+        assertNull(pending().lateDigit(entered, TextFieldValue("乙🙂0", TextRange(4)), 100L))
+        assertNull(pending().apply { cancelKey() }.lateDigit(entered, digit, 100L))
+        assertNull(pending().apply { observeDigit(entered, -1, 4, 90L) }.lateDigit(entered, digit, 100L))
+        assertNull(pending().lateDigit(entered, digit, 511L))
+        assertNull(pending().apply { checkEnter(5, 100L) }.lateDigit(entered, digit, 100L))
+        assertNull(pending().apply { checkEnter(4, 9L) }.lateDigit(entered, digit, 100L))
+        val ambiguous = StickyEnterFrame()
+        repeat(3) { ambiguous.observeDigit(base, '0'.code, 4, 10L) }
+        ambiguous.appliedEnter(base, entered)
+        assertNull(ambiguous.lateDigit(entered, digit, 100L))
+        assertTrue(ambiguous.acceptFieldEdit(entered, digit))
+        val repeated = TextFieldValue("甲🙂\n\n", TextRange(5))
+        val frame = pending()
+        frame.appliedEnter(entered, repeated)
+        assertEquals(TextFieldValue("甲🙂0\n\n", TextRange(6)), frame.lateDigit(repeated, digit, 100L))
+    }
+
+    @Test fun stickyEnterPreservesDistinctEditsCompositionSelectionAndInterveningChanges() {
+        val digit = TextFieldValue("甲🙂0", TextRange(4))
+        val entered = TextFieldValue(digit.text + "\n", TextRange(5))
+        fun pending(before: TextFieldValue = digit) = StickyEnterFrame().also {
+            assertTrue(it.acceptFieldEdit(TextFieldValue(""), before))
+            it.appliedEnter(before, entered)
+        }
+        assertTrue(pending().acceptFieldEdit(entered, digit.copy(selection = TextRange(0))))
+        assertTrue(pending().acceptFieldEdit(entered, digit.copy(composition = TextRange(0, 1))))
+        assertTrue(pending().acceptFieldEdit(entered, TextFieldValue("甲🙂1", TextRange(4))))
+        assertTrue(pending().acceptFieldEdit(entered.copy(selection = TextRange(0)), digit))
+        val selected = digit.copy(selection = TextRange(3, 1))
+        assertTrue(pending(selected).acceptFieldEdit(entered, selected))
+        assertTrue(StickyEnterFrame().acceptFieldEdit(entered, digit))
     }
 
     @Test fun onlyAnOpaqueSettledNotebookCanCoverTheHomeBackdrop() {

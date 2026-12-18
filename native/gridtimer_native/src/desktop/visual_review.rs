@@ -1,7 +1,7 @@
 // Record the native PNG export terminal receipt before navigating to another scene.
 // v2.22.48 - Inspect timer records, archive navigation and Android risk labels.
 // v2.22.47 - Inspect Android parity pages and render PNG exports in a real native window.
-// Opt-in visual inspection only; this is not a pixel snapshot assertion.
+// Test-only: bind each finance capture to the active route and rendered body.
 // 2026-11-16: Optional real-window Chinese-caption video frames and native mouse event receipts.
 
 fn parity_visual_finance_profile() -> Value {
@@ -22,11 +22,99 @@ fn parity_visual_finance_profile() -> Value {
     }})
 }
 
+// Evidence for the current routes, not the legacy overview page index.
+// These markers are body labels; seeing the navigation text alone is not enough.
+const FINANCE_VISUAL_SCENES: [(&str, usize, Option<DesktopFinanceRiskPage>, &str); 6] = [
+    (
+        "finance_risk_overview",
+        5,
+        Some(DesktopFinanceRiskPage::Overview),
+        "已录净现金流",
+    ),
+    (
+        "finance_risk_review",
+        5,
+        Some(DesktopFinanceRiskPage::Review),
+        "已录事实",
+    ),
+    (
+        "finance_risk_forecast",
+        5,
+        Some(DesktopFinanceRiskPage::Forecast),
+        "经核对的判断",
+    ),
+    ("finance_daily_records", 0, None, "＋ 添加收入"),
+    ("finance_monthly_assets", 1, None, "＋ 添加资产"),
+    ("finance_quarter_summary", 3, None, "第3季度"),
+];
+
+fn select_finance_visual_scene(client: &mut TimerWindowsClient, scene: &str) {
+    let &(_, tab, risk_page, _) = FINANCE_VISUAL_SCENES
+        .iter()
+        .find(|entry| entry.0 == scene)
+        .expect("known finance evidence scene");
+    client.switch_tab(AppTab::Finance);
+    let scope = desktop_finance_review_scope(&client.state_path, &client.sync);
+    let workbench = &mut client.finance_workbench;
+    workbench.tab = tab;
+    workbench.day_key = "2026-09-15".into();
+    workbench.month_key = "2026-09".into();
+    workbench.period_year = "2026".into();
+    workbench.quarter = 3;
+    if let Some(page) = risk_page {
+        workbench.overview.month = "2026-09".into();
+        workbench.risk_route.reconcile(scope, "2026-09");
+        workbench.risk_route.page = page;
+    }
+}
+
+// Read the actual paint list before requesting this frame's screenshot.
+// Neither the tab strip nor a video caption is evidence of the page body.
+fn finance_frame_receipt(ctx: &egui::Context, client: &TimerWindowsClient, scene: &str) -> Value {
+    let &(_, tab, page, label) = FINANCE_VISUAL_SCENES.iter().find(|s| s.0 == scene).unwrap();
+    let workbench = &client.finance_workbench;
+    assert!(client.tab == AppTab::Finance);
+    assert_eq!(workbench.tab, tab, "{scene}: wrong workbench tab");
+    if let Some(page) = page {
+        assert_eq!(workbench.risk_route.page, page, "{scene}: wrong risk route");
+        assert_eq!(workbench.risk_route.month, "2026-09");
+    }
+    let screen = ctx.screen_rect();
+    ctx.graphics(|graphics| {
+        let body = graphics.get(egui::LayerId::background()).expect("workspace layer");
+        for (other, _, _, marker) in FINANCE_VISUAL_SCENES {
+            let visible = body.all_entries().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == marker => shape.clip_rect
+                    .intersect(screen).contains(text.visual_bounding_rect().center()),
+                _ => false,
+            });
+            assert_eq!(visible, scene == other, "{scene}: unexpected body marker {marker}");
+        }
+    });
+    json!({"scene": scene, "tab": workbench.tab, "frame": ctx.frame_nr(), "label": label,
+           "page": page.map(|_| format!("{:?}", workbench.risk_route.page))})
+}
+
+fn bind_finance_png(rows: &mut [Value], scene: &str, bytes: &[u8], pixels: &[u8]) {
+    let (row, previous) = rows.split_last_mut().expect("missing finance frame receipt");
+    assert_eq!(row["scene"], scene, "screenshot returned for another scene");
+    assert!(row["pixelSha256"].is_null(), "repeated screenshot event for {scene}");
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .unwrap().into_rgba8();
+    assert!(image.as_raw().as_slice() == pixels, "{scene}: saved pixels differ from GUI");
+    let hash = format!("{:x}", Sha256::digest(pixels));
+    assert!(!previous.iter().any(|r| r["pixelSha256"] == hash), "duplicate finance view: {scene}");
+    row["pixelSha256"] = json!(hash);
+    row["pngSha256"] = json!(format!("{:x}", Sha256::digest(bytes)));
+    row["size"] = json!(image.dimensions());
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 #[ignore = "opens a native window for visual review"]
 fn native_window_visual_review() {
     use winit::platform::windows::EventLoopBuilderExtWindows;
+    parity_finance_visual_scenes_show_current_route_content_without_changing_data();
     let output = PathBuf::from(
         std::env::var_os("TIMER_VISUAL_REVIEW_DIR").expect("review output directory"),
     );
@@ -64,9 +152,7 @@ fn native_window_visual_review() {
         slot["note"] = json!(note);
         slot["accumulatedMillis"] = json!(elapsed);
     }
-    if std::env::var_os("TIMER_VISUAL_FINANCE_DATA").is_some() {
-        state["financeProfile"] = parity_visual_finance_profile();
-    }
+    state["financeProfile"] = parity_visual_finance_profile();
     let raw = app_data::sanitize_app_data_json(&state.to_string(), now).unwrap();
     let mut client = test_client_for_account_scope(&profile, "visual-review", raw);
     client.sync.token.clear();
@@ -87,6 +173,7 @@ fn native_window_visual_review() {
         clicked_positions: usize,
         attempted_clicks: usize,
         last_click: Option<(egui::Pos2, usize)>,
+        finance_receipts: Vec<Value>,
     }
     #[cfg(target_os = "windows")]
     fn send_native_demo_click(ctx: &egui::Context, scene: &str) -> bool {
@@ -106,7 +193,11 @@ fn native_window_visual_review() {
             "knowledge_light" => (282.0, 84.0),
             "canvas_customer" => (551.0, 491.0),
             "finance_light" => (258.0, 151.0),
-            "finance_cockpit" => (331.0, 151.0),
+            "finance_daily_records" => {
+                let pos = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("finance_tab", 0usize))))
+                    .expect("daily records tab").center();
+                (pos.x, pos.y)
+            }
             "account_light" => (900.0, 136.0),
             _ => return false,
         };
@@ -159,12 +250,12 @@ fn native_window_visual_review() {
             "finance_compact" => "风控：紧凑窗口",
             "finance_minimum" => "风控：最小窗口",
             "account_oled" => "我的：深黑主题",
-            "finance_cockpit" => "风控：总览",
-            "finance_budgets" => "风控：预算",
-            "finance_forecast" => "风控：预测",
-            "finance_health" => "风控：健康评估",
-            "finance_snapshot" => "风控：财务快照",
-            "finance_trend" => "风控：趋势",
+            "finance_risk_overview" => "风控：总览",
+            "finance_risk_review" => "风控：核对所选月份",
+            "finance_risk_forecast" => "风控：预测与依据",
+            "finance_daily_records" => "风控：每日收支",
+            "finance_monthly_assets" => "风控：月度资产",
+            "finance_quarter_summary" => "风控：季度汇总",
             _ => "十倍率 Windows 客户端",
         }
     }
@@ -202,12 +293,12 @@ fn native_window_visual_review() {
         ("finance_compact", AppTab::Finance, 1, 760.0, 560.0),
         ("finance_minimum", AppTab::Finance, 1, 760.0, 480.0),
         ("account_oled", AppTab::My, 3, 1000.0, 720.0),
-        ("finance_cockpit", AppTab::Finance, 1, 1240.0, 800.0),
-        ("finance_budgets", AppTab::Finance, 1, 1240.0, 800.0),
-        ("finance_forecast", AppTab::Finance, 1, 1240.0, 800.0),
-        ("finance_health", AppTab::Finance, 1, 1240.0, 800.0),
-        ("finance_snapshot", AppTab::Finance, 1, 1240.0, 800.0),
-        ("finance_trend", AppTab::Finance, 1, 760.0, 560.0),
+        (FINANCE_VISUAL_SCENES[0].0, AppTab::Finance, 1, 1240.0, 800.0),
+        (FINANCE_VISUAL_SCENES[1].0, AppTab::Finance, 1, 1240.0, 800.0),
+        (FINANCE_VISUAL_SCENES[2].0, AppTab::Finance, 1, 1240.0, 800.0),
+        (FINANCE_VISUAL_SCENES[3].0, AppTab::Finance, 1, 1240.0, 800.0),
+        (FINANCE_VISUAL_SCENES[4].0, AppTab::Finance, 1, 1240.0, 800.0),
+        (FINANCE_VISUAL_SCENES[5].0, AppTab::Finance, 1, 760.0, 560.0),
     ];
     impl ReviewApp {
         fn poll_export_evidence(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
@@ -238,6 +329,13 @@ fn native_window_visual_review() {
                 if self.export_outcome.is_none() {
                     fs::write(self.output.join("export_status.json"), json!({"status":self.client.status,"terminal_receipt_missing":true}).to_string()).unwrap();
                 }
+                assert_eq!(self.finance_receipts.len(), FINANCE_VISUAL_SCENES.len());
+                for (row, (scene, _, _, _)) in self.finance_receipts.iter().zip(FINANCE_VISUAL_SCENES) {
+                    assert_eq!(row["scene"], scene);
+                    assert!(row["pngSha256"].is_string());
+                }
+                fs::write(self.output.join("finance_routes.json"),
+                    serde_json::to_vec_pretty(&self.finance_receipts).unwrap()).unwrap();
                 if self.video_dir.is_some() {
                     fs::write(self.output.join("video_receipts.json"), json!({
                         "videoMode": true,
@@ -288,14 +386,19 @@ fn native_window_visual_review() {
                         self.video_index += 1;
                         if self.frames < 12 { continue; }
                     }
+                    let scene = SCENES[self.scene].0;
+                    let path = self.output.join(format!("{scene}.png"));
                     image::save_buffer(
-                        self.output.join(format!("{}.png", SCENES[self.scene].0)),
+                        &path,
                         &pixels,
                         captured.width() as u32,
                         captured.height() as u32,
                         image::ColorType::Rgba8,
                     )
                     .unwrap();
+                    if FINANCE_VISUAL_SCENES.iter().any(|s| s.0 == scene) {
+                        bind_finance_png(&mut self.finance_receipts, scene, &fs::read(path).unwrap(), &pixels);
+                    }
                     if self.video_dir.is_some() {
                         println!("WINDOWS_VIDEO_PROGRESS scene={} frames={} clicks={}",
                             SCENES[self.scene].0, self.video_index, self.clicked_positions);
@@ -443,22 +546,9 @@ fn native_window_visual_review() {
                         }
                     }
                 }
-                if let Some(page) = [
-                    "finance_cockpit",
-                    "finance_budgets",
-                    "finance_forecast",
-                    "finance_health",
-                    "finance_snapshot",
-                    "finance_trend",
-                ]
-                .iter()
-                .position(|name| *name == SCENES[self.scene].0)
-                {
-                    self.client.finance_workbench.tab = 5;
-                    self.client.finance_workbench.overview.page = page;
-                    self.client.finance_workbench.overview.date = "2026-09-15".into();
-                    self.client.finance_workbench.overview.month = "2026-09".into();
-                    self.client.finance_workbench.overview.year = "2026".into();
+                let scene = SCENES[self.scene].0;
+                if FINANCE_VISUAL_SCENES.iter().any(|entry| entry.0 == scene) {
+                    select_finance_visual_scene(&mut self.client, scene);
                 }
             }
             self.poll_export_evidence(ctx, frame);
@@ -479,6 +569,13 @@ fn native_window_visual_review() {
                 }
             }
             self.client.ui_workspace(ctx);
+            let scene = SCENES[self.scene].0;
+            let capture_frame = if self.video_dir.is_some() { 12 } else { 8 };
+            if self.frames + 1 == capture_frame
+                && FINANCE_VISUAL_SCENES.iter().any(|s| s.0 == scene)
+            {
+                self.finance_receipts.push(finance_frame_receipt(ctx, &self.client, scene));
+            }
             if self.video_dir.is_some() {
                 let screen = ctx.screen_rect();
                 let painter = ctx.layer_painter(egui::LayerId::new(
@@ -535,6 +632,7 @@ fn native_window_visual_review() {
                 clicked_positions: 0,
                 attempted_clicks: 0,
                 last_click: None,
+                finance_receipts: Vec::new(),
             })
         }),
     )
@@ -542,6 +640,7 @@ fn native_window_visual_review() {
     assert!(SCENES
         .iter()
         .all(|s| expected_output.join(format!("{}.png", s.0)).is_file()));
+    assert!(expected_output.join("finance_routes.json").is_file());
     let exported = image::open(expected_output.join("note_export.png"))
         .unwrap_or_else(|error| panic!("native WebView PNG export must decode: {error}; terminal receipt: {}",
             fs::read_to_string(expected_output.join("export_status.json")).unwrap_or_else(|e|e.to_string())));

@@ -5,13 +5,26 @@ use std::{path::Path, thread::sleep, time::{Duration, Instant}};
 // after sys.boot_completed. Require a responsive home screen before starting
 // the measured application. Never dismiss an application ANR.
 pub fn await_home(root: &Path) -> Result<(), String> {
+    await_home_observing_wait(root, |_, _, _| {})
+}
+
+// Observe the existing Wait command; do not add an ADB call, change its
+// outcome, or claim that an acknowledged input command reached the dialog.
+pub(super) fn await_home_observing_wait(
+    root: &Path, mut observe: impl FnMut(Duration, Duration, bool),
+) -> Result<(), String> {
     cmd(&["shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
         "-c", "android.intent.category.HOME"])?;
     let started = Instant::now();
     let mut ready = 0;
     while started.elapsed() < Duration::from_secs(90) {
         let xml = dump()?;
-        if android_launcher_overlay::wait_once(root, &xml, cmd)? {
+        if android_launcher_overlay::wait_once(root, &xml, |args| {
+            let sent = started.elapsed();
+            let result = cmd(args);
+            observe(sent, started.elapsed(), result.is_ok());
+            result
+        })? {
             ready = 0;
             continue;
         }

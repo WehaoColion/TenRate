@@ -43,6 +43,55 @@ fn only_apk(folder: &Path) -> Result<PathBuf, String> {
     Ok(files.remove(0))
 }
 
+fn api(path: &str, fields: &str) -> Result<String, String> {
+    let output = Command::new("gh").args(["api", path, "--jq", fields])
+        .output().map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!("Cannot verify {path}: {}", String::from_utf8_lossy(&output.stderr)));
+    }
+    String::from_utf8(output.stdout).map_err(|e| e.to_string())
+}
+
+// The Android workflow runs on push. Windows runs independently on the PR.
+// Only the latest execution for this exact head can authorize publication.
+fn windows_run(commit: &str, record: &str) -> Result<u64, String> {
+    let fields: Vec<_> = record.trim().split('\t').collect();
+    match fields.as_slice() {
+        [id, sha, "completed", "success"] if *sha == commit =>
+            id.parse().map_err(|_| "Invalid Windows run id".into()),
+        _ => Err(format!("No successful Windows PR run for {commit}. Check Windows parity before retrying publication.")),
+    }
+}
+
+// A PR run's head_sha alone does not identify the checkout used by the runner.
+fn require_windows_steps(commit: &str, steps: &str) -> Result<(), String> {
+    let proof = format!("Verify Windows checkout {commit}");
+    let mut passed = steps.lines();
+    for step in [proof.as_str(), "Launch real Windows GUI and inspect captures",
+        "Upload native Windows GUI screenshots", "Test Windows client", "Test shared core"] {
+        if !passed.any(|line| line == step) {
+            return Err(format!("Missing or out-of-order Windows verification: {step}"));
+        }
+    }
+    Ok(())
+}
+
+fn require_windows(repo: &str, commit: &str) -> Result<(), String> {
+    let root = format!("repos/{repo}/actions");
+    let run = windows_run(commit, &api(
+        &format!("{root}/workflows/windows-parity.yml/runs?event=pull_request&head_sha={commit}&per_page=1"),
+        r#".workflow_runs[] | select(.event == "pull_request" and .path == ".github/workflows/windows-parity.yml" and .repository.id != null and .head_repository.id == .repository.id) | [.id, .head_sha, .status, .conclusion] | @tsv"#,
+    )?)?;
+    let steps = api(&format!("{root}/runs/{run}/jobs?filter=latest&per_page=100"),
+        r#"[.jobs[] | select(.name == "Desktop build and regression")] | select(length == 1) | .[0] | select(.status == "completed" and .conclusion == "success") | .steps[] | select(.conclusion == "success") | .name"#)?;
+    require_windows_steps(commit, &steps)?;
+    let artifact = api(&format!("{root}/runs/{run}/artifacts?per_page=100"),
+        &format!(r#".artifacts[] | select(.name == "TenRate-Windows-native-visual" and .expired == false and .size_in_bytes > 0 and .workflow_run.id == {run} and .workflow_run.head_sha == "{commit}") | .id"#))?;
+    artifact.trim().parse::<u64>().map_err(|_| format!("Missing or ambiguous Windows captures for run {run}"))?;
+    println!("Verified Windows native checks for {commit} at https://github.com/{repo}/actions/runs/{run}");
+    Ok(())
+}
+
 fn publish() -> Result<(), String> {
     let repo = env::var("GITHUB_REPOSITORY").map_err(|e| e.to_string())?;
     let commit = env::var("GITHUB_SHA").map_err(|e| e.to_string())?;
@@ -66,6 +115,7 @@ fn publish() -> Result<(), String> {
     let expected = checksum_text.split_whitespace().collect::<Vec<_>>();
     if expected != [digest, filename] { return Err("APK checksum mismatch".into()); }
 
+    require_windows(&repo, &commit)?;
     let tag = ANDROID_RELEASE.candidate_tag(&commit)?;
     let old = gh(&repo, &["release", "view", &tag, "--json", "tagName"])?;
     if old.status.success() {
@@ -84,7 +134,7 @@ fn publish() -> Result<(), String> {
         let err = format!("{}{}", String::from_utf8_lossy(&old.stdout), String::from_utf8_lossy(&old.stderr));
         if !err.to_lowercase().contains("not found") { return Err(err); }
         let title = format!("Android {version} candidate {}", &commit[..12]);
-        let notes = format!("Signed candidate APK from commit {commit}. SHA256: {digest}. Emulator acceptance is independently reported in the build workflow.");
+        let notes = format!("Signed candidate APK from commit {commit}. SHA256: {digest}. The required emulator jobs passed for this build. See the workflow for coverage.");
         checked(&repo, &[
             "release", "create", &tag,
             apk.to_str().ok_or("non-UTF-8 apk path")?,
@@ -96,12 +146,37 @@ fn publish() -> Result<(), String> {
     // The API endpoint itself identifies the repository. Do not reuse the
     // release CLI wrapper, whose --repo option is not an option of gh api.
     let reference = format!("repos/{repo}/git/ref/tags/{tag}");
-    let output = Command::new("gh").args(["api", &reference, "--jq", ".object.sha"])
-        .output().map_err(|error| error.to_string())?;
-    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != commit {
+    if api(&reference, ".object.sha")?.trim() != commit {
         return Err(format!("Candidate tag {tag} does not resolve to the exact build commit; never reuse or overwrite it"));
     }
     Ok(())
+}
+
+#[test]
+fn previous_green_run_and_unfinished_windows_checks_never_authorize_a_candidate() {
+    let previous = "e03618b1469b065ef5518a978d78fa432f5f3fc4";
+    let green = format!("49129782349\t{previous}\tcompleted\tsuccess\n");
+    assert_eq!(windows_run(previous, &green), Ok(49129782349));
+    assert!(windows_run("bc9a15231079188f2fd5d5804ab7b3eaab9f2204", &green).is_err());
+    for result in ["in_progress\t", "completed\tfailure", "completed\tskipped"] {
+        assert!(windows_run(previous, &format!("49129782349\t{previous}\t{result}")).is_err());
+    }
+    assert!(windows_run(previous, "").is_err());
+}
+
+#[test]
+fn checkout_proof_precedes_the_existing_windows_checks() {
+    let sha = "013624d165ebfaf6357a24b9b25576c939430337";
+    let merge = "b828b3413c8f6f48854282e335abce8741fbd7ef";
+    let checks = "Launch real Windows GUI and inspect captures\nUpload native Windows GUI screenshots\nTest Windows client\nTest shared core";
+    let proof = format!("Verify Windows checkout {sha}");
+    let complete = format!("{proof}\n{checks}");
+    assert!(require_windows_steps(sha, &complete).is_ok());
+    assert!(require_windows_steps(sha, &complete.replace(sha, merge)).is_err());
+    assert!(require_windows_steps(sha, &format!("{checks}\n{proof}")).is_err());
+    for step in complete.lines() {
+        assert!(require_windows_steps(sha, &complete.replace(step, "")).is_err());
+    }
 }
 
 fn main() {

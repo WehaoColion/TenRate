@@ -11,18 +11,24 @@ const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
 #[allow(dead_code)]
 #[path = "../native/gridtimer_native/src/android_release_identity.rs"]
 mod android_release_identity;
+mod android_directory_bursts;
 mod android_directory_evidence;
+mod android_knowledge_motion_replay;
 use android_release_identity::installed_version;
 use android_directory_evidence::prove_directory;
-const FOLDER: &str = "KnowledgeDesignFolder";
-const PARENT_PAGE: &str = "MotionParentPage";
-const CHILD_PAGE: &str = "MotionChildPage";
+use android_knowledge_motion_replay::{ImeStableMarker, FOLDER};
+const PARENT_PAGE: &str = ImeStableMarker::new("7319468205370614").as_str();
+const CHILD_PAGE: &str = ImeStableMarker::new("862753190426581").as_str();
 
 #[derive(Clone)]
 struct Node {
     label: String,
     description: String,
     class_name: String,
+    in_app: bool,
+    enabled: bool,
+    clickable: bool,
+    focused: bool,
     bounds: [i32; 4],
 }
 
@@ -54,6 +60,10 @@ fn elements(xml: &str) -> Vec<Node> {
             label: attr(head, "text"),
             description: attr(head, "content-desc"),
             class_name: attr(head, "class"),
+            in_app: attr(head, "package") == PACKAGE,
+            enabled: attr(head, "enabled") == "true",
+            clickable: attr(head, "clickable") == "true",
+            focused: attr(head, "focused") == "true",
             bounds: [bounds[0], bounds[1], bounds[2], bounds[3]],
         })
     }).collect()
@@ -119,7 +129,7 @@ fn directory(root: &Path) -> Result<(), String> {
     for step in 0..13 {
         clear_system_dialog(root)?;
         let view = dump()?;
-        if prove_directory(&view, None) {
+        if root_directory(&view) {
             capture(root, "02_directory");
             return Ok(());
         }
@@ -132,38 +142,115 @@ fn directory(root: &Path) -> Result<(), String> {
     capture(root, "02_directory_not_found");
     Err("Could not reach the Android knowledge hierarchy and its create actions".into())
 }
+const CONFIRM: &[&str] = &["确定", "OK", "Confirm"];
+const NEW_CHILD: &[&str] = &["新建子页面或子文件夹", "New subpage or subfolder", "新建 ▾", "New ▾"];
+
+fn app_nodes(xml: &str) -> Vec<Node> {
+    elements(xml).into_iter().filter(|node| {
+        node.in_app && node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1]
+    }).collect()
+}
+
+fn unique(nodes: &[Node], matches: impl Fn(&Node) -> bool) -> Option<&Node> {
+    let mut hits = nodes.iter().filter(|node| matches(node));
+    let hit = hits.next()?;
+    hits.next().is_none().then_some(hit)
+}
+
+fn has_label(node: &Node, labels: &[&str]) -> bool {
+    labels.contains(&node.label.as_str()) || labels.contains(&node.description.as_str())
+}
+
+fn name_dialog(nodes: &[Node], folder: bool) -> Option<(&Node, &Node)> {
+    let headings = if folder { ["新建文件夹", "New folder"] } else { ["新建页面", "New page"] };
+    unique(nodes, |n| has_label(n, &headings))?;
+    unique(nodes, |n| has_label(n, &["取消", "Cancel"]))?;
+    let label = unique(nodes, |n| has_label(n, CONFIRM))?;
+    let field = unique(nodes, |n| n.class_name.ends_with("EditText"))?;
+    (field.enabled && field.bounds[2] - field.bounds[0] > 60).then_some((field, label))
+}
+
+fn ready_confirmation<'a>(nodes: &'a [Node], folder: bool, title: &str) -> Result<&'a Node, String> {
+    let (field, label) = name_dialog(nodes, folder).ok_or("Lost the unique name dialog before confirmation")?;
+    if !field.focused || field.label != title || title.is_empty() {
+        return Err(format!("Expected focused title {title:?}, got {:?} (focused={}); not submitting",
+            field.label, field.focused));
+    }
+    // The label itself is enabled even when the surrounding Compose button is disabled.
+    let [l, t, r, b] = label.bounds;
+    let button = unique(nodes, |n| n.clickable && n.bounds[0] <= l && n.bounds[1] <= t
+        && n.bounds[2] >= r && n.bounds[3] >= b).ok_or("Missing or ambiguous confirmation button")?;
+    if !button.enabled || !label.enabled { return Err("Confirmation button disabled".into()); }
+    Ok(label)
+}
+
+// Store exactly the hierarchy used for the decision, not a second, later dump.
+fn evidence_view(root: &Path, evidence: &str) -> Result<String, String> {
+    let xml = dump()?;
+    fs::write(root.join(format!("{evidence}.xml")), &xml).map_err(|e| e.to_string())?;
+    capture_motion_frame(root, evidence);
+    Ok(xml)
+}
+
+fn submit_name(root: &Path, title: &str, folder: bool, evidence: &str) -> Result<(), String> {
+    let opened = app_nodes(&evidence_view(root, evidence)?);
+    let (field, _) = name_dialog(&opened, folder).ok_or("Expected the active create dialog")?;
+    if !field.label.is_empty() { return Err("Create field is not empty".into()); }
+    tap(field)?;
+    let focused = app_nodes(&dump()?);
+    let (field, _) = name_dialog(&focused, folder).ok_or("Lost the create dialog after tapping")?;
+    if !field.focused || !field.label.is_empty() {
+        return Err("Expected one empty, focused app name field before typing".into());
+    }
+    // Match the save probe's four-digit pacing. Never retry input or tap a
+    // suggestion: a Pinyin candidate can exist while the real EditText is empty.
+    for chunk in title.as_bytes().chunks(4) {
+        let digits = std::str::from_utf8(chunk).map_err(|e| e.to_string())?;
+        cmd(&["shell", "input", "text", digits])?;
+        sleep(Duration::from_millis(120));
+    }
+    let entered = app_nodes(&evidence_view(root, &format!("{evidence}_entered"))?);
+    tap(ready_confirmation(&entered, folder, title)?)
+}
+
 fn create_folder(root: &Path) -> Result<(), String> {
     if !tap_any(&["新建子文件夹", "New subfolder"])? {
         return Err("Create-folder action not visible".into());
     }
-    capture(root, "03_create_folder_dialog");
-    let field = elements(&dump()?).into_iter().find(|item| {
-        item.class_name.ends_with("EditText") && item.bounds[2] - item.bounds[0] > 60
-    }).ok_or("Folder name field not present")?;
-    tap(&field)?;
-    cmd(&["shell", "input", "text", FOLDER])?;
-    sleep(Duration::from_millis(400));
-    if !tap_any(&["确定", "OK", "Confirm"])? {
-        return Err("Folder confirmation action missing".into());
-    }
+    submit_name(root, FOLDER, true, "03_create_folder_dialog")?;
     sleep(Duration::from_secs(2));
-    let state = dump()?;
-    capture(root, "04_folder_created");
-    if !state.contains(FOLDER) {
-        return Err("Created folder title was not rendered by the real app".into());
+    let state = evidence_view(root, "04_folder_created")?;
+    if !prove_directory(&state, Some(FOLDER)) {
+        return Err("The real app did not open the newly named folder after confirmation".into());
     }
     if cmd(&["shell", "pidof", PACKAGE])?.trim().is_empty() {
         return Err("App exited after adding a knowledge folder".into());
     }
     Ok(())
 }
+
+fn root_directory(xml: &str) -> bool {
+    use android_directory_evidence::{identity_title, native_directory_identity};
+    let mut identities = native_directory_identity(xml);
+    prove_directory(xml, None) &&
+        matches!(identities.next().and_then(identity_title), Some("全部资料" | "All materials")) &&
+        identities.next().is_none()
+}
+
+fn folder_row(xml: &str) -> Option<Node> {
+    if !root_directory(xml) { return None; }
+    unique(&app_nodes(xml), |n| n.enabled && n.label == FOLDER).cloned()
+}
+
+fn active_editor(xml: &str, title: &str) -> bool {
+    let nodes = app_nodes(xml);
+    // An open naming dialog, breadcrumb or child row is not the active editor.
+    nodes.iter().any(|n| has_label(n, NEW_CHILD)) &&
+        unique(&nodes, |n| n.class_name.ends_with("EditText") && n.enabled && n.label == title).is_some()
+}
+
 fn title_editor_visible(title: &str) -> Result<bool, String> {
-    let xml = dump()?;
-    Ok(elements(&xml).iter().any(|node| {
-        node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1] &&
-            node.class_name.ends_with("EditText") &&
-            (node.label == title || node.description == title)
-    }))
+    Ok(active_editor(&dump()?, title))
 }
 fn wait_for_title_editor(title: &str, root: &Path, evidence: &str) -> Result<(), String> {
     for _ in 0..8 {
@@ -175,16 +262,7 @@ fn wait_for_title_editor(title: &str, root: &Path, evidence: &str) -> Result<(),
     Err(format!("Expected the active knowledge editor title field to be {title}"))
 }
 fn fill_create_page_dialog(root: &Path, title: &str, evidence: &str) -> Result<(), String> {
-    capture(root, evidence);
-    let field = elements(&dump()?).into_iter().find(|item| {
-        item.class_name.ends_with("EditText") && item.bounds[2] - item.bounds[0] > 60
-    }).ok_or("Knowledge page name field not present")?;
-    tap(&field)?;
-    cmd(&["shell", "input", "text", title])?;
-    sleep(Duration::from_millis(350));
-    if !tap_any(&["确定", "OK", "Confirm"])? {
-        return Err("Knowledge page confirmation action missing".into());
-    }
+    submit_name(root, title, false, evidence)?;
     sleep(Duration::from_millis(1_500));
     wait_for_title_editor(title, root, evidence)
 }
@@ -197,7 +275,7 @@ fn create_parent_page(root: &Path) -> Result<(), String> {
     Ok(())
 }
 fn create_child_page(root: &Path) -> Result<(), String> {
-    if !tap_any(&["新建子页面或子文件夹", "New subpage or subfolder", "新建 ▾", "New ▾"])? {
+    if !tap_any(NEW_CHILD)? {
         return Err("Parent editor child-page action not visible".into());
     }
     if !tap_any(&["子页面", "Subpage", "New subpage"])? {
@@ -210,7 +288,7 @@ fn create_child_page(root: &Path) -> Result<(), String> {
 fn nested_page_return_with_motion(root: &Path) -> Result<(), String> {
     cmd(&["shell", "input", "keyevent", "4"])?;
     sleep(Duration::from_millis(900));
-    if !prove_directory(&dump()?, None) {
+    if !root_directory(&dump()?) {
         return Err("Could not return from the new test folder to the root directory".into());
     }
     create_parent_page(root)?;
@@ -246,7 +324,7 @@ fn nested_page_return_with_motion(root: &Path) -> Result<(), String> {
         fs::write(root.join("nested_page_transition_framestats.txt"), frames).map_err(|e| e.to_string())?;
         cmd(&["shell", "input", "keyevent", "4"])?;
         sleep(Duration::from_millis(1_000));
-        if !prove_directory(&dump()?, None) {
+        if !root_directory(&dump()?) {
             return Err("A second Back did not leave the parent page for the root directory".into());
         }
         capture(root, "12_root_restored_after_parent_back");
@@ -281,55 +359,7 @@ fn capture_motion_frame(dir: &Path, title: &str) {
         }
     }
 }
-// Report the actual Android frame timestamps after the unrecorded interaction.
-// The aggregate gfxinfo counters below remain the acceptance criteria.
-fn frame_stage_timings(frames: &str) -> String {
-    let stages = [
-        ("ui_draw", "DrawStart", "SyncQueued"),
-        ("render_queue", "SyncQueued", "SyncStart"),
-        ("render_sync", "SyncStart", "IssueDrawCommandsStart"),
-        ("render_draw", "IssueDrawCommandsStart", "SwapBuffers"),
-        ("swap", "SwapBuffers", "SwapBuffersCompleted"),
-        ("submit_to_gpu_complete", "CommandSubmissionCompleted", "GpuCompleted"),
-    ];
-    let mut samples: Vec<Vec<u64>> = vec![Vec::new(); stages.len()];
-    for profile in frames.split("---PROFILEDATA---").skip(1).step_by(2) {
-        let mut lines = profile.trim().lines();
-        let Some(header) = lines.next() else { continue; };
-        let columns: Vec<_> = header.split(',').map(str::trim).collect();
-        let index = |key: &str| columns.iter().position(|item| *item == key);
-        let slots: Vec<_> = stages.iter().map(|(_, a, b)| index(a).zip(index(b))).collect();
-        let Some(flags) = index("Flags") else { continue; };
-        for line in lines {
-            let fields: Vec<_> = line.trim().split(',').collect();
-            if fields.get(flags) != Some(&"0") { continue; }
-            let stamp = |i: usize| fields.get(i)?.parse::<u64>().ok().filter(|n| *n > 0 && *n < i64::MAX as u64);
-            for (list, slot) in samples.iter_mut().zip(&slots) {
-                let Some((a, b)) = *slot else { continue; };
-                if let Some(delta) = stamp(a).zip(stamp(b)).and_then(|(a, b)| b.checked_sub(a)) {
-                    list.push(delta);
-                }
-            }
-        }
-    }
-    let mut output = Vec::new();
-    for ((label, _, _), values) in stages.iter().zip(&mut samples) {
-        if values.is_empty() { continue; }
-        values.sort_unstable();
-        let p90 = values[(values.len() * 9).div_ceil(10) - 1];
-        output.push(format!("{label} samples={} p90_us={}", values.len(), p90 / 1000));
-    }
-    output.join("\n")
-}
-
-#[cfg(test)]
-mod frame_stage_tests {
-    #[test]
-    fn diagnostics_use_named_columns_and_completed_unflagged_frames() {
-        let profile = "---PROFILEDATA---\nSyncQueued,Flags,DrawStart,SyncStart,\n9000,0,2000,11000,\n4000,0,6000,9223372036854775807,\n20000,1,2000,30000,\n---PROFILEDATA---";
-        assert_eq!(super::frame_stage_timings(profile), "ui_draw samples=1 p90_us=7\nrender_queue samples=1 p90_us=2");
-    }
-}
+pub mod android_frame_timings;
 
 // Record multiple navigation directions with animations enabled. The recording and
 // actual Android frame timing report are required evidence, not optional screenshots.
@@ -340,7 +370,7 @@ fn open_folder_with_motion(root: &Path) -> Result<Option<String>, String> {
         cmd(&["shell", "input", "keyevent", "4"])?;
         sleep(Duration::from_millis(800));
     }
-    let folder = find(&[FOLDER])?.ok_or("New knowledge folder cannot be opened")?;
+    let folder = folder_row(&dump()?).ok_or("New knowledge folder cannot be opened")?;
     let x = ((folder.bounds[0] + folder.bounds[2]) / 2).to_string();
     let y = ((folder.bounds[1] + folder.bounds[3]) / 2).to_string();
     cmd(&["shell", "rm", "-f", "/sdcard/knowledge_motion.mp4"])?;
@@ -360,7 +390,7 @@ fn open_folder_with_motion(root: &Path) -> Result<Option<String>, String> {
         capture_motion_frame(root, "05_folder_opened");
         cmd(&["shell", "input", "keyevent", "4"])?;
         sleep(Duration::from_millis(800));
-        let returned = find(&[FOLDER])?.ok_or("Back navigation did not restore parent")?;
+        let returned = folder_row(&dump()?).ok_or("Back navigation did not restore parent")?;
         let rx = ((returned.bounds[0] + returned.bounds[2]) / 2).to_string();
         let ry = ((returned.bounds[1] + returned.bounds[3]) / 2).to_string();
         cmd(&["shell", "input", "tap", &rx, &ry])?;
@@ -371,13 +401,20 @@ fn open_folder_with_motion(root: &Path) -> Result<Option<String>, String> {
         capture_motion_frame(root, "06_folder_reentered");
         Ok(())
     })();
-    let frames = cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "framestats"])?;
-    fs::write(root.join("knowledge_motion_framestats.txt"), &frames).map_err(|e| e.to_string())?;
-    let status = recording.wait().map_err(|e| e.to_string())?;
-    if !status.success() { return Err("Android screenrecord failed".into()); }
+    let frames = cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "framestats"]).and_then(|frames| {
+        fs::write(root.join("knowledge_motion_framestats.txt"), &frames).map_err(|e| e.to_string())?;
+        Ok(frames)
+    });
+    let status = recording.wait().map_err(|e| e.to_string());
     let file = root.join("knowledge_folder_motion.mp4");
-    let local = file.to_str().ok_or("Invalid evidence path")?;
-    cmd(&["pull", "/sdcard/knowledge_motion.mp4", local])?;
+    let pulled = file.to_str().ok_or_else(|| "Invalid evidence path".to_owned())
+        .and_then(|local| cmd(&["pull", "/sdcard/knowledge_motion.mp4", local]));
+    // Preserve both artifacts even after a failed navigation. A short video
+    // with no transitions is then a symptom, not the reported root cause.
+    result?;
+    if !status?.success() { return Err("Android screenrecord failed".into()); }
+    pulled?;
+    let frames = frames?;
     if fs::metadata(&file).map_err(|e| e.to_string())?.len() < 100_000 {
         return Err("Motion recording is missing or too small".into());
     }
@@ -389,23 +426,15 @@ fn open_folder_with_motion(root: &Path) -> Result<Option<String>, String> {
     fs::write(root.join("motion_metrics.txt"), frames.lines().filter(|line|
         line.contains("Total frames rendered:") || line.contains("Janky frames:") ||
         line.contains("percentile:")).collect::<Vec<_>>().join("\n")).map_err(|e| e.to_string())?;
-    result?;
     // Separate performance from screen recording and accessibility dumps. Both
     // stress SwiftShader and can hide the real application animation behavior.
     cmd(&["shell", "input", "keyevent", "4"])?;
     sleep(Duration::from_millis(900));
-    let row = find(&[FOLDER])?.ok_or("Folder missing from parent before timing")?;
+    let row = folder_row(&dump()?).ok_or("Folder missing from parent before timing")?;
     let rx = ((row.bounds[0] + row.bounds[2]) / 2).to_string();
     let ry = ((row.bounds[1] + row.bounds[3]) / 2).to_string();
     cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "reset"])?;
-    for _ in 0..6 {
-        cmd(&["shell", "input", "tap", &rx, &ry])?;
-        sleep(Duration::from_millis(900));
-        cmd(&["shell", "input", "keyevent", "4"])?;
-        sleep(Duration::from_millis(900));
-    }
-    cmd(&["shell", "input", "tap", &rx, &ry])?;
-    sleep(Duration::from_millis(900));
+    android_knowledge_motion_replay::replay(&rx, &ry, |args| cmd(args).map(|_| ()), sleep)?;
     let timing = cmd(&["shell", "dumpsys", "gfxinfo", PACKAGE, "framestats"])?;
     fs::write(root.join("motion_unrecorded_framestats.txt"), &timing).map_err(|e| e.to_string())?;
     let metric = |prefix: &str| timing.lines().find_map(|line|
@@ -416,7 +445,15 @@ fn open_folder_with_motion(root: &Path) -> Result<Option<String>, String> {
     let summary = format!("Unrecorded navigation: {total} frames, {janky} janky, p90 {p90}ms");
     fs::write(root.join("motion_unrecorded_metrics.txt"), &summary).map_err(|e| e.to_string())?;
     println!("{summary}");
-    println!("Unrecorded frame stage durations:\n{}", frame_stage_timings(&timing));
+    let stages = android_frame_timings::Samples::parse(&timing).report();
+    fs::write(root.join("motion_frame_durations.txt"), &stages).map_err(|e| e.to_string())?;
+    println!("Unrecorded frame stage durations:\n{stages}");
+    // Diagnose the same retained rows after timing. No extra device requests or gate conditions.
+    let bursts = android_directory_bursts::report(&timing);
+    println!("{bursts}");
+    if let Err(error) = fs::write(root.join("motion_directory_bursts.txt"), bursts) {
+        eprintln!("Unscored burst report not saved: {error}");
+    }
     // Keep the original gate; these independent Android counters distinguish
     // scheduling, input, UI thread, upload and draw pressure for the next fix.
     let counters = timing.lines().filter(|line| {
@@ -458,7 +495,7 @@ fn run(root: &Path) -> Result<String, String> {
             None => error,
         });
     }
-    if !prove_directory(&dump()?, None) {
+    if !root_directory(&dump()?) {
         return Err("Nested page acceptance did not finish at the knowledge root directory".into());
     }
     println!("PASS: Back restored the parent editor, then the root directory.");
@@ -478,4 +515,86 @@ fn main() {
     fs::write(path.join("report.md"), &report).expect("report");
     println!("{report}");
     if result.is_err() { std::process::exit(1); }
+}
+
+#[cfg(test)]
+mod create_tests {
+    use super::*;
+
+    fn dialog(value: &str, enabled: bool) -> String {
+        // API 35, job 153496915180: the empty field was focused; only the
+        // confirmation wrapper, not its TextView label, indicated disabled.
+        format!(r#"<hierarchy>
+          <node package="{PACKAGE}" text="新建文件夹" bounds="[183,524][543,625]"/>
+          <node package="{PACKAGE}" class="android.widget.EditText" text="{value}" enabled="true" focused="true" bounds="[183,667][897,841]"/>
+          <node package="{PACKAGE}" text="取消" bounds="[611,1032][686,1084]"/>
+          <node package="{PACKAGE}" clickable="true" enabled="{enabled}" bounds="[745,995][897,1121]">
+            <node package="{PACKAGE}" text="确定" enabled="true" bounds="[784,1032][859,1084]"/>
+          </node>
+        </hierarchy>"#)
+    }
+
+    #[test]
+    fn numeric_motion_markers_keep_the_original_workload_and_distinct_identities() {
+        assert_eq!([FOLDER.len(), PARENT_PAGE.len(), CHILD_PAGE.len()], [21, 16, 15]);
+        for title in [FOLDER, PARENT_PAGE, CHILD_PAGE] {
+            assert!(title.bytes().all(|b| b.is_ascii_digit()));
+            assert_eq!([FOLDER, PARENT_PAGE, CHILD_PAGE].iter().filter(|s| s.contains(title)).count(), 1);
+        }
+    }
+
+    #[test]
+    fn ime_candidates_and_disabled_confirmations_do_not_submit() {
+        let candidate = format!(r#"<node package="keyboard" text="{FOLDER}" bounds="[1,1450][999,1600]"/>"#);
+        let rejected = |xml: &str| ready_confirmation(&app_nodes(xml), true, FOLDER).is_err();
+        let failed = dialog("", false).replace("</hierarchy>", &format!("{candidate}</hierarchy>"));
+        assert!(rejected(&failed));
+        assert!(rejected(&dialog("", true)));
+        assert!(rejected(&dialog(FOLDER, false)));
+        assert!(rejected(&dialog(&FOLDER[1..], true)));
+        assert!(rejected(&dialog(&format!("{FOLDER}1"), true)));
+        let ready = dialog(FOLDER, true);
+        assert!(!rejected(&ready));
+        assert!(rejected(&ready.replace("focused=\"true\"", "focused=\"false\"")));
+        assert!(rejected(&ready.replace("[183,667][897,841]", "[0,0][0,0]")));
+        assert!(rejected(&ready.replace(PACKAGE, "keyboard")));
+        assert!(rejected(&ready.replace("clickable=\"true\"", "clickable=\"false\"")));
+        assert!(rejected(&ready.replace("</hierarchy>", &format!(
+            r#"<node package="{PACKAGE}" class="android.widget.EditText" bounds="[1,1][200,100]"/></hierarchy>"#))));
+        assert!(ready_confirmation(&app_nodes(&ready), false, FOLDER).is_err());
+        assert!(!prove_directory(&ready, Some(FOLDER)));
+    }
+
+    #[test]
+    fn only_an_exact_row_in_the_visible_root_can_start_motion() {
+        let xml = format!(r#"<hierarchy>
+            <node package="{PACKAGE}" class="androidx.compose.ui.viewinterop.ViewFactoryHolder" bounds="[74,312][1006,433]">
+              <node package="{PACKAGE}" class="android.view.View" content-desc="All materials, 1 item" enabled="true" clickable="false" bounds="[74,312][1006,433]"/>
+            </node>
+            <node package="{PACKAGE}" text="New subpage" bounds="[187,538][417,588]"/>
+            <node package="{PACKAGE}" text="New subfolder" bounds="[654,538][902,588]"/>
+            <node package="{PACKAGE}" content-desc="Knowledge settings" bounds="[330,634][753,760]"/>
+            <node package="{PACKAGE}" text="{FOLDER}" enabled="true" bounds="[205,865][658,914]"/>
+        </hierarchy>"#);
+        assert!(folder_row(&xml).is_some());
+        assert!(folder_row(&xml.replace(FOLDER, &format!("{FOLDER}1"))).is_none());
+        assert!(folder_row(&xml.replace("All materials", "Other")).is_none());
+        assert!(folder_row(&xml.replace("ViewFactoryHolder", "View")).is_none());
+    }
+
+    #[test]
+    fn a_page_dialog_cannot_prove_the_parent_or_child_editor() {
+        for title in [PARENT_PAGE, CHILD_PAGE] {
+            let page = dialog(title, true).replace("新建文件夹", "New page").replace("取消", "Cancel");
+            assert!(ready_confirmation(&app_nodes(&page), false, title).is_ok());
+            assert!(!active_editor(&page, title));
+            let editor = format!(r#"<hierarchy>
+                <node package="{PACKAGE}" class="android.widget.EditText" text="{title}" enabled="true" bounds="[53,295][1027,421]"/>
+                <node package="{PACKAGE}" content-desc="新建子页面或子文件夹" bounds="[266,560][430,686]"/>
+            </hierarchy>"#);
+            assert!(active_editor(&editor, title));
+            assert!(!active_editor(&editor.replace("EditText", "TextView"), title));
+            assert!(!active_editor(&editor.replace(PACKAGE, "keyboard"), title));
+        }
+    }
 }

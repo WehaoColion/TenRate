@@ -22,7 +22,7 @@ try {
     $env:JAVA_HOME='C:\tools\java\jdk-17.0.18+8'
     $env:PATH="$env:JAVA_HOME\bin;$env:PATH"
     $started=(Get-Date).ToUniversalTime()
-    & 'C:\tools\gradle-8.7\bin\gradle.bat' --offline --no-daemon '-Dorg.gradle.jvmargs=-Xmx2560m -Xms256m -XX:MaxMetaspaceSize=512m -XX:TieredStopAtLevel=1 -Dfile.encoding=GBK' :app:testReleaseUnitTest --rerun :app:lintAnalyzeRelease --rerun :app:lintAnalyzeReleaseAndroidTest --rerun :app:lintAnalyzeReleaseUnitTest --rerun :app:lintReportRelease --rerun :app:lintRelease --rerun *> (Join-Path $evidence 'post_publish_fresh_jvm.log')
+    & 'C:\tools\gradle-8.11.1\bin\gradle.bat' --offline --no-daemon '-Dorg.gradle.jvmargs=-Xmx2560m -Xms256m -XX:MaxMetaspaceSize=512m -XX:TieredStopAtLevel=1 -Dfile.encoding=GBK' :app:testReleaseUnitTest --rerun :app:lintAnalyzeRelease --rerun :app:lintAnalyzeReleaseAndroidTest --rerun :app:lintAnalyzeReleaseUnitTest --rerun :app:lintReportRelease --rerun :app:lintRelease --rerun *> (Join-Path $evidence 'post_publish_fresh_jvm.log')
     if($LASTEXITCODE -ne 0){Get-Content (Join-Path $evidence 'post_publish_fresh_jvm.log') -Tail 35; throw 'Fresh post-publication JVM tests or lint failed'}
     $suites=@(Get-ChildItem -LiteralPath (Join-Path $verifyRoot 'app/build/test-results/testReleaseUnitTest') -File -Filter 'TEST-*.xml' | ForEach-Object {
         [xml]$result=Get-Content -LiteralPath $_.FullName -Raw
