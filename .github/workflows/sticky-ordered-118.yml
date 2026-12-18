@@ -1,0 +1,69 @@
+name: Verify signed Android .118 sticky input ordering
+on:
+  push:
+    branches: [diag/sticky-ordered-118]
+    paths:
+      - '.github/workflows/sticky-ordered-118.yml'
+      - 'tools/diagnostics/sticky-118/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sticky:
+    name: Exact signed .118 ordered input on API ${{ matrix.api }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Download and verify the immutable signed archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17188801185/zip" > "$RUNNER_TEMP/tenrate-118-signed.zip"
+          echo "4abac1aedc728d4b0c46cc2faa7c1b2ddc01c061f8e51c8eb2c6476aa94810dc  $RUNNER_TEMP/tenrate-118-signed.zip" | sha256sum -c -
+          test "$(unzip -p "$RUNNER_TEMP/tenrate-118-signed.zip" tenfold_v3.0.3.118.apk | sha256sum | cut -d ' ' -f 1)" = 2cf2f2316f557ed44af27612b9d8dde1fb95da312ac0a6539dd95273c5376c1d
+          git cat-file -e '1f3d02e0a63186b392fdd1dba50c4f2b68cf659c^{commit}'
+      - name: Prepare KVM
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          test -e /dev/kvm
+      - name: Exercise real ordered input in a disposable emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: |
+            set -eu
+            mkdir -p sticky-118-evidence
+            export ANDROID_SERIAL="$(adb -e get-serialno | tr -d '\r')"
+            APKSIGNER="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+            test -x "$APKSIGNER"
+            export APKSIGNER
+            export TMPDIR="$PWD/sticky-118-evidence"
+            bash tools/diagnostics/sticky-118/run-sticky-118.sh "$PWD" "$RUNNER_TEMP/tenrate-118-signed.zip" "${{ matrix.api }}"
+      - name: Preserve test identity, report and UI receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sticky-ordered-118-api${{ matrix.api }}
+          path: sticky-118-evidence/*/evidence/
+          if-no-files-found: warn
+          retention-days: 14

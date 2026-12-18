@@ -1,0 +1,172 @@
+diff --git a/tools/android_knowledge_save_probe.rs b/tools/android_knowledge_save_probe.rs
+--- a/tools/android_knowledge_save_probe.rs
++++ b/tools/android_knowledge_save_probe.rs
+@@ -1456,7 +1456,93 @@
+     assert!(focused_sticky_audit(trace, "bookmark-current", "9 99").is_none());
+ }
+ 
+-fn sticky_version_pressure(root: &Path, rounds: usize) -> Result<String, String> {
++// Opt-in diagnostics for a disposable API35/36 emulator with the exact existing signed APK.
++fn pinned_test_emulator() -> Result<(), String> {
++    let serial = env::var("ANDROID_SERIAL").map_err(|_| "Missing explicit emulator serial")?;
++    if !serial.strip_prefix("emulator-").is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) {
++        return Err("Diagnostic requires ANDROID_SERIAL=emulator-<port>".into());
++    }
++    if cmd(&["shell","getprop","ro.kernel.qemu"])?.trim() != "1"
++        || !matches!(cmd(&["shell","getprop","ro.build.version.sdk"])?.trim(), "35" | "36") {
++        return Err("Use an API35/36 disposable emulator only".into());
++    }
++    let dump = cmd(&["shell","dumpsys","package",PACKAGE])?;
++    installed_version(&dump)?;
++    if !dump.lines().any(|l| l.trim() == "versionName=3.0.3.118") { return Err("Wrong installed version".into()); }
++    let paths = cmd(&["shell","pm","path",PACKAGE])?;
++    let base = paths.trim().strip_prefix("package:").filter(|p| p.starts_with("/data/app/") && p.ends_with("/base.apk")
++        && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-.~+=".contains(&b))).ok_or("Expected one installed base APK")?;
++    let pin = env::var("TENRATE_118_APK_SHA256").map_err(|_| "Missing checksum from verified signed artifact")?;
++    if pin.len()!=64 || !pin.bytes().all(|b| b.is_ascii_hexdigit())
++        || cmd(&["shell","sha256sum",base])?.split_ascii_whitespace().next() != Some(pin.to_ascii_lowercase().as_str()) {
++        return Err("Installed APK bytes differ from the pinned signed artifact".into());
++    }
++    Ok(())
++}
++
++fn verified_ordered_hits(raw: usize, trace: &str) -> Option<usize> {
++    use std::collections::{BTreeMap, BTreeSet};
++    let mut entered = BTreeSet::new();
++    let mut applied = BTreeMap::new();
++    let mut hits = 0;
++    for line in trace.lines() {
++        let field = |name: &str| line.split_ascii_whitespace().find_map(|x| {
++            let (k,v)=x.split_once('=')?; (k==name).then_some(v)
++        });
++        let seq = field("seq")?.parse::<usize>().ok()?;
++        match field("phase")? {
++            "sticky_enter" if field("consumed") == Some("true") => {
++                if !entered.insert(seq) { return None; }
++            }
++            "sticky_enter_applied" => {
++                let n=field("model_utf16")?.parse::<usize>().ok()?;
++                if !entered.contains(&seq) || field("proposal_matches")!=Some("true")
++                    || field("changed")!=Some("true") || applied.insert(seq,n).is_some() { return None; }
++            }
++            "sticky_enter_callback" if field("ordered_digit_enter") == Some("true") => {
++                let before=field("before_utf16")?.parse::<usize>().ok()?;
++                let model=field("model_utf16")?.parse::<usize>().ok()?;
++                if applied.get(&seq)!=Some(&before) || before.checked_add(1)!=Some(model)
++                    || field("composing")!=Some("false") || field("selection_collapsed")!=Some("true") { return None; }
++                hits+=1;
++            }
++            _=>(),
++        }
++    }
++    (entered.len()==9 && applied.len()==9 && hits==raw).then_some(hits)
++}
++
++#[test]
++fn scoped_ordered_hits_require_all_nine_and_matching_apply_and_callback() {
++    let mk = |hits: bool| {
++        let mut s = String::new();
++        for seq in 1..=9 {
++            s.push_str(&format!("phase=sticky_enter consumed=true seq={seq}\nphase=sticky_enter_applied seq={seq} model_utf16=40 changed=true proposal_matches=true\n"));
++            if hits && seq==2 { s.push_str("phase=sticky_enter_callback seq=2 before_utf16=40 model_utf16=41 composing=false selection_collapsed=true ordered_digit_enter=true\n"); }
++        }
++        s
++    };
++    let log=mk(true);
++    assert_eq!(verified_ordered_hits(1,&log),Some(1));
++    assert_eq!(verified_ordered_hits(0,&mk(false)),Some(0));
++    assert_eq!(verified_ordered_hits(1,&log.replace("callback seq=2","callback seq=7")),None);
++    assert_eq!(verified_ordered_hits(1,&log.replace("model_utf16=41","model_utf16=40")),None);
++    assert_eq!(verified_ordered_hits(1,&log.replace("consumed=true seq=9","consumed=false seq=9")),None);
++    assert_eq!(verified_ordered_hits(0,""),None);
++}
++
++fn require_reopened_fixture(evidence: &Path, xml: &str) -> Result<(), String> {
++    let observed = sticky_body_text(xml).ok_or("Reopened body not visible")?;
++    let expected = sticky_authored_body();
++    fs::write(evidence.join("reopened_body.bin"), observed.as_bytes()).map_err(|e|e.to_string())?;
++    if observed!=expected { return Err(format!("RESTART_BYTE_FAILURE: {}",authored_byte_difference(&expected,&observed))); }
++    Ok(())
++}
++
++fn sticky_version_pressure(root: &Path, rounds: usize) -> Result<String, String> {
++    sticky_version_pressure_mode(root, rounds, false)
++}
++fn sticky_version_pressure_mode(root: &Path, rounds: usize, targeted: bool) -> Result<String, String> {
+     let evidence = root.join("sticky_version_pressure");
+     fs::create_dir_all(&evidence).map_err(|e|e.to_string())?;
+     cmd(&["shell","am","start","-W","-n",ACTIVITY])?;
+@@ -1481,9 +1567,17 @@
+     let mut expected = String::new();
+     for (index, gap) in [1, 2, 3, 1, 1, 1].into_iter().enumerate() {
+         let row = sticky_authored_row(index);
+-        type_sticky_row(&row)?;
+-        expected.push_str(&row);
+-        for _ in 0..gap {
++        let consumed = if targeted {
++            let (prefix, final_digit) = row.split_at(row.len()-1);
++            // Give earlier callbacks time to settle. No sleep, second shell or wait between the pair.
++            type_sticky_row(prefix)?;
++            let last_key = format!("KEYCODE_{final_digit}");
++            cmd(&["shell", "input", "keyevent", &last_key, "KEYCODE_ENTER"])?;
++            1
++        } else { type_sticky_row(&row)?; 0 };
++        expected.push_str(&row);
++        if consumed == 1 { expected.push('\n'); }
++        for _ in consumed..gap {
+             cmd(&["shell", "input", "keyevent", "KEYCODE_ENTER"])?;
+             expected.push('\n');
+         }
+@@ -1504,6 +1598,7 @@
+         ).ok().and_then(|output| String::from_utf8(output.stdout).ok())
+             .and_then(|log| focused_sticky_audit(&log, &bookmark, pid.trim()))
+     } else { None };
++    let observed_hits = audit.as_ref().and_then(|(raw, lines)| verified_ordered_hits(*raw, lines));
+     let report = audit.map_or_else(|| "sticky_enter_audit=unavailable\n".to_owned(),
+         |(merged, lines)| format!("sticky_enter_audit=available ordered_digit_enter_count={merged}\n{lines}"));
+     println!("{}", report.lines().next().unwrap_or_default());
+@@ -1545,6 +1640,7 @@
+     }
+     capture(&evidence,"all_versions_committed");
+     cmd(&["shell","am","force-stop",PACKAGE])?;
++    if targeted { require_stopped_app()?; }
+     if !sticky_stack(rounds+1)? { return Err("Sticky version stack lost or duplicated after force-stop".into()); }
+     cmd(&["shell","am","start","-W","-n",ACTIVITY])?;
+     sleep(Duration::from_secs(7));
+@@ -1557,6 +1653,14 @@
+         return Err("Sticky version stack did not reopen intact".into());
+     }
+     capture(&evidence,"reopened_versions");
++    if targeted {
++        require_reopened_fixture(&evidence, &xml)?;
++        return match observed_hits {
++            Some(0) => Err("NO_TRIGGER: all 9 Enter sequences and exact reopened bytes verified; zero ordered callbacks".into()),
++            None => Err("MISSING_EVIDENCE: bookmarked PID/Enter/apply/callback trace incomplete or inconsistent".into()),
++            Some(n) => Ok(format!("TARGET_PASS: {n} verified ordered callbacks; 249 exact bytes across all versions after force-stop/restart")),
++        };
++    }
+     let share_report = sticky_export_newlines(&evidence)?;
+     println!("{share_report}");
+     Ok(format!("Sticky: {rounds} real UI version creates including {} competing SQLite writers, each <= {STICKY_BUDGET_MS}ms with unique durable IDs, exact latest pointer and retained marker in every version; force-stop and restart verified. {share_report}", rounds / 4))
+@@ -2016,6 +2120,12 @@
+         .unwrap_or_else(|| PathBuf::from("knowledge_save_evidence"));
+     fs::create_dir_all(&path).expect("evidence directory");
+     let mode = env::args().nth(2);
++    if mode.as_deref() == Some("--sticky-ordered-input") {
++        if let Err(error) = pinned_test_emulator() {
++            eprintln!("IDENTITY_NOT_VERIFIED: {error}");
++            std::process::exit(2); // Do not capture the screen or logs of an unverified device.
++        }
++    }
+     if mode.as_deref() == Some("--knowledge-move") {
+         if let Err(error) = android_knowledge_move_acceptance::require_hosted_fixture() {
+             eprintln!("Knowledge move fixture preflight failed: {error}");
+@@ -2044,6 +2154,8 @@
+     } else if mode.as_deref() == Some("--word") {
+         android_launcher_ready::await_home(&path)
+             .and_then(|_| android_word_acceptance::run(&path))
++    } else if mode.as_deref() == Some("--sticky-ordered-input") {
++        ensure_emulator_root().and_then(|_| sticky_version_pressure_mode(&path, 4, true))
+     } else if mode.as_deref() == Some("--sticky-newlines") {
+         // Standalone signed APK regression on clean state, before heavy load.
+         // Still exercises real editing, four version commits (one competing
