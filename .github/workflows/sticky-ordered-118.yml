@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Download and verify the immutable signed archive
         shell: bash
@@ -32,6 +32,12 @@ jobs:
           echo "4abac1aedc728d4b0c46cc2faa7c1b2ddc01c061f8e51c8eb2c6476aa94810dc  $RUNNER_TEMP/tenrate-118-signed.zip" | sha256sum -c -
           test "$(unzip -p "$RUNNER_TEMP/tenrate-118-signed.zip" tenfold_v3.0.3.118.apk | sha256sum | cut -d ' ' -f 1)" = 2cf2f2316f557ed44af27612b9d8dde1fb95da312ac0a6539dd95273c5376c1d
           git cat-file -e '1f3d02e0a63186b392fdd1dba50c4f2b68cf659c^{commit}'
+      - name: Ensure the Android signature verifier is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install 'build-tools;35.0.0'
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
       - name: Prepare KVM
         shell: bash
         run: |
@@ -50,15 +56,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
-          script: |
-            set -eu
-            mkdir -p sticky-118-evidence
-            export ANDROID_SERIAL="$(adb -e get-serialno | tr -d '\r')"
-            APKSIGNER="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
-            test -x "$APKSIGNER"
-            export APKSIGNER
-            export TMPDIR="$PWD/sticky-118-evidence"
-            bash tools/diagnostics/sticky-118/run-sticky-118.sh "$PWD" "$RUNNER_TEMP/tenrate-118-signed.zip" "${{ matrix.api }}"
+          script: bash tools/diagnostics/sticky-118/launch-emulator-probe.sh "${{ matrix.api }}"
       - name: Preserve test identity, report and UI receipts
         if: always()
         uses: actions/upload-artifact@v4
