@@ -1,3 +1,5 @@
+[Android 3.0.3.124 增加文档输入验收的独立读取回退](android/release_notes_v3.0.3.124.md)。
+
 [Android 3.0.3.123 减少计时与目录的重复绘制工作](android/release_notes_v3.0.3.123.md)。
 
 [Android 3.0.3.122 加强文档输入验收的设备回执](android/release_notes_v3.0.3.122.md)。
