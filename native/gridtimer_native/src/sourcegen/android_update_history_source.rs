@@ -1,3 +1,11 @@
+// v3.0.3.70 - Preserve consecutive blank lines and omit neutral timer tile transform layers.
+// v3.0.3.69 - Remove residual per-tile timer readout and hand layers during board scrolling.
+// v3.0.3.68 - Draw the knowledge identity once on an independent transparent surface.
+// v3.0.3.67 - Replace the nested identity Compose scene with native display primitives.
+// v3.0.3.66 - Cache only the animated knowledge identity surface.
+// v3.0.3.65 - Run the critically damped knowledge spring on the RenderThread.
+// v3.0.3.64 - Move knowledge motion to a platform RenderNode and retain the timer glow.
+// v3.0.3.63 - Present only the latest knowledge spring position at each display frame.
 // v3.0.3.33 - Guard game reminders when exact-alarm access is unavailable.
 // v3.0.3.32 - Add independent work/game timer modes and a ten-minute game rest reminder.
 // v3.0.3.31 - Drive knowledge-page return transitions from explicit nested navigation history.
@@ -208,6 +216,786 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.124",
+        updatedAt = "",
+        summary = "增加文档输入验收的独立读取回退",
+        sections = listOf(
+            AndroidUpdateSection("验证", listOf(
+                "输入法状态传输失败时重新读取完整状态，证据不完整时仍不会通过。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.123",
+        updatedAt = "",
+        summary = "减少计时与目录的重复绘制工作",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf("格子快捷操作在静止时省去无位移的绘制层，保留按压与回弹。")),
+            AndroidUpdateSection("知识", listOf("返回根目录时可复用当前配置下的标题排版，保留目录动画与无障碍状态。"))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.122",
+        updatedAt = "",
+        summary = "加强文档输入验收的设备回执",
+        sections = listOf(
+            AndroidUpdateSection("验证", listOf(
+                "文档导出测试从同一设备重新读取输入法状态，防止过期或不完整的记录被误判为通过。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.121",
+        updatedAt = "",
+        summary = "校正签名安装包的 SDK 核验",
+        sections = listOf(
+            AndroidUpdateSection("兼容性", listOf(
+                "识别打包工具实际输出的最低版本字段，同时严格核对最低 SDK 26 和目标 SDK 36。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.120",
+        updatedAt = "",
+        summary = "接入 Android 16 的编译与目标 SDK 验收",
+        sections = listOf(
+            AndroidUpdateSection("兼容性", listOf(
+                "编译与目标 SDK 升至 36，最低仍为 Android 8.0；签名 APK 将核对实际 SDK 声明。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.119",
+        updatedAt = "",
+        summary = "减少计时绘制和目录切换的重复工作",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf(
+                "显示文字没变化时复用排版结果，保留实时计时和读屏文字。"
+            )),
+            AndroidUpdateSection("知识", listOf(
+                "空目录和单项目录直接就绪；多项目录继续读取并保护本机保存顺序。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.118",
+        updatedAt = "",
+        summary = "减少计时标题与目录规则的重复计算",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf(
+                "按标题、展示序号和界面语言复用既有格式化结果，不改变十四格顺序和计时行为。"
+            )),
+            AndroidUpdateSection("知识", listOf(
+                "命中排除规则缓存时不重复加载；无条目时不遍历上级目录。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.117",
+        updatedAt = "",
+        summary = "拆分历史库占用和计时帧耗时证据",
+        sections = listOf(
+            AndroidUpdateSection("验收", listOf(
+                "在模拟器只读区分历史表、索引、页内空闲和实际空闲页。",
+                "离线分析计时帧时间重叠，不改应用数据或通过标准。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.116",
+        updatedAt = "",
+        summary = "保护便签实体键连按时的换行",
+        sections = listOf(
+            AndroidUpdateSection("便签", listOf(
+                "限定在同一编辑状态及可核对的按键回调内，保留已输入的换行。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.115",
+        updatedAt = "",
+        summary = "移除知识目录的冗余透明背景",
+        sections = listOf(
+            AndroidUpdateSection("便签", listOf(
+                "逐字节报告模拟器便签输入的首处差异。"
+            )),
+            AndroidUpdateSection("知识", listOf(
+                "移除独立透明标题视图的冗余宿主背景；动画曲线和时长不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.114",
+        updatedAt = "",
+        summary = "减少新建历史库的数据页占用",
+        sections = listOf(
+            AndroidUpdateSection("存储", listOf(
+                "仅优化新建历史块表的布局，保留已安装数据库、备份格式和独立恢复。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.113",
+        updatedAt = "",
+        summary = "减少自动修订时重复占用的历史空间",
+        sections = listOf(
+            AndroidUpdateSection("存储", listOf(
+                "自动修订更新时保留已核验历史块的复用，保留每条记录的独立完整回读。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.112",
+        updatedAt = "",
+        summary = "核验知识页的真实键盘输入",
+        sections = listOf(
+            AndroidUpdateSection("验收", listOf(
+                "在应用输入框中验证已提交的文字，避免把拼音候选栏误判为应用输入。",
+                "Word 导出 PDF 验收复核实际保存文件的读取回执与校验值。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.111",
+        updatedAt = "",
+        summary = "减少重复编辑的历史存储",
+        sections = listOf(
+            AndroidUpdateSection("存储", listOf(
+                "符合条件的相邻版本复用相同数据块，保留每条历史及精确恢复能力。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.110",
+        updatedAt = "",
+        summary = "管理导出和转录临时文件",
+        sections = listOf(
+            AndroidUpdateSection("存储", listOf(
+                "处理失败导出与取消转录留下的临时文件，保护备份、诊断重试和仍可能访问的分享文件。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.109",
+        updatedAt = "",
+        summary = "修复知识目录重复动画",
+        sections = listOf(
+            AndroidUpdateSection("知识", listOf(
+                "快速重入和退出目录时取消过期回调，避免重复启动动画，保留现有动效。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.108",
+        updatedAt = "",
+        summary = "保留系统已选的应用语言",
+        sections = listOf(
+            AndroidUpdateSection("语言设置", listOf(
+                "首次启动时保留系统设置中已明确选定的十倍率语言；未选择时，保留旧设置迁移或跟随系统。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.107",
+        updatedAt = "",
+        summary = "减少计时格空闲绘制层",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf(
+                "计时格没有拖拽偏移时不再额外创建位移绘制层；保留拖动、回弹、布局和原有验收门槛。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.106",
+        updatedAt = "",
+        summary = "核验 Android 语言状态和功能验收环境",
+        sections = listOf(
+            AndroidUpdateSection("设备验收", listOf(
+                "验证切换前后系统语言，并继续检查实际导航标签；Android 15 功能检查仅在宿主资源足够时增配，计时与动效的性能标准不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.105",
+        updatedAt = "",
+        summary = "修正计时工作面板验收定位",
+        sections = listOf(
+            AndroidUpdateSection("设备验收", listOf(
+                "验证计时工作面板完全回到原位并显示详情入口后，再检查详情、重启持久化和原有性能门槛。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.104",
+        updatedAt = "",
+        summary = "修复安卓存储压测 SDK 启动",
+        sections = listOf(
+            AndroidUpdateSection("设备验收", listOf(
+                "先初始化 Android SDK，再检查或重试安装指定模拟器镜像；保留两个 API 版本及原有存储测试。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.103",
+        updatedAt = "",
+        summary = "修复存储压测镜像准备",
+        sections = listOf(
+            AndroidUpdateSection("设备验收", listOf(
+                "验证指定 Android 系统镜像后再启动存储压测，遇到无效下载时有限重试；不降低原有压测门槛。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.102",
+        updatedAt = "",
+        summary = "修复风控小额金额恢复",
+        sections = listOf(
+            AndroidUpdateSection("数据恢复", listOf(
+                "恢复风控备份时保留与精确分值配对的零元字段，避免已通过导入校验的小额记录被拒绝写入。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.101",
+        updatedAt = "",
+        summary = "修正知识目录移动验收",
+        sections = listOf(
+            AndroidUpdateSection("验收", listOf(
+                "按移动前快照的实际内容核对恢复依据，保留原有保存时限与重启验证。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.100",
+        updatedAt = "",
+        summary = "修复复盘模板构建校验",
+        sections = listOf(
+            AndroidUpdateSection("构建", listOf(
+                "统一安卓与 Windows 的复盘模板换行校验，仍逐字核对内容及空行。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.99",
+        updatedAt = "",
+        summary = "区分便签键盘未收起与版本保存失败",
+        sections = listOf(
+            AndroidUpdateSection("存储", listOf("手动整理无损处理部分大型历史，提供空间和内存不足的具体状态；保留原始记录与历史版本。")),
+            AndroidUpdateSection("设备验收", listOf(
+                "先验证换行和版本按钮确实可见，再执行一次保存；写入时限与重启校验不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.98",
+        updatedAt = "",
+        summary = "减少大量同步冲突记录的重复查找",
+        sections = listOf(
+            AndroidUpdateSection("知识与便签", listOf("知识复盘采用六步完整版，便签提供六行速记，既有内容不改写。")),
+            AndroidUpdateSection("同步", listOf(
+                "较大批次改用索引查找冲突记录；同版取舍、顺序与清理上限不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.97",
+        updatedAt = "",
+        summary = "减少保存大段纯文本时的复制和内存申请",
+        sections = listOf(
+            AndroidUpdateSection("本地保存", listOf(
+                "纯文本保存复用已有正文再生成原有格式；富文本、知识结构和版本记录的规则不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.96",
+        updatedAt = "",
+        summary = "同步服务保留较晚完成请求的原始回执",
+        sections = listOf(
+            AndroidUpdateSection("同步", listOf(
+                "同步服务先预留回执空间再提交。收到相同重试时可返回原回执，服务部署与安卓安装分别验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.95",
+        updatedAt = "",
+        summary = "修复父页面进回收站后子页面跑到根级",
+        sections = listOf(
+            AndroidUpdateSection("知识目录", listOf(
+                "父页面进回收站时同时保存子项的新位置及原位置历史。失败时保留原状态，不再只删除父页面。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.94",
+        updatedAt = "",
+        summary = "修复便签快速输入时末尾换行偶尔被覆盖",
+        sections = listOf(
+            AndroidUpdateSection("便签", listOf(
+                "避免同一次输入的重复回调覆盖刚写入的末尾回车，保留正常删除、选区编辑和连续换行。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.93",
+        updatedAt = "",
+        summary = "计时工作台减少重复的本机判定",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf(
+                "每张卡片共享一次空白状态检查，卡片内容变化时重新判断；开始、继续、暂停和归档规则不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.92",
+        updatedAt = "",
+        summary = "减少校验本地历史记录时的临时分配",
+        sections = listOf(
+            AndroidUpdateSection("历史记录", listOf(
+                "直接构造完全相同的认证输入，两种读取路径仍按原规则验证。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.91",
+        updatedAt = "",
+        summary = "修复知识目录移动被金额误判拦截及循环目录无法回根级",
+        sections = listOf(
+            AndroidUpdateSection("知识目录", listOf(
+                "修复风控存在不足 1 元的有效记录时，知识目录移动可能被错误拦截的问题。",
+                "仅在移回根级能解除当前选中记录的循环时执行，保留正文、子项与历史。"
+            )),
+            AndroidUpdateSection("设备验收", listOf(
+                "增加移动到另一知识页面及重启读回；记录固定错误阶段，不记录页面内容。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.90",
+        updatedAt = "",
+        summary = "修正目录动效对照的窗口取证",
+        sections = listOf(
+            AndroidUpdateSection("设备验收", listOf(
+                "正确读取 Android 15 的窗口可见区域；仅用于定位卡顿，原发布验收不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.89",
+        updatedAt = "",
+        summary = "减少历史压缩前校验的重复转换",
+        sections = listOf(
+            AndroidUpdateSection("历史记录", listOf(
+                "保留独立读回及提交前核验，避免为已相同的源正文再次分配完整字节数组。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.88",
+        updatedAt = "",
+        summary = "增加便签回车验收取证",
+        sections = listOf(
+            AndroidUpdateSection("便签", listOf(
+                "仅模拟器验收记录回车前后长度及编辑状态，不记录正文，不改变输入或保存。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.87",
+        updatedAt = "",
+        summary = "减少笔记历史核对的临时复制",
+        sections = listOf(
+            AndroidUpdateSection("历史记录", listOf(
+                "先比较已有字段，需要时再核对正文；保留旧记录兼容性、图片顺序和保存内容。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.86",
+        updatedAt = "",
+        summary = "补充安卓存储测试启动故障证据",
+        sections = listOf(
+            AndroidUpdateSection("测试诊断", listOf(
+                "只在托管临时模拟器的应用启动前检查失败后，记录原有等待命令的返回状态，并分别查看启动器与十倍率应用事件。",
+                "不关闭弹窗、不重启应用，不改变原有验收上限、工作量、计时阈值或失败判定。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.85",
+        updatedAt = "",
+        summary = "保存笔记时减少修订记录复制",
+        sections = listOf(
+            AndroidUpdateSection("保存", listOf(
+                "复用已有修订记录，保留原有捕获、顺序、附件、版本和加密保护。",
+                "主机测试中减少了保存整理阶段的开销，完整原生保存耗时没有稳定下降，Android 端仍待验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.84",
+        updatedAt = "",
+        summary = "减少知识搜索对正文的重复处理",
+        sections = listOf(
+            AndroidUpdateSection("知识", listOf(
+                "一次搜索复用文档匹配结果；保留列表顺序、筛选计数和锁定文档保护。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.83",
+        updatedAt = "",
+        summary = "减少笔记标题和预览的重复扫描",
+        sections = listOf(
+            AndroidUpdateSection("知识", listOf(
+                "找到第一条符合条件的文字后停止扫描，保留原标题、预览、全文和搜索结果。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.82",
+        updatedAt = "",
+        summary = "减少知识移动对话框重复检查",
+        sections = listOf(
+            AndroidUpdateSection("知识", listOf(
+                "已选目标的移动检查沿目录路径完成，保留原条件、搜索结果和提交核验。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.81",
+        updatedAt = "",
+        summary = "减少纯文字笔记保存前的重复复制",
+        sections = listOf(
+            AndroidUpdateSection("知识", listOf(
+                "自动保存和退出前，纯文字正文按行准备，保持历史格式处理及保存字节一致。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.80",
+        updatedAt = "",
+        summary = "减少知识目录拖动的重复计算",
+        sections = listOf(
+            AndroidUpdateSection("知识", listOf(
+                "移动时复用目录索引，保留预览顺序、权限检查、边缘滚动与原有保存核验。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.79",
+        updatedAt = "",
+        summary = "便签草稿写入后逐字节复核",
+        sections = listOf(
+            AndroidUpdateSection("便签", listOf(
+                "异常退出恢复草稿写入后，重新打开文件核对实际保存内容，保留原格式、原子替换和恢复顺序。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.78",
+        updatedAt = "",
+        summary = "计时盘复用同尺寸的静态刻度",
+        sections = listOf(
+            AndroidUpdateSection("计时", listOf(
+                "首次展示及滑动时减少同尺寸刻度的重复绘制准备，最多缓存四种尺寸；原有计时显示、提醒与交互不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.77",
+        updatedAt = "",
+        summary = "减少 SQLite 存档校验的重复分配",
+        sections = listOf(
+            AndroidUpdateSection("存档校验", listOf(
+                "保持内容和记录封套两项校验；减少大正文拼接及摘要格式化开销，兼容旧存档。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.76",
+        updatedAt = "",
+        summary = "明确报告模拟器断连，并增加目录动效对照诊断",
+        sections = listOf(
+            AndroidUpdateSection("设备验收", listOf(
+                "计时验收保留已有证据并报告已确认的模拟器断连；目录动效对照仅作诊断，不影响原验收。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.75",
+        updatedAt = "",
+        summary = "历史恢复减少重复跨语言调用准备",
+        sections = listOf(
+            AndroidUpdateSection("历史恢复", listOf(
+                "恢复单行历史时复用工作区字符串和同一读取方法，保留原有校验、隔离和字节级恢复。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.74",
+        updatedAt = "",
+        summary = "修复计时验收工具在设备连接异常时等待退出的问题",
+        sections = listOf(
+            AndroidUpdateSection("设备验收", listOf(
+                "工作台取证使用独立设备命令期限，即使其输出未关闭也能按时判定失败。保留上一候选的目录动效修订与全部验收门槛。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.73",
+        updatedAt = "",
+        summary = "复用知识目录标题表面，隔离计时取证卡住的命令",
+        sections = listOf(
+            AndroidUpdateSection("目录动效", listOf(
+                "同一工作区切换文件夹时复用已有标题绘制表面，只在内容或尺寸变化时重绘。"
+            )),
+            AndroidUpdateSection("设备验收", listOf(
+                "为计时工作台取证记录具体步骤，设备命令挂起会单独判定失败，保留实测帧率标准。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.72",
+        updatedAt = "",
+        summary = "修正实体回车输入路径并完善知识目录验收",
+        sections = listOf(
+            AndroidUpdateSection("便签输入", listOf(
+                "无修饰键且未在输入法组词时，实体回车优先进入当前正文；保留原有回退路径。"
+            )),
+            AndroidUpdateSection("设备验收", listOf(
+                "识别 Android 15 和 16 的知识目录控件，保留可见性、SQLite 精确回执与原有用时门槛。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.71",
+        updatedAt = "",
+        summary = "减少便签排序和历史恢复的重复工作，保护同步数据库",
+        sections = listOf(
+            AndroidUpdateSection("响应性能", listOf(
+                "按需读取便签标题，保持置顶和排序规则；没有公式的回答不再加载闲置公式资源。"
+            )),
+            AndroidUpdateSection("历史与同步", listOf(
+                "快照恢复保留原有校验，备份恢复不覆盖并行恢复的数据库，启动备份状态改用原子替换。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.70",
+        updatedAt = "",
+        summary = "连续空行完整保存并减少计时卡片中性图层",
+        sections = listOf(
+            AndroidUpdateSection("保存可靠性", listOf(
+                "连续按下回车时，每一次物理按键都先进入当前正文状态；纯空行不再经过异步焦点切换，三次回车可按原样进入版本、强停和重启后的持久化内容。"
+            )),
+            AndroidUpdateSection("计时性能", listOf(
+                "普通滑动时卡片不再创建数值均为中性的变换 RenderNode；只有按压、拖动或占位透明度真实变化时才临时启用原变换层。",
+                "计时视觉、固定14格顺序、真实时间、BREAK 声音及60Hz滑动 P95 16.7毫秒预算不变。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.69",
+        updatedAt = "",
+        summary = "计时滑动不再合成逐卡空图层",
+        sections = listOf(AndroidUpdateSection("计时性能", listOf(
+            "计时读数和表盘指针继续按真实时间更新，但直接复用 LazyGrid 卡片已有的 RenderNode，不再为每个可见计时卡片额外建立空 graphicsLayer。",
+            "表盘刻度、渐变、指针、字体、14格顺序、BREAK 声音、普通计时和游戏计时行为保持不变，60Hz 滑动 P95 上限仍为16.7毫秒。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.68",
+        updatedAt = "",
+        summary = "目录身份内容一次绘制到独立透明表面",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "标题、子项数和档案图标只在目录或主题变化时绘制到独立透明 Surface，弹簧期间不再让主目录窗口重复栅格化身份内容。",
+            "平台继续以无回弹中等刚度曲线、原方向和百分之八位移移动该小表面；目录列表、卡片、按钮和数据行为保持不变，16.7毫秒预算不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.67",
+        updatedAt = "",
+        summary = "目录身份行改用轻量原生显示基元",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "移除标题区域内嵌的第二个 Compose 场景，使用原生线性布局、文本视图和自绘档案图标复现原字体层级、颜色、两行省略和子项数。",
+            "无回弹中等刚度弹簧仍在 RenderThread 上直接驱动身份行位移；不再创建临时离屏图层，目录卡片、列表、按钮和数据行为保持不变，16.7毫秒预算不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.66",
+        updatedAt = "",
+        summary = "目录弹簧只合成缓存后的身份表面",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "保留渲染线程中的无回弹中等刚度弹簧、原方向和百分之八位移；动画开始时仅缓存标题、图标和子项数所在的独立身份视图。",
+            "每个动画帧只变换这张小型身份表面，结束或取消时由平台恢复原图层类型。目录卡片、列表、操作按钮和全屏背景不建立离屏纹理，16.7毫秒预算不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.65",
+        updatedAt = "",
+        summary = "目录弹簧由渲染线程直接推进",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "保留独立身份视图、原方向和百分之八初始位移；按无回弹、中等刚度的临界阻尼解析式生成弹簧插值路径，由平台 RenderThread 直接推进 RenderNode 位移。",
+            "目录 Compose 树和界面线程不再为弹簧逐帧提交位置；过期动画通过代次票据取消，退出时取消并复位。原字体、图标、层级、保存行为和16.7毫秒预算不变。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.64",
+        updatedAt = "",
+        summary = "目录动效独立渲染并缓存计时环境光",
+        sections = listOf(AndroidUpdateSection("渲染性能", listOf(
+            "知识目录标题使用独立平台视图的 RenderNode 执行与原参数相同的无回弹中等刚度弹簧，不再通过 Compose 快照逐帧提交整个宿主表面。",
+            "计时工作台运行环境光改为缓存绘制内容，仅通过图层透明度和缩放保持原脉动视觉，避免滑动时每帧重建全屏径向渐变；16.7毫秒预算不变，仍需同提交签名模拟器复验。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.63",
+        updatedAt = "",
+        summary = "按显示帧发布最新目录位置",
+        sections = listOf(AndroidUpdateSection("知识动效", listOf(
+            "目录弹簧继续按真实时间运行并写入容量为一的合并通道；显示端在每个显示帧排空通道，只将当时最新位置发布到标题局部图层。",
+            "移除串行 GPU 提交回执等待，避免 SwiftShader 回执延迟将动效限制为约30 Hz；保留原弹簧、方向、百分之八位移、卡片视觉及16.7毫秒预算，仍需同提交签名模拟器复验。"
+        )))
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.62",
+        updatedAt = "",
+        summary = "合并过期目录动效帧并保持弹簧按真实时间推进",
+        sections = listOf(
+            AndroidUpdateSection("知识动效", listOf(
+                "弹簧计算继续按真实时间推进，显示端仅提交当前最新位置，不再让旧位置在渲染队列中排队。",
+                "前一可见帧提交后才发布下一最新位置；模拟器或设备变慢时自动合并已过期的中间状态。",
+                "保留原弹簧、方向、位移、标题局部图层和完整帧 16.7 毫秒验收标准。"
+            )),
+            AndroidUpdateSection("可靠性", listOf(
+                "页面遮挡或生命周期切换时使用有界等待并注销未完成回调，避免后台任务和回调泄漏。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.61",
+        updatedAt = "",
+        summary = "限制目录动画提交队列并移除工作台重复离屏纹理",
+        sections = listOf(
+            AndroidUpdateSection("知识动效", listOf(
+                "目录标题最多保留两个待提交位置，在不漏掉下一次垂直同步的同时阻止渲染队列无限积压。",
+                "资料卡纸张与移动标题改为相邻图层，标题移动不会重新记录静止纸张和操作区。"
+            )),
+            AndroidUpdateSection("计时工作台", listOf(
+                "工作台标题和计时卡片复用 LazyGrid 自有 RenderNode，不再为每个可见卡片额外分配离屏纹理。",
+                "保留固定 14 格、拟物卡片、阴影、计时读数和全部拖动变换。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.60",
+        updatedAt = "",
+        summary = "让知识目录动效直接使用 Compose 合并帧时钟",
+        sections = listOf(
+            AndroidUpdateSection("知识动效", listOf(
+                "目录标题继续使用原弹簧、方向和位移，不再在每个动画帧后额外等待一次平台提交。",
+                "保留单个目录框架和局部标题图层，目录卡片、按钮和正文列表保持静止。"
+            )),
+            AndroidUpdateSection("验收要求", listOf(
+                "继续以真实完整帧 P95 不超过 16.7 毫秒验收，不减少动作、样本或视觉效果。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.59",
+        updatedAt = "",
+        summary = "修复目录重返后的操作生命周期并完善连续输入验收",
+        sections = listOf(
+            AndroidUpdateSection("知识与便签", listOf(
+                "目录重返时由当前文件夹任务直接管理读取、拖动和新建操作，避免旧页面回调阻断当前目录。",
+                "连续输入后等待同一编辑状态进入可访问树，不补写或重试任何按键。"
+            )),
+            AndroidUpdateSection("验收证据", listOf(
+                "模拟器系统桌面异常按发生次数分别留证，应用异常仍立即失败。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.58",
+        updatedAt = "",
+        summary = "调整便签连续换行和知识目录返回后的新建操作",
+        sections = listOf(
+            AndroidUpdateSection("便签与知识", listOf(
+                "便签正文连续按回车时，每次从当前光标或选区换行，输入法组词仍由输入法处理。",
+                "从子文件夹返回后，目录标题栏和新建按钮跟随当前目录更新。"
+            )),
+            AndroidUpdateSection("计时与动效", listOf(
+                "限制静态计时卡片的缓存尺寸，减少连续滑动时的重复分配。知识目录标题恢复自动合成。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.57",
+        updatedAt = "",
+        summary = "减少工作台滑动和知识目录转场的重复栅格化",
+        sections = listOf(
+            AndroidUpdateSection("计时与知识", listOf(
+                "工作台滑动时只缓存内容未变化的静态卡片；运行中的计时读数继续直接绘制。",
+                "知识目录只缓存正在平移的标题行，不改变动效时长、弹簧参数或视觉层级。",
+                "百万档恢复后等待新建页对话框进入可访问树，创建动作仍只执行一次。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.56",
+        updatedAt = "",
+        summary = "适配新版动效接口并保持原有位移动画",
+        sections = listOf(
+            AndroidUpdateSection("计时与知识", listOf(
+                "计时卡片和知识目录使用新版列表位移动画接口，继续沿用原弹簧参数，不增加淡入淡出。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.55",
+        updatedAt = "",
+        summary = "修复编辑器偶发退出并恢复知识目录稳定动效",
+        sections = listOf(
+            AndroidUpdateSection("知识与编辑", listOf(
+                "更新编辑输入基础组件，避免输入法光标信息更新时偶发退出。",
+                "知识目录恢复经过验证的提交节拍；验收输入按独立物理按键逐个确认，漏字会在保存前失败。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.54",
+        updatedAt = "",
+        summary = "减少工作台滑动和知识目录动效的渲染排队",
+        sections = listOf(
+            AndroidUpdateSection("计时与知识", listOf(
+                "计时卡片滑动时直接复用现有绘制层，知识目录动效由系统帧时钟连续驱动。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.53",
+        updatedAt = "",
+        summary = "减少长期使用后核对已删除图片的耗时",
+        sections = listOf(
+            AndroidUpdateSection("便签与知识", listOf(
+                "读取和保存工作区时按图片编号核对删除记录，保留历史版本和重新添加的图片。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.52",
+        updatedAt = "",
+        summary = "减少工作区校验和历史快照处理的重复计算",
+        sections = listOf(
+            AndroidUpdateSection("本地数据", listOf(
+                "减少读取旧版便签和知识页面时的重复查找，保留原有版本、附件和加密保护。",
+                "计时记录没有重复编号时，复用原有记录列表。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.51",
         updatedAt = "",

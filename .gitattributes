@@ -8,3 +8,6 @@
 # Preserve the exact offline formula resources covered by katex_manifest.json.
 native/gridtimer_native/src/desktop/assets/katex_v0.18.7.min.js -text
 native/gridtimer_native/src/desktop/assets/katex_v0.18.7_embedded.css -text
+
+# Shared Android/Windows review template source uses canonical line endings.
+native/gridtimer_native/src/desktop/review_template.zh.md text eol=lf

@@ -343,6 +343,7 @@ const REPOSITORY: &str = r####"    internal suspend fun knowledgeContainerAction
         awaitInitialized()
         var applied = false
         var transformEntered = false
+        var nativeFailure = "not_run"
         val creating = action == "create_page" || action == "create_folder"
         val operationStarted = System.nanoTime()
         fun recordHierarchyStage(phase: String, started: Long) {
@@ -398,12 +399,20 @@ const REPOSITORY: &str = r####"    internal suspend fun knowledgeContainerAction
                         // Dangling descendants or an unrecognized/corrupt result must
                         // take the original lossless full-tree path, never a partial write.
                         val nativeStarted = System.nanoTime()
-                        val originalJson = json.encodeToString(data)
+                        // Finance can pair amountMinor=1..99 with the default amount=0.
+                        // Rust requires the explicit zero on the wire. Use the same
+                        // lossless encoding as the durable snapshot; leave its guard intact.
+                        val originalJson = strictPersistedJson.encodeToString(data)
                         val mutatedJson = NativeOptimizerBridge.knowledgeContainerActionAppDataJson(
                             originalJson, action, id, parentId, title, mutationAt)
                         recordHierarchyStage("hierarchy_rust_mutation", nativeStarted)
                         val decodeStarted = System.nanoTime()
                         val decoded = mutatedJson?.let { decodeNativeAppData(it) }
+                        nativeFailure = when {
+                            mutatedJson == null -> "native_return_none"
+                            decoded == null -> "strict_decode_rejected"
+                            else -> "none"
+                        }
                         recordHierarchyStage("hierarchy_decode", decodeStarted)
                         decoded?.also { applied = true } ?: data
                     }
@@ -417,7 +426,10 @@ const REPOSITORY: &str = r####"    internal suspend fun knowledgeContainerAction
                 else -> "durable_write"
             }
             if (!committed) logDiagnosticEvent(
-                category = "notes.local_save.hierarchy_failure", message = "stage=$failureStage"
+                category = "notes.local_save.hierarchy_failure",
+                // Only a fixed phase code. Never log the action's operands or raw JSON.
+                message = if (failureStage == "native_validation") "stage=$failureStage result=$nativeFailure"
+                    else "stage=$failureStage"
             )
             val detail = when (failureStage) {
                 "committed" -> "本地已保存"
@@ -711,6 +723,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUp
@@ -1779,80 +1792,396 @@ private data class KnowledgeDirectoryDragVisual(
     val heightPx: Int
 )
 
-// Back pressure for this title alone. Register inside the parent frame
-// callback, before draw dispatch. A fast renderer can deliver every vsync.
-// A slow renderer gets the next real spring position, never a queue of old
-// positions. No listener survives a cancelled navigation.
-@androidx.annotation.RequiresApi(29)
-private class DirectoryCommitClock(
-    private val view: android.view.View,
-    private val upstream: MonotonicFrameClock,
-    private val position: () -> Float
-) : MonotonicFrameClock {
-    override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
-        val committed = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val callback = Runnable { committed.complete(Unit) }
-        var pending: android.view.ViewTreeObserver? = null
-        try {
-            val result = upstream.withFrameNanos { time ->
-                val before = position()
-                val sample = onFrame(time)
-                val after = position()
-                if (after != before && after != 0f && view.isAttachedToWindow && view.isHardwareAccelerated) {
-                    val observer = view.viewTreeObserver
-                    if (observer.isAlive) {
-                        observer.registerFrameCommitCallback(callback)
-                        pending = observer
-                    }
+// Keep the original critically damped spring on the bounded platform view.
+// ViewPropertyAnimator still invalidates view properties on each sample.
+// Keep the title pixels in the separate surface; the translating host view
+// needs no window-side background or per-frame Compose state.
+private class KnowledgeDirectoryMotion(
+    private val routeKey: String,
+    private val initialOffset: Float
+) {
+    private var boundView: android.view.View? = null
+    private var boundActive = false
+    private var generation = 0L
+    private var pendingStart: android.view.View.OnLayoutChangeListener? = null
+
+    private fun cancelPendingStart() {
+        val listener = pendingStart ?: return
+        pendingStart = null
+        boundView?.removeOnLayoutChangeListener(listener)
+    }
+
+    companion object {
+        private const val SETTLE_MILLIS = 240L
+        private const val SPRING_SAMPLES = 32
+        private val criticallyDampedSpring: android.animation.TimeInterpolator by lazy {
+            check(androidx.dynamicanimation.animation.SpringForce.DAMPING_RATIO_NO_BOUNCY == 1f)
+            val omega = kotlin.math.sqrt(
+                androidx.dynamicanimation.animation.SpringForce.STIFFNESS_MEDIUM.toDouble()
+            )
+            val durationSeconds = SETTLE_MILLIS / 1000.0
+            val path = android.graphics.Path().apply {
+                moveTo(0f, 0f)
+                for (sample in 1 until SPRING_SAMPLES) {
+                    val fraction = sample.toFloat() / SPRING_SAMPLES
+                    val time = durationSeconds * fraction
+                    val remaining = (1.0 + omega * time) * kotlin.math.exp(-omega * time)
+                    lineTo(fraction, (1.0 - remaining).toFloat().coerceIn(0f, 1f))
                 }
-                sample
+                lineTo(1f, 1f)
             }
-            // The platform need not commit an occluded or unchanged window.
-            // Suspend only this animation, never the UI thread or another clock.
-            if (pending != null && !committed.isCompleted) {
-                kotlinx.coroutines.withTimeoutOrNull(48L) { committed.await() }
+            android.view.animation.PathInterpolator(path)
+        }
+    }
+
+    fun bind(view: android.view.View, active: Boolean) {
+        if (boundView === view && boundActive == active) return
+        cancelPendingStart()
+        val ticket = ++generation
+        view.animate().cancel()
+        boundView = view
+        boundActive = active
+        if (!active || initialOffset == 0f) {
+            view.translationX = 0f
+            return
+        }
+        val start = {
+            if (boundView === view && boundActive && generation == ticket) {
+                view.translationX = kotlin.math.round(view.width * initialOffset)
+                view.animate()
+                    .translationX(0f)
+                    .setDuration(SETTLE_MILLIS)
+                    .setInterpolator(criticallyDampedSpring)
+                    .withEndAction {
+                        if (boundView === view && generation == ticket) view.translationX = 0f
+                    }
+                    .start()
             }
-            return result
-        } finally {
-            val observer = pending
-            if (observer != null && observer.isAlive && !committed.isCompleted) {
-                observer.unregisterFrameCommitCallback(callback)
+        }
+        if (view.isLaidOut && view.width > 0) start()
+        else {
+            val listener = object : android.view.View.OnLayoutChangeListener {
+                override fun onLayoutChange(
+                    changed: android.view.View, left: Int, top: Int, right: Int, bottom: Int,
+                    oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
+                ) {
+                    // Android may already be iterating a copy of removed listeners.
+                    if (pendingStart !== this || changed.width <= 0) return
+                    cancelPendingStart()
+                    start()
+                }
             }
+            pendingStart = listener
+            view.addOnLayoutChangeListener(listener)
+        }
+    }
+
+    fun release(view: android.view.View) {
+        if (boundView === view) {
+            generation += 1
+            cancelPendingStart()
+            view.animate().cancel()
+            boundView = null
+            boundActive = false
+            view.translationX = 0f
+        }
+    }
+
+    override fun toString(): String = routeKey
+}
+
+private data class KnowledgeIdentityModel(
+    val routeKey: String?,
+    val folder: Boolean,
+    val title: String,
+    val itemCount: String,
+    val titleColor: Int,
+    val subtitleColor: Int,
+    val dark: Boolean,
+    val titleSizeSp: Float,
+    val labelSizeSp: Float
+)
+
+private class KnowledgeIdentitySurface(context: android.content.Context) :
+    android.view.SurfaceView(context), android.view.SurfaceHolder.Callback {
+    private var model: KnowledgeIdentityModel? = null
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val path = android.graphics.Path()
+    private val titleTypeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+    private val subtitleTypeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+
+    private data class TextSpec(
+        val model: KnowledgeIdentityModel, val width: Int, val density: Float,
+        val scaledDensity: Float, val locales: android.os.LocaleList
+    )
+
+    private class PreparedText(
+        val spec: TextSpec, val title: android.text.StaticLayout, val subtitle: android.text.StaticLayout
+    ) {
+        val desiredHeight = kotlin.math.max((46f * spec.density).roundToInt(), title.height + subtitle.height)
+    }
+
+    private data class PostedFrame(
+        val text: PreparedText, val viewHeight: Int, val surfaceWidth: Int,
+        val surfaceHeight: Int, val format: Int
+    )
+
+    private var preparedText: PreparedText? = null
+    // Retain the built-in root label/count, never a previous folder title or a post receipt.
+    private class RootShaping(val config: android.content.res.Configuration, val text: PreparedText)
+    private var rootShaping: RootShaping? = null
+    private var postedFrame: PostedFrame? = null
+    private var surfaceFormat = android.graphics.PixelFormat.UNKNOWN
+    var onIdentityPosted: (() -> Unit)? = null
+
+    init {
+        setZOrderOnTop(true)
+        holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+        holder.addCallback(this)
+        // A transparent ColorDrawable still disables the host's skip-draw
+        // path. The separate top surface is cleared on every actual post.
+        background = null
+    }
+
+    fun update(next: KnowledgeIdentityModel) {
+        if (model == next) return
+        val previousText = preparedText
+        model = next
+        if (width <= 0 || previousText == null ||
+            prepareText(next, width).desiredHeight != previousText.desiredHeight) requestLayout()
+        // Submit the exact incoming title before the new route can draw or start
+        // its spring. A failed post may not leave old folder pixels or semantics.
+        if (!renderSurface() && postedFrame != null) {
+            clearPostedFrame()
+            // The default visibility lifecycle retires the old buffer before
+            // trying a fresh one. No deferred callback can revive an old route.
+            visibility = INVISIBLE
+            visibility = VISIBLE
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = android.view.View.MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        val desired = model?.let { prepareText(it, width).desiredHeight }
+            ?: (46f * resources.displayMetrics.density).roundToInt()
+        setMeasuredDimension(width, resolveSize(desired, heightMeasureSpec))
+    }
+
+    override fun onConfigurationChanged(config: android.content.res.Configuration) {
+        super.onConfigurationChanged(config)
+        preparedText = null
+        rootShaping = null
+        requestLayout()
+        renderSurface()
+    }
+
+    fun releaseIdentity() {
+        model = null
+        preparedText = null
+        rootShaping = null
+        clearPostedFrame()
+        // Releasing (rather than resetting) this AndroidView on a workspace
+        // switch also retires its pixels before a new workspace can be shown.
+        visibility = INVISIBLE
+        holder.removeCallback(this)
+    }
+
+    private fun prepareText(current: KnowledgeIdentityModel, width: Int): PreparedText {
+        val metrics = resources.displayMetrics
+        val spec = TextSpec(current, width, metrics.density, metrics.scaledDensity,
+            android.os.LocaleList.getAdjustedDefault())
+        preparedText?.let { if (it.spec == spec) return it }
+        if (current.routeKey == null) rootShaping?.let { cached ->
+            if (cached.text.spec == spec && cached.config == resources.configuration) {
+                preparedText = cached.text
+                return cached.text
+            }
+        }
+        val textWidth = (width - 58f * spec.density).roundToInt().coerceAtLeast(1)
+        val titlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = current.titleColor
+            textSize = current.titleSizeSp * spec.scaledDensity
+            typeface = titleTypeface
+        }
+        val subtitlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = current.subtitleColor
+            textSize = current.labelSizeSp * spec.scaledDensity
+            typeface = subtitleTypeface
+        }
+        val title = android.text.StaticLayout.Builder.obtain(
+            current.title, 0, current.title.length, titlePaint, textWidth)
+            .setIncludePad(false).setMaxLines(2)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+        val subtitle = android.text.StaticLayout.Builder.obtain(
+            current.itemCount, 0, current.itemCount.length, subtitlePaint, textWidth)
+            .setIncludePad(false).setMaxLines(1)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+        return PreparedText(spec, title, subtitle).also {
+            preparedText = it
+            if (current.routeKey == null) {
+                rootShaping = RootShaping(android.content.res.Configuration(resources.configuration), it)
+            }
+        }
+    }
+
+    fun hasPostedCurrentIdentity(): Boolean {
+        val current = model ?: return false
+        return holder.surface.isValid && postedFrame?.text?.spec?.model == current
+    }
+
+    private fun clearPostedFrame() {
+        postedFrame = null
+        contentDescription = null
+    }
+
+    // Android calls surfaceChanged after creation with the real buffer size.
+    // Do not rasterize (or submit) an identical first frame in both callbacks.
+    override fun surfaceCreated(holder: android.view.SurfaceHolder) = clearPostedFrame()
+    override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+        surfaceFormat = format
+        renderSurface()
+    }
+    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) = clearPostedFrame()
+
+    private fun renderSurface(): Boolean {
+        val current = model ?: return false
+        if (!holder.surface.isValid || width <= 0 || height <= 0) return false
+        val prepared = prepareText(current, width)
+        val buffer = holder.surfaceFrame
+        val frame = PostedFrame(prepared, height, buffer.width(), buffer.height(), surfaceFormat)
+        if (postedFrame == frame) return true
+        try {
+            val canvas = holder.lockCanvas() ?: return false
+            try {
+                canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+                drawGlyph(canvas, current)
+                val top = ((height - prepared.title.height - prepared.subtitle.height) / 2f).coerceAtLeast(0f)
+                val labelX = 58f * prepared.spec.density
+                canvas.save(); canvas.translate(labelX, top); prepared.title.draw(canvas); canvas.restore()
+                canvas.save(); canvas.translate(labelX, top + prepared.title.height); prepared.subtitle.draw(canvas); canvas.restore()
+            } finally {
+                holder.unlockCanvasAndPost(canvas)
+            }
+        } catch (_: RuntimeException) {
+            return false
+        }
+        postedFrame = frame
+        contentDescription = current.title + ", " + current.itemCount
+        onIdentityPosted?.invoke()
+        return true
+    }
+
+    private fun drawGlyph(canvas: android.graphics.Canvas, current: KnowledgeIdentityModel) {
+        val glyphSize = 46f * resources.displayMetrics.density
+        val unit = glyphSize / 32f
+        val ox = (glyphSize - 32f * unit) / 2f
+        val oy = (height - 32f * unit) / 2f
+        fun x(value: Float) = ox + value * unit
+        fun y(value: Float) = oy + value * unit
+        path.reset()
+        paint.style = android.graphics.Paint.Style.FILL
+        if (current.folder) {
+            path.moveTo(x(3f), y(25f)); path.lineTo(x(3f), y(8f))
+            path.quadTo(x(3f), y(6f), x(5.5f), y(6f))
+            path.lineTo(x(12f), y(6f)); path.lineTo(x(15.5f), y(9f))
+            path.lineTo(x(26f), y(9f)); path.quadTo(x(29f), y(9f), x(29f), y(12f))
+            path.lineTo(x(29f), y(25f)); path.close()
+            paint.color = if (current.dark) 0xFF927554.toInt() else 0xFFD6AC74.toInt()
+            canvas.drawPath(path, paint)
+            paint.color = if (current.dark) 0xFF987951.toInt() else 0xFFDEC18D.toInt()
+            canvas.drawRoundRect(x(2f), y(13f), x(30f), y(29f), 3f * unit, 3f * unit, paint)
+            paint.color = if (current.dark) 0xFFC7A57B.toInt() else 0xFFF4D7A1.toInt()
+            canvas.drawRoundRect(x(2f), y(12f), x(30f), y(26f), 3f * unit, 3f * unit, paint)
+        } else {
+            path.moveTo(x(7f), y(3f)); path.lineTo(x(23f), y(3f))
+            path.lineTo(x(29f), y(9f)); path.lineTo(x(29f), y(26f))
+            path.quadTo(x(29f), y(28f), x(27f), y(28f)); path.lineTo(x(9f), y(28f))
+            path.quadTo(x(7f), y(28f), x(7f), y(26f)); path.close()
+            paint.color = if (current.dark) 0xFF626A74.toInt() else 0xFFFFFFFF.toInt()
+            canvas.drawPath(path, paint)
+            paint.color = if (current.dark) 0xFFACB4BE.toInt() else 0xFFB8AFA3.toInt()
+            path.reset(); path.moveTo(x(23f), y(3f)); path.lineTo(x(23f), y(9f))
+            path.lineTo(x(29f), y(9f)); path.close(); canvas.drawPath(path, paint)
+            for (row in 0..2) {
+                val top = y(14f + row * 4f)
+                canvas.drawRect(x(11f), top, x(if (row == 2) 21f else 25f), top + unit, paint)
+            }
+            paint.color = if (current.dark) 0xFF454D58.toInt() else 0xFFE4DCD0.toInt()
+            canvas.drawRoundRect(x(9f), y(26f), x(27f), y(27f), unit, unit, paint)
         }
     }
 }
 
-private class KnowledgeDirectoryMotion(initialOffset: Float) {
-    private val translation = Animatable(initialOffset)
+private class KnowledgeIdentityHost(
+    private val surface: KnowledgeIdentitySurface
+) {
+    private var motion: KnowledgeDirectoryMotion? = null
+    private var motionActive = false
 
-    // Move the cached title display list by a layer property. A draw modifier
-    // re-recorded the surrounding content on the API 35 simulator.
-    val titleLayer: Modifier = Modifier.graphicsLayer {
-        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
-        // Avoid resampling text at fractional positions on every spring frame.
-        translationX = kotlin.math.round(size.width * translation.value)
+    init {
+        surface.onIdentityPosted = ::bindPostedMotion
     }
 
-    suspend fun settle(active: Boolean, view: android.view.View) {
-        if (!active) translation.snapTo(0f)
-        else if (translation.value != 0f) {
-            // Wait for the incoming directory's first layout before moving its title.
-            withFrameNanos { }
-            val parent = kotlin.coroutines.coroutineContext[MonotonicFrameClock]
-            if (android.os.Build.VERSION.SDK_INT >= 29 && parent != null && view.isHardwareAccelerated) {
-                val clock = DirectoryCommitClock(view, parent) { translation.value }
-                kotlinx.coroutines.withContext(clock) { animateTitle() }
-            } else animateTitle()
+    fun update(next: KnowledgeIdentityModel, nextMotion: KnowledgeDirectoryMotion, active: Boolean) {
+        if (motion !== nextMotion) {
+            motion?.release(surface)
+            motion = nextMotion
         }
+        motionActive = active
+        surface.update(next)
+        // Also cover a new active flag when the exact frame is already posted.
+        bindPostedMotion()
     }
 
-    private suspend fun animateTitle() {
-        translation.animateTo(0f, spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium,
-            visibilityThreshold = 0.001f
-        ))
+    private fun bindPostedMotion() {
+        val view = surface
+        val motion = motion ?: return
+        val active = motionActive
+        if (active && !view.hasPostedCurrentIdentity()) return
+        motion.bind(view, active)
     }
+
+    fun release() {
+        surface.onIdentityPosted = null
+        motion?.release(surface)
+        motion = null
+        surface.releaseIdentity()
+    }
+}
+
+private fun knowledgeIdentityPlatformView(
+    context: android.content.Context
+): KnowledgeIdentitySurface = KnowledgeIdentitySurface(context).apply {
+    tag = KnowledgeIdentityHost(this)
+}
+
+@Composable
+private fun KnowledgeAnimatedIdentityRow(
+    motion: KnowledgeDirectoryMotion,
+    routeKey: String?,
+    folder: Boolean,
+    title: String,
+    itemCount: String,
+    archive: KnowledgeArchivePalette,
+    active: Boolean
+) {
+    val titleSize = MaterialTheme.typography.titleLarge.fontSize.value
+        .takeIf { it.isFinite() && it > 0f } ?: 22f
+    val labelSize = MaterialTheme.typography.labelMedium.fontSize.value
+        .takeIf { it.isFinite() && it > 0f } ?: 12f
+    val model = KnowledgeIdentityModel(routeKey, folder, title, itemCount,
+        archive.ink.toArgb(), archive.ink.copy(alpha = 0.70f).toArgb(),
+        MaterialTheme.colorScheme.background.luminance() < 0.5f, titleSize, labelSize)
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = Modifier.fillMaxWidth(),
+        factory = { context -> knowledgeIdentityPlatformView(context).also { it.update(model) } },
+        update = { view ->
+            (view.tag as KnowledgeIdentityHost).update(model, motion, active)
+        },
+        onRelease = { view ->
+            (view.tag as KnowledgeIdentityHost).release()
+        }
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1881,14 +2210,14 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
         }
     }
     SideEffect { previous.set(route) }
-    val motion = remember(workspace, parentId, initialOffset) { KnowledgeDirectoryMotion(initialOffset) }
-    val view = androidx.compose.ui.platform.LocalView.current
-    LaunchedEffect(motion, active, view) { motion.settle(active, view) }
+    val motion = remember(workspace, parentId, initialOffset) {
+        KnowledgeDirectoryMotion("$workspace:$parentId", initialOffset)
+    }
     // The document transition frame owns the opaque window background.
     val viewport = Modifier.fillMaxSize().clipToBounds()
     Box(if (active) viewport else viewport.clearAndSetSemantics {}) {
         KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,
-            route = route, titleMotion = motion.titleLayer,
+            route = route, titleMotion = motion,
             onBack = onBack, onBrowse = onBrowse, onOpen = onOpen, onRequest = onRequest)
         if (!active) DocumentEditorInputBarrier()
     }
@@ -1898,7 +2227,7 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
 @Composable
 private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: String?, busy: Boolean,
     message: String, currentScope: () -> KnowledgeDirectoryOrderScope?,
-    route: DirectoryRoute, titleMotion: Modifier,
+    route: DirectoryRoute, titleMotion: KnowledgeDirectoryMotion,
     onBack: () -> Unit, onBrowse: (String?) -> Unit,
     onOpen: (KnowledgeHierarchyNode) -> Unit, onRequest: (KnowledgeHierarchyRequest) -> Unit) {
     val workspace = LocalNoteMediaWorkspaceKey.current
@@ -1908,6 +2237,9 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val haptic = LocalHapticFeedback.current
     val workerScope = key(workspace, parentId) { rememberCoroutineScope() }
     val listState = key(workspace, parentId) { rememberLazyListState() }
+    // Retain the bounded title surface between folders, never across
+    // workspaces. The Bundle-compatible header key cannot match a document ID.
+    val headerKey = remember(workspace) { arrayListOf("archive-identity", workspace) }
     val directoryScope = remember(index, workspace, parentId, active, busy) {
         knowledgeDirectoryOrderScope(index, workspace, parentId, active && !busy)
     }
@@ -1915,19 +2247,22 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val latestScope by rememberUpdatedState(directoryScope)
     val latestFreshScope by rememberUpdatedState(currentScope)
     val latestInteractive by rememberUpdatedState(active && !busy)
-    val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }
     // Empty and singleton directories have exactly one possible visible order.
     // A cardinality transition back to multiple children must acquire a fresh
     // durable order before any drag or accessibility reorder can be admitted.
     val needsStoredOrder = directoryScope.requiresStoredOrder
     var savedIds by remember(workspace, parentId, needsStoredOrder) { mutableStateOf<List<String>>(emptyList()) }
-    var loaded by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(false) }
+    var loaded by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(!needsStoredOrder) }
     var loading by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(needsStoredOrder) }
     var saving by remember(workspace, parentId) { mutableStateOf(false) }
     var reload by remember(workspace, parentId) { mutableIntStateOf(0) }
     var orderMessage by remember(workspace, parentId, needsStoredOrder) { mutableStateOf("") }
     var pendingIds by remember(workspace, parentId) { mutableStateOf<List<String>?>(null) }
-    var previewIds by remember(workspace, parentId) { mutableStateOf<List<String>?>(null) }
+    var previewIds by remember(workspace, parentId) {
+        // Each position change publishes a distinct immutable projected list.
+        // Structural equality would walk an entire long prefix on each move.
+        mutableStateOf<List<String>?>(null, androidx.compose.runtime.referentialEqualityPolicy())
+    }
     var dragging by remember(workspace, parentId) { mutableStateOf<KnowledgeDirectoryDragVisual?>(null) }
     var autoScrollJob by remember(workspace, parentId) { mutableStateOf<Job?>(null) }
     var autoScrollGeneration by remember(workspace, parentId) { mutableIntStateOf(0) }
@@ -1938,13 +2273,15 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val normalIds = remember(directoryScope, savedIds) { knowledgeDirectoryOrderedIds(directoryScope, savedIds) }
     val draggableIds = remember(directoryScope) { directoryScope.items.filter { it.canDrag }.mapTo(hashSetOf()) { it.id } }
     val displayedIds = pendingIds ?: previewIds ?: normalIds
-    val latestDisplayedIds by rememberUpdatedState(displayedIds)
+    // Admission rejects both active dragging and pending saves, so only
+    // the normal order is needed here; do not compare preview Lists in State.
+    val latestNormalIds by rememberUpdatedState(normalIds)
     val edgePx = with(density) { 64.dp.toPx() }
     val maxScrollPx = with(density) { 18.dp.toPx() }
     val hysteresisPx = with(density) { 5.dp.toPx() }
 
     fun freshScope(): KnowledgeDirectoryOrderScope? = latestFreshScope()?.takeIf {
-        callbacksAlive.get() && latestInteractive && it.workspaceKey == workspace && it.parentId == parentId
+        latestInteractive && it.workspaceKey == workspace && it.parentId == parentId
     }
     fun stopAutoScroll() {
         autoScrollGeneration++
@@ -1958,7 +2295,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         previewIds = null
     }
     fun navigation(action: () -> Unit) {
-        if (!callbacksAlive.get() || !latestInteractive || saving || freshScope() == null) return
+        if (!latestInteractive || saving || freshScope() == null) return
         cancelDrag()
         action()
     }
@@ -1974,7 +2311,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) { false }
-            if (!callbacksAlive.get()) return@launch
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             saving = false
             pendingIds = null
             val stillHere = freshScope()
@@ -2001,18 +2338,17 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         val visual = dragging ?: return
         // Preview uses the current projection; begin/drop/write independently read authoritative state.
         val current = latestScope
-        if (!callbacksAlive.get() || !latestInteractive || !visual.session.expectedScope.isSameSnapshot(current)) {
+        if (!latestInteractive || !visual.session.expectedScope.isSameSnapshot(current)) {
             cancelDrag()
-            if (callbacksAlive.get()) orderMessage = "目录内容或权限已变化，请重新拖动。"
+            orderMessage = "目录内容或权限已变化，请重新拖动。"
             return
         }
-        val ids = visual.session.previewIds
-        val positions = ids.withIndex().associate { it.value to it.index }
-        val sourceIndex = positions[visual.session.draggedId] ?: return
+        val sourceIndex = visual.session.indexInPreview(visual.session.draggedId)
+        if (sourceIndex < 0) return
         val center = pointerY - visual.pointerOffsetY + visual.heightPx / 2f
         val target = listState.layoutInfo.visibleItemsInfo.filter { item ->
             val id = item.key as? String
-            val position = positions[id] ?: -1
+            val position = id?.let(visual.session::indexInPreview) ?: -1
             val midpoint = item.offset + item.size / 2f
             position >= 0 && id != visual.session.draggedId &&
                 ((position > sourceIndex && center > midpoint + hysteresisPx) ||
@@ -2045,7 +2381,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             try {
                 while (isActive) {
                     val current = dragging ?: break
-                    if (!callbacksAlive.get() || !latestInteractive ||
+                    if (!latestInteractive ||
                         !current.session.expectedScope.isSameSnapshot(latestScope)) { cancelDrag(); break }
                     val step = autoScrollStep(current.pointerY)
                     if (step == 0f) break
@@ -2066,7 +2402,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         if (!loaded || loading || saving || dragging != null) return false
         val current = freshScope() ?: return false
         if (!latestScope.isSameSnapshot(current)) return false
-        val session = KnowledgeDirectoryDragSession.start(current, latestDisplayedIds, id) ?: return false
+        val session = KnowledgeDirectoryDragSession.start(current, latestNormalIds, id) ?: return false
         val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id } ?: return false
         val node = latestIndex.nodes[id] ?: return false
         dragging = KnowledgeDirectoryDragVisual(session, node, pointer.y,
@@ -2081,7 +2417,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         if (!loaded || loading || saving || dragging != null) return false
         val current = freshScope() ?: return false
         if (!latestScope.isSameSnapshot(current)) return false
-        val ids = latestDisplayedIds
+        val ids = latestNormalIds
         val sourceIndex = ids.indexOf(id)
         val target = ids.getOrNull(sourceIndex + direction) ?: return false
         val session = KnowledgeDirectoryDragSession.start(current, ids, id) ?: return false
@@ -2091,29 +2427,31 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         return true
     }
 
-    DisposableEffect(callbacksAlive) {
+    DisposableEffect(workerScope) {
         onDispose {
-            callbacksAlive.set(false)
             dragging?.session?.cancel()
             autoScrollJob?.cancel()
             handleBounds.clear()
         }
     }
-    LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {
-        if (!needsStoredOrder) return@LaunchedEffect
-        loading = true
-        try {
-            val stored = KnowledgeDirectoryOrderStore.load(context, workspace, parentId)
-            if (callbacksAlive.get()) { savedIds = stored; loaded = true }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            if (callbacksAlive.get()) {
+    // A directory with at most one child has no saved order to wait for.
+    // Leaving this branch cancels a pending multi-child load on this route.
+    if (needsStoredOrder) {
+        LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {
+            loading = true
+            try {
+                val stored = KnowledgeDirectoryOrderStore.load(context, workspace, parentId)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                savedIds = stored
+                loaded = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
                 loaded = false
                 orderMessage = "无法读取本机目录顺序，请重试。"
+            } finally {
+                loading = false
             }
-        } finally {
-            if (callbacksAlive.get()) loading = false
         }
     }
     LaunchedEffect(directoryScope, active, busy) {
@@ -2128,7 +2466,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val navigationEnabled = active && !busy && !saving && dragging == null
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp)
         .onGloballyPositioned { viewport.set(it) }
-        .pointerInput(workspace, parentId, callbacksAlive) {
+        .pointerInput(workspace, parentId, workerScope) {
             // The viewport owns the pointer: recycling an offscreen dragged row cannot end the gesture.
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -2158,7 +2496,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         }) {
         LazyColumn(Modifier.fillMaxSize(), state = listState, userScrollEnabled = active && dragging == null && !saving,
             contentPadding = PaddingValues(bottom = 100.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item(key = 0L) {
+            item(key = headerKey) {
                 val archive = knowledgeArchivePalette()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
@@ -2188,8 +2526,14 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                 // Keep the opaque archive chrome and interactive controls fixed.
                 // Only the small, noninteractive identity row participates in
                 // directional motion; the action hit targets never translate.
-                Box(
-                    modifier = Modifier.fillMaxWidth().drawWithCache {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    // The chrome is a sibling layer, not the moving row's
+                    // parent display list. Title updates therefore submit one
+                    // small layer property without re-recording the paper.
+                    Spacer(
+                        modifier = Modifier.matchParentSize().graphicsLayer {
+                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
+                        }.drawWithCache {
                         val stroke = 1.dp.toPx()
                         val inset = stroke / 2f
                         val radius = 18.dp.toPx().coerceAtMost(size.minDimension / 2f)
@@ -2205,30 +2549,25 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                                     style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
                             }
                         }
-                    }
-                ) {
+                    })
                     Column(Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(modifier = titleMotion.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            KnowledgeObjectGlyph(node?.isFolder != false, Modifier.size(46.dp))
-                            Column(Modifier.weight(1f)) {
-                                val title = node?.title?.takeIf { it.isNotBlank() }
-                                    ?: localizedUiText(if (node == null) "全部资料" else "无标题")
-                                MaterialText(title,
-                                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = FontWeight.SemiBold, color = archive.ink))
-                                Text(hierarchyItemCount(displayedIds.size),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = archive.ink.copy(alpha = 0.70f))
-                            }
-                        }
+                        KnowledgeAnimatedIdentityRow(
+                            motion = titleMotion,
+                            routeKey = route.id,
+                            folder = node?.isFolder != false,
+                            title = node?.title?.takeIf { it.isNotBlank() }
+                                ?: localizedUiText(if (node == null) "全部资料" else "无标题"),
+                            itemCount = hierarchyItemCount(displayedIds.size),
+                            archive = archive,
+                            active = navigationEnabled
+                        )
                         HorizontalDivider(color = archive.edge.copy(alpha = 0.85f))
-                        KnowledgeHierarchyActions(index, parentId, !navigationEnabled,
-                            onRequest = { request -> navigation { onRequest(request) } },
-                            onOpenBody = node?.note?.let { { navigation { onOpen(node) } } })
+                        key(workspace, parentId) {
+                            KnowledgeHierarchyActions(index, parentId, !navigationEnabled,
+                                onRequest = { request -> navigation { onRequest(request) } },
+                                onOpenBody = node?.note?.let { { navigation { onOpen(node) } } })
+                        }
                     }
                 }
                 if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error)
@@ -2245,7 +2584,11 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                     val handleSlot = directoryScope.canReorder && displayedIds.size > 1 && id in draggableIds
                     val draggable = canSort && handleSlot
                     DisposableEffect(id, handleBounds, draggable) { onDispose { handleBounds.remove(id) } }
-                    var rowModifier = if (dragging != null || pendingIds != null) Modifier.animateItemPlacement(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)) else Modifier
+                    var rowModifier: Modifier = if (dragging != null || pendingIds != null) Modifier.animateItem(
+                        fadeInSpec = null,
+                        placementSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                        fadeOutSpec = null
+                    ) else Modifier
                     if (placeholder) rowModifier = rowModifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { }
                     else if (draggable) rowModifier = rowModifier.semantics {
                         customActions = buildList {
@@ -2484,15 +2827,17 @@ private fun KnowledgeLegalExclusionAction(
     var loaded by remember(workspaceKey, revision) {
         mutableStateOf(KnowledgeLegalExclusionRevisions.cached(workspaceKey, revision))
     }
-    LaunchedEffect(context, workspaceKey, revision) {
-        if (loaded == null) loaded = KnowledgeLegalExclusionRevisions.load(context, workspaceKey, revision)
+    if (loaded == null) {
+        LaunchedEffect(context, workspaceKey, revision) {
+            loaded = KnowledgeLegalExclusionRevisions.load(context, workspaceKey, revision)
+        }
     }
     val policy = loaded?.getOrNull()
     val ids = policy?.ids.orEmpty()
     val direct = if (nodeId == null) policy?.rootExcluded == true else nodeId in ids
     val inherited = remember(index, nodeId, policy) {
         nodeId != null && policy != null && (
-            policy.rootExcluded || index.ancestors(nodeId).any { ancestor -> ancestor.id in ids }
+            policy.rootExcluded || (ids.isNotEmpty() && index.ancestors(nodeId).any { ancestor -> ancestor.id in ids })
         )
     }
     var menuOpen by remember(workspaceKey, nodeId, revision) { mutableStateOf(false) }
@@ -2675,7 +3020,7 @@ mod hierarchy_save_latency_tests {
         assert!(source.contains("hierarchy_fast_create"));
         assert!(source.contains("data.knowledgeCreationContext(id, parentId)"));
         assert!(source.contains("scopedJson?.let"));
-        assert!(source.contains("val originalJson = json.encodeToString(data)"));
+        assert!(source.contains("val originalJson = strictPersistedJson.encodeToString(data)"));
         assert!(source.contains("knowledgeContainerCreateNoteJson"));
         assert!(source.contains("json.decodeFromString(NoteEntry.serializer(), it.toString())"));
         assert!(source.contains("add(createDelta.second)"));
@@ -2685,5 +3030,180 @@ mod hierarchy_save_latency_tests {
         assert!(source.contains("elapsedMs >= 1_000L"));
         assert!(!source.contains("title=$title"));
         assert!(!source.contains("workspace=$expectedWorkspaceKey"));
+        let failure_log = source.split_once(r#"category = "notes.local_save.hierarchy_failure""#)
+            .expect("hierarchy diagnostic").1.split_once("val detail").unwrap().0;
+        assert!(source.contains(r#"mutatedJson == null -> "native_return_none""#));
+        assert!(source.contains(r#"decoded == null -> "strict_decode_rejected""#));
+        assert!(failure_log.contains("result=$nativeFailure"));
+        for private in ["$id", "$title", "$parentId", "$expectedWorkspaceKey", "$originalJson", "$mutatedJson"] {
+            assert!(!failure_log.contains(private));
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod retained_directory_identity_tests {
+    use super::CONTENTS;
+
+    fn section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+        source.split_once(start).unwrap().1.split_once(end).unwrap().0
+    }
+
+    #[test]
+    fn bounded_header_is_retained_only_within_one_workspace() {
+        let frame = section(CONTENTS, "private fun KnowledgeHierarchyBrowserFrame(", "internal fun KnowledgeHierarchyActionDialog(");
+        assert!(frame.contains(r#"val headerKey = remember(workspace) { arrayListOf("archive-identity", workspace) }"#));
+        assert!(frame.contains("item(key = headerKey)"));
+        assert!(frame.contains("routeKey = route.id,"));
+        assert!(frame.contains("key(workspace, parentId) { rememberCoroutineScope() }"));
+        assert!(frame.contains("key(workspace, parentId) { rememberLazyListState() }"));
+        assert!(frame.contains("key(workspace, parentId) {\n                            KnowledgeHierarchyActions("));
+        let bridge = section(CONTENTS, "private fun KnowledgeAnimatedIdentityRow(", "internal fun KnowledgeHierarchyBrowser(");
+        assert!(!bridge.contains("onReset"));
+        assert!(bridge.contains("(view.tag as KnowledgeIdentityHost).release()"));
+        let host = section(CONTENTS, "private class KnowledgeIdentityHost(", "private fun knowledgeIdentityPlatformView(");
+        assert!(host.contains("surface.onIdentityPosted = null"));
+        assert!(host.contains("surface.releaseIdentity()"));
+        let release = section(CONTENTS, "    fun releaseIdentity()", "    private fun prepareText(");
+        assert!(release.contains("model = null"));
+        assert!(release.contains("preparedText = null"));
+        assert!(release.contains("clearPostedFrame()"));
+        assert!(release.contains("visibility = INVISIBLE"));
+        assert!(release.contains("holder.removeCallback(this)"));
+    }
+
+    #[test]
+    fn transparent_title_pixels_belong_only_to_the_top_surface() {
+        let generated = super::render(super::PATH, CONTENTS).unwrap();
+        let surface = section(&generated, "private class KnowledgeIdentitySurface(", "private class KnowledgeIdentityHost(");
+        let init = section(surface, "    init {", "    fun update(next: KnowledgeIdentityModel)");
+        assert!(init.contains("setZOrderOnTop(true)"));
+        assert!(init.contains("holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)"));
+        assert!(init.contains("background = null"));
+        assert!(!surface.contains("setBackgroundColor("));
+        let paint = section(surface, "    private fun renderSurface(): Boolean", "    private fun drawGlyph(");
+        let clear = paint.find("canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)").unwrap();
+        assert!(clear < paint.find("drawGlyph(canvas, current)").unwrap());
+        assert!(clear < paint.find("prepared.title.draw(canvas)").unwrap());
+        assert!(clear < paint.find("prepared.subtitle.draw(canvas)").unwrap());
+    }
+
+    #[test]
+    fn paint_and_shaping_cache_only_exact_current_content_and_geometry() {
+        let surface = section(CONTENTS, "private class KnowledgeIdentitySurface(", "private class KnowledgeIdentityHost(");
+        assert!(surface.contains("TextSpec(current, width, metrics.density, metrics.scaledDensity,"));
+        assert!(surface.contains("preparedText?.let { if (it.spec == spec) return it }"));
+        assert!(surface.contains("prepareText(next, width).desiredHeight != previousText.desiredHeight"));
+        assert!(surface.contains("surfaceCreated(holder: android.view.SurfaceHolder) = clearPostedFrame()"));
+        assert!(surface.contains("surfaceDestroyed(holder: android.view.SurfaceHolder) = clearPostedFrame()"));
+        assert!(surface.contains("PostedFrame(prepared, height, buffer.width(), buffer.height(), surfaceFormat)"));
+        let reuse = surface.find("if (postedFrame == frame) return true").unwrap();
+        let draw = surface.find("holder.lockCanvas()").unwrap();
+        assert!(reuse < draw);
+        assert!(surface.contains(".setIncludePad(false).setMaxLines(2)"));
+        assert!(surface.contains(".setIncludePad(false).setMaxLines(1)"));
+    }
+
+    #[test]
+    fn only_root_layout_can_survive_a_route_switch_and_it_is_never_a_post_receipt() {
+        let surface = section(CONTENTS, "private class KnowledgeIdentitySurface(", "private class KnowledgeIdentityHost(");
+        let prepare = section(surface, "    private fun prepareText(", "    fun hasPostedCurrentIdentity()");
+        let active = prepare.find("if (it.spec == spec) return it").unwrap();
+        let root = prepare.find("if (current.routeKey == null) rootShaping?.let").unwrap();
+        let exact = prepare.find("cached.text.spec == spec && cached.config == resources.configuration").unwrap();
+        let promote = prepare.find("preparedText = cached.text").unwrap();
+        let miss = prepare.find("val textWidth = ").unwrap();
+        assert!(active < root && root < exact && exact < promote && promote < miss);
+        assert!(prepare.contains("if (current.routeKey == null) {\n                rootShaping = RootShaping(android.content.res.Configuration(resources.configuration), it)"));
+        assert!(!prepare.contains("postedFrame") && !prepare.contains("contentDescription"));
+        assert!(section(surface, "override fun onConfigurationChanged(", "fun releaseIdentity(").contains("rootShaping = null"));
+        assert!(section(surface, "fun releaseIdentity(", "private fun prepareText(").contains("rootShaping = null"));
+    }
+
+    #[test]
+    fn publishing_new_identity_never_acknowledges_a_failed_post() {
+        let update = section(CONTENTS, "    fun update(next: KnowledgeIdentityModel)", "    override fun onMeasure(");
+        assert!(update.contains("if (!renderSurface() && postedFrame != null)"));
+        assert!(update.contains("clearPostedFrame()"));
+        assert!(update.contains("visibility = INVISIBLE\n            visibility = VISIBLE"));
+        assert!(!update.contains("postOnAnimation("));
+        let paint = section(CONTENTS, "    private fun renderSurface(): Boolean", "    private fun drawGlyph(");
+        let unlock = paint.find("holder.unlockCanvasAndPost(canvas)").unwrap();
+        let recover = paint.find("catch (_: RuntimeException)").unwrap();
+        let acknowledge = paint.find("postedFrame = frame").unwrap();
+        let describe = paint.find("contentDescription = current.title").unwrap();
+        let notify = paint.find("onIdentityPosted?.invoke()").unwrap();
+        assert!(unlock < recover && recover < acknowledge && acknowledge < describe && describe < notify);
+        assert!(paint[recover..acknowledge].contains("return false"));
+    }
+
+    #[test]
+    fn delayed_motion_cannot_restart_after_deactivation_release_or_rebind() {
+        let motion = section(CONTENTS, "private class KnowledgeDirectoryMotion(", "private data class KnowledgeIdentityModel(");
+        let bind = section(motion, "    fun bind(", "    fun release(");
+        let ticket = bind.find("val ticket = ++generation").unwrap();
+        let start = bind.find("val start = {").unwrap();
+        let stale = bind.find("boundView === view && boundActive && generation == ticket").unwrap();
+        assert!(ticket < start && start < stale && stale < bind.find(".translationX(0f)").unwrap());
+        assert!(bind.find("cancelPendingStart()").unwrap() < bind.find("boundView = view").unwrap());
+        let listener = section(bind, "override fun onLayoutChange(", "pendingStart = listener");
+        assert!(listener.contains("if (pendingStart !== this || changed.width <= 0) return"));
+        assert!(listener.find("cancelPendingStart()").unwrap() < listener.find("start()").unwrap());
+        let release = section(motion, "    fun release(", "    override fun toString()");
+        assert!(release.find("cancelPendingStart()").unwrap() < release.find("boundView = null").unwrap());
+        assert!(motion.contains("boundView?.removeOnLayoutChangeListener(listener)"));
+        assert!(motion.contains("private const val SETTLE_MILLIS = 240L"));
+    }
+
+    #[test]
+    fn active_motion_waits_for_exact_identity_post_even_after_initial_layout() {
+        let surface = section(CONTENTS, "private class KnowledgeIdentitySurface(", "private class KnowledgeIdentityHost(");
+        let ready = section(surface, "    fun hasPostedCurrentIdentity()", "    private fun clearPostedFrame()");
+        assert!(ready.contains("val current = model ?: return false"));
+        assert!(ready.contains("return holder.surface.isValid && postedFrame?.text?.spec?.model == current"));
+        let changed = section(surface, "    override fun surfaceChanged(", "    override fun surfaceDestroyed(");
+        assert!(changed.contains("renderSurface()"));
+
+        let host = section(CONTENTS, "private class KnowledgeIdentityHost(", "private fun knowledgeIdentityPlatformView(");
+        assert!(host.contains("surface.onIdentityPosted = ::bindPostedMotion"));
+        let update = section(host, "    fun update(next: KnowledgeIdentityModel,", "    private fun bindPostedMotion()");
+        let cancel = update.find("motion?.release(surface)").unwrap();
+        let latest = update.find("motionActive = active").unwrap();
+        let refresh = update.find("surface.update(next)").unwrap();
+        assert!(cancel < latest && latest < refresh);
+        assert!(update[refresh..].contains("bindPostedMotion()"));
+        let bind = section(host, "    private fun bindPostedMotion()", "    fun release()");
+        let wait = bind.find("if (active && !view.hasPostedCurrentIdentity()) return").unwrap();
+        let animate = bind.find("motion.bind(view, active)").unwrap();
+        assert!(wait < animate);
+        assert_eq!(CONTENTS.matches("motion.bind(view, active)").count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod directory_drag_preview_contract_tests {
+    use super::CONTENTS;
+
+    #[test]
+    fn drag_scores_only_visible_rows_and_keeps_independent_scope_guards() {
+        let update = CONTENTS
+            .split_once("    fun updateDrag(pointerY: Float)")
+            .unwrap().1
+            .split_once("    fun autoScrollStep(")
+            .unwrap().0;
+        assert!(update.contains("expectedScope.isSameSnapshot(current)"));
+        assert!(update.contains("listState.layoutInfo.visibleItemsInfo.filter"));
+        assert!(update.contains("indexInPreview(") && update.contains("::indexInPreview"));
+        assert!(update.contains("center > midpoint + hysteresisPx"));
+        assert!(update.contains("center < midpoint - hysteresisPx"));
+        assert!(update.contains(".minByOrNull { abs(center - (it.offset + it.size / 2f)) }"));
+        assert!(!update.contains(".associate") && !update.contains(".withIndex"));
+        assert!(CONTENTS.contains("mutableStateOf<List<String>?>(null, androidx.compose.runtime.referentialEqualityPolicy())"));
+        assert!(CONTENTS.contains("val latestNormalIds by rememberUpdatedState(normalIds)"));
+        assert!(!CONTENTS.contains("rememberUpdatedState(displayedIds)"));
+        assert!(CONTENTS.contains("KnowledgeDirectoryDragSession.start(current, latestNormalIds, id)"));
+        assert!(CONTENTS.contains("val proposed = visual.session.finish(current) ?: return"));
+        assert!(CONTENTS.contains("expected.isSameSnapshot(current)"));
     }
 }

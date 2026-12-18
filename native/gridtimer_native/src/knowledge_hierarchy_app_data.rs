@@ -312,6 +312,77 @@ pub fn knowledge_container_create_note_json(
     })).ok()
 }
 
+fn knowledge_set_move_parent(note: &mut NoteEntry, parent: Option<&str>, now: i64) -> Option<()> {
+    knowledge_capture_structure(note, "层级移动前", now)?;
+    knowledge_ensure_page(note).parent_id = parent.map(str::to_owned);
+    // Root moves must not regain the previous legacy parent.
+    note.folder_id = None;
+    Some(())
+}
+
+/// Recovery is available only for the selected live member of a typed cycle.
+/// A branch pointing into a cycle cannot repair it by moving itself to root.
+fn knowledge_selected_typed_cycle_member(data: &AppData, id: &str) -> Option<usize> {
+    let mut index = HashMap::with_capacity(data.notes.len());
+    for (position, note) in data.notes.iter().enumerate() {
+        index.entry(note.id.as_str())
+            .and_modify(|existing| *existing = None)
+            .or_insert(Some(position));
+    }
+    let legacy = data.note_folders.iter().map(|folder| folder.id.as_str()).collect::<HashSet<_>>();
+    let mut seen = HashSet::new();
+    let mut current = id;
+    while seen.insert(current) {
+        let note = &data.notes[(*index.get(current)?)?];
+        if !knowledge_container_mutable(note)
+            || (legacy.contains(current) && !knowledge_legacy_folder_origin(note))
+        {
+            return None;
+        }
+        current = note.document.knowledge.as_ref()?.parent_id.as_deref()?;
+    }
+    (current == id).then_some((*index.get(id)?)?)
+}
+
+/// An explicit move to root can repair exactly the selected cyclic edge.
+/// The shared sanitizer remains unchanged and must accept the entire
+/// hypothetical snapshot after that single removal, then the final write.
+fn knowledge_repair_selected_cycle_root(raw: &str, id: &str, now: i64) -> Option<String> {
+    let mut data = decode_app_data_for_mutation(raw)?;
+    if data.schema_version != APP_DATA_SCHEMA_VERSION {
+        return None;
+    }
+    let position = knowledge_selected_typed_cycle_member(&data, id)?;
+    let source = &mut data.notes[position];
+    let former_parent = source.document.knowledge.as_mut()?.parent_id.take()?;
+    let former_folder = source.folder_id.take();
+    let note_count = data.notes.len();
+    let folder_count = data.note_folders.len();
+    let mut checked = data.sanitized(now)?;
+    // Recovery must not quietly discard merged, deleted or ambiguous records.
+    if checked.notes.len() != note_count || checked.note_folders.len() != folder_count {
+        return None;
+    }
+    let position = checked.notes.iter().position(|note| note.id == id)?;
+    let mut previous = checked.notes[position].clone();
+    if !knowledge_container_mutable(&previous) {
+        return None;
+    }
+    // The normal move snapshot must remember the real former location,
+    // not the provisional root used solely to validate the candidate.
+    previous.document.knowledge.as_mut()?.parent_id = Some(former_parent);
+    previous.folder_id = former_folder;
+    let mut moved = previous.clone();
+    knowledge_set_move_parent(&mut moved, None, now)?;
+    checked.notes[position] = normalize_note_for_save(&checked, moved, Some(&previous), now)?;
+    knowledge_refresh_folder_projection(&mut checked, &HashSet::from([id.to_owned()]), now)?;
+    let validated = checked.sanitized(now)?;
+    if validated.notes.len() != note_count || validated.note_folders.len() != folder_count {
+        return None;
+    }
+    serde_json::to_string(&validated).ok()
+}
+
 /// Atomic hierarchy operations. Empty parent means the knowledge root.
 /// No operation removes a body, attachment, version, or descendants.
 pub fn knowledge_container_action_app_data_json(
@@ -325,7 +396,13 @@ pub fn knowledge_container_action_app_data_json(
     if id.is_empty() || id.len() > 512 || parent_id.len() > 512 || title.chars().count() > 240 {
         return None;
     }
-    let mut data = parse_app_data_for_mutation(raw, now)?;
+    let mut data = match parse_app_data_for_mutation(raw, now) {
+        Some(data) => data,
+        None if action == "move" && parent_id.is_empty() => {
+            return knowledge_repair_selected_cycle_root(raw, id, now);
+        }
+        None => return None,
+    };
     if knowledge_identity_conflict(&data, id) {
         return None;
     }
@@ -497,10 +574,7 @@ pub fn knowledge_container_action_app_data_json(
                     if !knowledge_parent_allowed(&data, id, parent) {
                         return None;
                     }
-                    knowledge_capture_structure(&mut note, "层级移动前", now)?;
-                    knowledge_ensure_page(&mut note).parent_id = parent.map(str::to_string);
-                    // Root moves must not regain the previous legacy parent.
-                    note.folder_id = None;
+                    knowledge_set_move_parent(&mut note, parent, now)?;
                 }
                 "to_folder" | "to_page" => {
                     if action == "to_folder"

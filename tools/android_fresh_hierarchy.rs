@@ -5,9 +5,20 @@ use std::{thread::sleep, time::Duration};
 /// A failed read-only observation is retryable; an old XML file is never
 /// evidence of the current screen. Do not retry taps or keyboard events here.
 pub fn fresh_hierarchy(
+    command: impl FnMut(&[&str]) -> Result<String, String>,
+    path: &str,
+    attempts: usize,
+) -> Result<String, String> {
+    fresh_hierarchy_while(command, path, attempts, |_| true)
+}
+
+/// Preserve the retry rules for ordinary read-only failures, but allow callers
+/// with a bounded host transport to stop at a terminal command deadline.
+pub fn fresh_hierarchy_while(
     mut command: impl FnMut(&[&str]) -> Result<String, String>,
     path: &str,
     attempts: usize,
+    retry: impl Fn(&str) -> bool,
 ) -> Result<String, String> {
     // These are controlled absolute probe paths, never shell expressions.
     if !path.starts_with('/') || !path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-')) {
@@ -27,6 +38,7 @@ pub fn fresh_hierarchy(
         })();
         match result {
             Ok(xml) => return Ok(xml),
+            Err(error) if !retry(&error) => return Err(error),
             Err(error) => last_error = error,
         }
         if attempt + 1 < attempts { sleep(Duration::from_millis(550)); }
@@ -59,5 +71,16 @@ mod tests {
         assert_eq!(calls, 1);
         assert!(result.contains("new heading"));
         assert!(fresh_hierarchy(|_| Ok("<hierarchy>".into()), "/sdcard/probe.xml", 1).is_err());
+    }
+
+    #[test]
+    fn terminal_transport_error_does_not_retry_a_fresh_observation() {
+        let mut calls = 0;
+        let result = fresh_hierarchy_while(|_| {
+            calls += 1;
+            Err("terminal adb deadline".into())
+        }, "/sdcard/probe.xml", 5, |error| error != "terminal adb deadline");
+        assert_eq!(result.unwrap_err(), "terminal adb deadline");
+        assert_eq!(calls, 1);
     }
 }

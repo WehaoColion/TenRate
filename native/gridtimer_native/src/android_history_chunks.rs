@@ -11,7 +11,10 @@
 //! the manifest and referenced chunks in the same transaction. A stored row's
 //! independently authenticated digest remains authoritative. Never remove a
 //! legacy payload until the new representation has been read back and verified.
-use ring::digest::{digest, Context, SHA256};
+use ring::digest::{digest, SHA256};
+
+#[path = "android_recent_history.rs"]
+mod recent;
 
 pub const MAX_RAW_BYTES: usize = 128 * 1024 * 1024;
 const MIN_CHUNK: usize = 256;
@@ -80,32 +83,50 @@ pub fn encode(
     raw: &[u8],
     mut put: impl FnMut(ChunkId, &[u8]) -> Result<(), ChunkError>,
 ) -> Result<Manifest, ChunkError> {
-    if raw.is_empty() || raw.len() > MAX_RAW_BYTES {
-        return Err(ChunkError::Length);
-    }
     let mut chunks = Vec::new();
-    let mut start = 0;
-    let mut hash = 0u64;
-    for (i, &byte) in raw.iter().enumerate() {
-        hash = hash.wrapping_shl(1).wrapping_add(GEAR_TABLE[usize::from(byte)]);
-        let len = i + 1 - start;
-        if len == MAX_CHUNK
-            || (len >= MIN_CHUNK && hash & BOUNDARY_MASK == 0)
-            || i + 1 == raw.len()
-        {
-            let part = &raw[start..i + 1];
-            let id = sha256(part);
-            put(id, part)?;
-            chunks.push(id);
-            start = i + 1;
-            hash = 0;
-        }
-    }
+    visit_chunks(raw, |id, part| {
+        chunks.try_reserve(1).map_err(|_| ChunkError::Storage)?;
+        put(id, part)?;
+        chunks.push(id);
+        Ok(())
+    })?;
     Ok(Manifest {
         raw_bytes: raw.len(),
         raw_digest: sha256(raw),
         chunks,
     })
+}
+
+fn visit_chunks(
+    raw: &[u8],
+    mut put: impl FnMut(ChunkId, &[u8]) -> Result<(), ChunkError>,
+) -> Result<(), ChunkError> {
+    if raw.is_empty() || raw.len() > MAX_RAW_BYTES {
+        return Err(ChunkError::Length);
+    }
+    // Each shift removes one bit of influence. By the first permitted
+    // boundary only the last nine bytes can affect the low nine bits.
+    // SHA-256 still covers all bytes, including the skipped prefix.
+    const WINDOW: usize = BOUNDARY_MASK.ilog2() as usize + 1;
+    let mut remaining = raw;
+    while !remaining.is_empty() {
+        let limit = remaining.len().min(MAX_CHUNK);
+        let mut size = limit;
+        if limit > MIN_CHUNK {
+            let mut hash = 0u64;
+            for (i, &byte) in remaining[..limit].iter().enumerate().skip(MIN_CHUNK - WINDOW) {
+                hash = hash.wrapping_shl(1).wrapping_add(GEAR_TABLE[usize::from(byte)]);
+                if i + 1 >= MIN_CHUNK && hash & BOUNDARY_MASK == 0 {
+                    size = i + 1;
+                    break;
+                }
+            }
+        }
+        let (part, rest) = remaining.split_at(size);
+        put(sha256(part), part)?;
+        remaining = rest;
+    }
+    Ok(())
 }
 
 /// Verify every fetched chunk and the complete original byte sequence. No
@@ -114,7 +135,19 @@ pub fn encode(
 pub fn decode(
     manifest: &Manifest,
     expected: ChunkId,
+    get: impl FnMut(&ChunkId) -> Result<Option<Vec<u8>>, ChunkError>,
+) -> Result<Vec<u8>, ChunkError> {
+    decode_with_row_check(manifest, expected, get, |raw| sha256(raw) == expected)
+}
+
+// Both callers authenticate the complete byte sequence against the row's
+// independent digest. A sealed row's verifier additionally checks its envelope
+// and schema, so it need not hash the payload a second time here.
+fn decode_with_row_check(
+    manifest: &Manifest,
+    expected: ChunkId,
     mut get: impl FnMut(&ChunkId) -> Result<Option<Vec<u8>>, ChunkError>,
+    verify_row: impl FnOnce(&[u8]) -> bool,
 ) -> Result<Vec<u8>, ChunkError> {
     if !valid_chunk_count(manifest.raw_bytes, manifest.chunks.len()) {
         return Err(ChunkError::Length);
@@ -124,7 +157,6 @@ pub fn decode(
     }
     let mut out = Vec::new();
     // Do not allocate the entire declared row before the first valid chunk.
-    let mut full = Context::new(&SHA256);
     for (i, id) in manifest.chunks.iter().enumerate() {
         let bytes = get(id)?.ok_or(ChunkError::Missing)?;
         if bytes.is_empty()
@@ -153,13 +185,12 @@ pub fn decode(
             let target = manifest.raw_bytes.min(required.max(out.capacity().saturating_mul(2)).max(64 * 1024));
             out.try_reserve_exact(target - out.len()).map_err(|_| ChunkError::Storage)?;
         }
-        full.update(&bytes);
         out.extend_from_slice(&bytes);
     }
     if out.len() != manifest.raw_bytes {
         return Err(ChunkError::Length);
     }
-    if full.finish().as_ref() != expected.as_slice() {
+    if !verify_row(&out) {
         return Err(ChunkError::Digest);
     }
     Ok(out)
@@ -203,11 +234,12 @@ pub fn restore_authenticated_history(
         let pair = std::str::from_utf8(pair).map_err(|_| ChunkError::Digest)?;
         digest[i] = u8::from_str_radix(pair, 16).map_err(|_| ChunkError::Digest)?;
     }
-    let raw = decode(manifest, digest, |id| get(owner, id))?;
-    if !crate::android_snapshot_verifier::verify_snapshot(&raw, prefix, expected, envelope, supported) {
-        return Err(ChunkError::Digest);
-    }
-    Ok(raw)
+    decode_with_row_check(
+        manifest,
+        digest,
+        |id| get(owner, id),
+        |raw| crate::android_snapshot_verifier::verify_snapshot(raw, prefix, expected, envelope, supported),
+    )
 }
 
 /// The production adapter must provide a readChunk(String, byte[]) callback
@@ -227,6 +259,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
     supported: i32,
 ) -> jni::sys::jbyteArray {
     use jni::objects::{JByteArray, JValue};
+    use jni::signature::ReturnType;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let raw_bytes = usize::try_from(raw_bytes).ok()?;
         let ids_len = usize::try_from(env.get_array_length(&ordered_ids).ok()?).ok()?;
@@ -241,13 +274,31 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
         let prefix = env.get_string(&prefix).map(String::from).ok()?;
         let expected = env.get_string(&expected).map(String::from).ok()?;
         let envelope = env.get_string(&envelope).map(String::from).ok()?;
+        // One workspace and one receiver class for this restore only. Lazy
+        // setup keeps rejected manifests from making any reader lookups.
+        let mut callback = None;
         let raw = restore_authenticated_history(&manifest, &prefix, &expected, &envelope, supported, |owner, id| {
+            if callback.is_none() {
+                let setup = (|| -> jni::errors::Result<_> {
+                    let owner = env.auto_local(env.new_string(owner)?);
+                    let class = env.get_object_class(&reader)?;
+                    let class = env.auto_local(class);
+                    let method = env.get_method_id(&class, "readChunk", "(Ljava/lang/String;[B)[B")?;
+                    Ok((owner, class, method))
+                })().map_err(|_| ChunkError::Storage)?;
+                callback = Some(setup);
+            }
+            let (owner, _class_ref, method) = callback.as_ref().ok_or(ChunkError::Storage)?;
             // Local references are bounded even for a 128 MiB history row.
             env.with_local_frame(8, |env| -> jni::errors::Result<Option<Vec<u8>>> {
-                let owner = env.new_string(owner)?;
                 let digest = env.byte_array_from_slice(id)?;
-                let object = env.call_method(&reader, "readChunk", "(Ljava/lang/String;[B)[B",
-                    &[JValue::Object(owner.as_ref()), JValue::Object(digest.as_ref())])?.l()?;
+                let args = [JValue::Object(owner.as_ref()).as_jni(), JValue::Object(digest.as_ref()).as_jni()];
+                // SAFETY: GetMethodID checked the exact instance descriptor
+                // on this receiver's retained class. The immutable String
+                // and fresh byte[] are live in the outer/inner JNI frames.
+                let object = unsafe {
+                    env.call_method_unchecked(&reader, *method, ReturnType::Array, &args)
+                }?.l()?;
                 if object.is_null() { return Ok(None); }
                 let array = JByteArray::from(object);
                 let length = env.get_array_length(&array)?;
@@ -274,22 +325,25 @@ pub fn authenticated_chunk_plan(
 ) -> Option<Vec<u8>> {
     if raw.is_empty() || raw.len() > MAX_RAW_BYTES || envelope.len() != 64
         || crate::android_snapshot_verifier::snapshot_table(prefix, supported) != Some("snapshot_history")
-        || !crate::android_snapshot_verifier::verify_snapshot(raw, prefix, expected, envelope, supported)
     {
         return None;
     }
-    // Fill the fixed header after encoding. Keep only one plan buffer rather
-    // than allocating and copying a second complete list of chunk records.
+    let (raw, digest) = crate::android_snapshot_verifier::check_snapshot(
+        raw, prefix, expected, envelope, supported,
+    )?.into_parts();
+    // Emit the wire records directly. No parallel Vec<ChunkId> or second
+    // payload digest is needed while the verified slice is borrowed.
     let mut plan = vec![0u8; 40];
-    let manifest = encode(raw, |id, part| {
+    visit_chunks(raw, |id, part| {
         plan.try_reserve(34).map_err(|_| ChunkError::Storage)?;
         plan.extend_from_slice(&(part.len() as u16).to_le_bytes());
         plan.extend_from_slice(&id);
         Ok(())
     }).ok()?;
-    plan[..4].copy_from_slice(&(manifest.raw_bytes as u32).to_le_bytes());
-    plan[4..36].copy_from_slice(&manifest.raw_digest);
-    plan[36..40].copy_from_slice(&(manifest.chunks.len() as u32).to_le_bytes());
+    let count = (plan.len() - 40) / 34;
+    plan[..4].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+    plan[4..36].copy_from_slice(&digest);
+    plan[36..40].copy_from_slice(&(count as u32).to_le_bytes());
     Some(plan)
 }
 
@@ -314,7 +368,11 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
         let plan = {
             let bytes = unsafe { env.get_array_elements(&raw, jni::objects::ReleaseMode::NoCopyBack) }.ok()?;
             let buffer = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) };
-            authenticated_chunk_plan(buffer, &prefix, &expected, &envelope, supported)?
+            if length < 16 * 1024 {
+                recent::recent_plan(buffer, &prefix, &expected, &envelope, supported)?
+            } else {
+                authenticated_chunk_plan(buffer, &prefix, &expected, &envelope, supported)?
+            }
         };
         env.byte_array_from_slice(&plan).ok().map(|array| array.into_raw())
     })).ok().flatten().unwrap_or(std::ptr::null_mut());
@@ -453,6 +511,33 @@ mod tests {
     }
 
     #[test]
+    fn chunk_boundaries_match_the_original_on_disk_format() {
+        let mut seed = 123u64;
+        let bytes: Vec<u8> = (0..262144).map(|_| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 56) as u8
+        }).collect();
+        for len in [1, 255, 256, 257, 2047, 2048, 2049, bytes.len()] {
+            let raw = &bytes[..len];
+            // Reference the original full rolling hash, including the prefix.
+            let mut hash = 0u64;
+            let mut start = 0;
+            let mut expected = Vec::new();
+            for (i, &byte) in raw.iter().enumerate() {
+                hash = (hash << 1).wrapping_add(gear(byte));
+                let size = i + 1 - start;
+                if size == 2048 || (size >= 256 && hash & 511 == 0) || i + 1 == len {
+                    expected.push(sha256(&raw[start..=i]));
+                    hash = 0;
+                    start = i + 1;
+                }
+            }
+            let actual = encode(raw, |_, _| Ok(())).unwrap();
+            assert_eq!(actual.chunks, expected);
+        }
+    }
+
+    #[test]
     fn android_write_plan_covers_exact_original_bytes_and_requires_row_envelope() {
         let raw = fixture(7, &"知识".repeat(1500));
         let prefix = "gridtimer-snapshot-envelope-v1\0snapshot_history\x001\0owner\x0015\x007\x001\x0099\0";
@@ -510,6 +595,37 @@ mod tests {
             bytes[0] ^= 1;
             Ok(Some(bytes))
         }).is_err());
+    }
+
+    #[test]
+    fn recovery_recomputes_the_full_row_digest_and_checks_the_json_schema() {
+        let prefix = "gridtimer-snapshot-envelope-v1\0snapshot_history\x001\0owner\x0015\x007\x001\x0099\0";
+        let hex = |value: ChunkId| value.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let mut pool = BTreeMap::new();
+        let raw = fixture(7, &"知识".repeat(1500));
+        let mut manifest = save(&raw, &mut pool).unwrap();
+        let envelope = hex(sha256(&[prefix.as_bytes(), &raw].concat()));
+        let get = |id: &ChunkId| Ok(pool.get(id).cloned());
+        // The row and manifest agree, every chunk is authentic, and even the
+        // envelope is valid. Only a full payload check can detect this forgery.
+        manifest.raw_digest[0] ^= 1;
+        let forged = manifest.raw_digest;
+        assert_eq!(decode(&manifest, forged, get), Err(ChunkError::Digest));
+        assert_eq!(
+            restore_authenticated_history(&manifest, prefix, &hex(forged), &envelope, 15, |_, id| get(id)),
+            Err(ChunkError::Digest),
+        );
+
+        // Correct hashes and a supported row header cannot authorize future JSON.
+        let future = br#"{"schemaVersion":16}"#;
+        let manifest = save(future, &mut pool).unwrap();
+        let envelope = hex(sha256(&[prefix.as_bytes(), future].concat()));
+        assert_eq!(
+            restore_authenticated_history(
+                &manifest, prefix, &hex(manifest.raw_digest), &envelope, 15, |_, id| Ok(pool.get(id).cloned()),
+            ),
+            Err(ChunkError::Digest),
+        );
     }
 
     #[test]

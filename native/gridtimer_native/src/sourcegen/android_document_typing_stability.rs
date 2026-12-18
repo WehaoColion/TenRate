@@ -335,15 +335,19 @@ internal fun directDocumentEdit(
     val fromKeyboard = (source and keyboard) == keyboard
     val number = plain && value in '0'.code..'9'.code &&
         keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9
+    val enter = plain && keyCode == android.view.KeyEvent.KEYCODE_ENTER
     // Android can deliver a coherent numeric key event with no declared source.
     // Limit this case to the virtual device and an exact key/character pair.
     val unclassifiedDigit = source == android.view.InputDevice.SOURCE_UNKNOWN &&
         virtual && number && keyCode - android.view.KeyEvent.KEYCODE_0 == value - '0'.code
+    val unclassifiedEnter = source == android.view.InputDevice.SOURCE_UNKNOWN && virtual && enter
     val directText = virtual && (plain || shifted) && value in ' '.code..'~'.code
-    if (!unclassifiedDigit && !(fromKeyboard && (directText || number))) return null
+    if (!unclassifiedDigit && !unclassifiedEnter &&
+        !(fromKeyboard && (directText || number || enter))) return null
     val from = live.selection.min
-    val next = live.text.replaceRange(from, live.selection.max, value.toChar().toString())
-    return TextFieldValue(next, TextRange(from + 1))
+    val inserted = if (enter) "\n" else value.toChar().toString()
+    val next = live.text.replaceRange(from, live.selection.max, inserted)
+    return TextFieldValue(next, TextRange(from + inserted.length))
 }
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)

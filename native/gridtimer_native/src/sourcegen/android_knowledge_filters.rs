@@ -88,8 +88,8 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
     replace(&mut studio,
         "    val activeNotes = remember(appData.notes, appData.notePreferences, appData.noteFolders) {\n        appData.sortedActiveNotebookDocuments(selectedFolderId)\n    }",
         "    val activeNotes = remember(appData.notes, appData.notePreferences, appData.noteFolders, selectedFolderId, selectedSortMode) {\n        appData.copy(notePreferences = appData.notePreferences.copy(sortMode = selectedSortMode))\n            .sortedActiveNotebookDocuments(selectedFolderId)\n    }")?;
-    replace_range(&mut studio, "    val quickFilterCounts = remember(activeNotes) {", "    val trashedNotes =", "    val quickFilterCounts = remember(appData.notes, appData.noteFolders, knowledgeFilters) {\n        knowledgeFilters.quickFilterCounts(appData.notes, appData.noteFolders)\n    }\n    val filterFolderCounts = remember(appData.notes, appData.noteFolders, knowledgeFilters) {\n        knowledgeFilters.folderCounts(appData.notes, appData.noteFolders)\n    }\n")?;
-    replace_range(&mut studio, "    val quickFilteredActiveNotes = remember(activeNotes, quickFilter) {", "    val activeSections =", "    val filteredActiveNotes = remember(activeNotes, knowledgeFilters, appData.noteFolders) {\n        knowledgeFilters.visibleDocuments(activeNotes, appData.noteFolders)\n    }\n")?;
+    replace_range(&mut studio, "    val quickFilterCounts = remember(activeNotes) {", "    val trashedNotes =", "    val collectionProjection = remember(workspaceKey, appData.notes, activeNotes, appData.noteFolders, knowledgeFilters) {\n        knowledgeFilters.collectionProjection(appData.notes, activeNotes, appData.noteFolders)\n    }\n    val quickFilterCounts = collectionProjection.quickCounts\n    val filterFolderCounts = collectionProjection.folderCounts\n")?;
+    replace_range(&mut studio, "    val quickFilteredActiveNotes = remember(activeNotes, quickFilter) {", "    val activeSections =", "    val filteredActiveNotes = collectionProjection.visibleNotes\n")?;
     replace(&mut studio, "                    selectedFolderId = selectedFolderId,", "                    selectedFolderId = selectedFolderId,\n                    sortMode = selectedSortMode,")?;
     // Folder-manager totals remain unfiltered; only the selector uses candidate counts.
     replace(
@@ -170,6 +170,48 @@ pub const CONTENTS: &str = r####"package com.ofairyo.gridtimer.ui
 import androidx.compose.runtime.saveable.Saver
 import com.ofairyo.gridtimer.core.NativeOptimizerBridge
 import com.ofairyo.gridtimer.data.*
+import java.util.IdentityHashMap
+
+internal class KnowledgeCollectionProjection(
+    val quickCounts: Map<NoteQuickFilter, Int>,
+    val folderCounts: Map<String, Int>,
+    val visibleNotes: List<NoteEntry>
+)
+
+// Per-projection only: remember the boolean, never keep derived document text.
+private class KnowledgeFilterQueryPass(
+    private val query: String,
+    folders: List<NoteFolder>,
+    private val matchesQuery: (String, NoteEntry, NoteFolder?) -> Boolean
+) {
+    private val firstFolders = HashMap<String, NoteFolder>()
+    private val distinctLastFolders = HashMap<String, NoteFolder>()
+    private val matchedByReference = IdentityHashMap<NoteEntry, Boolean>()
+
+    init {
+        for (folder in folders) {
+            val first = firstFolders[folder.id]
+            if (first == null) firstFolders[folder.id] = folder
+            else if (first.name == folder.name) distinctLastFolders.remove(folder.id)
+            else distinctLastFolders[folder.id] = folder
+        }
+    }
+
+    fun matchesFirst(note: NoteEntry): Boolean = matches(note, quickCount = false)
+    fun matchesLast(note: NoteEntry): Boolean = matches(note, quickCount = true)
+
+    private fun matches(note: NoteEntry, quickCount: Boolean): Boolean {
+        if (note.isEncryptionLocked()) return false
+        val folderId = note.folderId
+        if (quickCount && folderId != null) {
+            // Counts historically used the last duplicate folder, while the
+            // list uses the first. Only those differing names need a second
+            // search; ordinary rows share an exact result by object identity.
+            distinctLastFolders[folderId]?.let { return matchesQuery(query, note, it) }
+        }
+        return matchedByReference.getOrPut(note) { matchesQuery(query, note, folderId?.let(firstFolders::get)) }
+    }
+}
 
 // View state never writes or removes documents. The workspace is part of the
 // saved value as well as rememberSaveable's key, including process restoration.
@@ -209,24 +251,54 @@ internal data class KnowledgeFilterState(
         return copy(folderId = candidate)
     }
 
-    fun visibleDocuments(notes: List<NoteEntry>, folders: List<NoteFolder>): List<NoteEntry> {
+    fun collectionProjection(
+        allNotes: List<NoteEntry>,
+        sortedActiveNotes: List<NoteEntry>,
+        folders: List<NoteFolder>,
+        matchesQuery: (String, NoteEntry, NoteFolder?) -> Boolean = ::noteMatchesQuery
+    ): KnowledgeCollectionProjection {
         val scope = resolvedFolderId(folders)
-        return notes.filter { note ->
-            !note.isDeleted() && note.kind == NoteEntryKind.DOCUMENT &&
-                (scope == null || note.folderId == scope) && note.matchesQuickFilter(quickFilter) &&
-                noteMatchesQuery(query, note, folders.firstOrNull { it.id == note.folderId })
+        // Match documentNoteQueryMatches: Kotlin blank queries return before JNI.
+        val pass = if (query.isBlank()) null else KnowledgeFilterQueryPass(query, folders, matchesQuery)
+        val matchesFirst: (NoteEntry) -> Boolean = { pass?.matchesFirst(it) ?: true }
+        val matchesLast: (NoteEntry) -> Boolean = { pass?.matchesLast(it) ?: true }
+        return KnowledgeCollectionProjection(
+            quickCounts = countQuickFilters(allNotes, scope, matchesLast),
+            folderCounts = countFolders(visibleDocuments(allNotes, null, matchesFirst)),
+            visibleNotes = visibleDocuments(sortedActiveNotes, scope, matchesFirst)
+        )
+    }
+
+    fun visibleDocuments(notes: List<NoteEntry>, folders: List<NoteFolder>): List<NoteEntry> =
+        visibleDocuments(notes, resolvedFolderId(folders)) { note ->
+            noteMatchesQuery(query, note, folders.firstOrNull { it.id == note.folderId })
         }
+
+    private fun visibleDocuments(
+        notes: List<NoteEntry>,
+        scope: String?,
+        matches: (NoteEntry) -> Boolean
+    ): List<NoteEntry> = notes.filter { note ->
+        !note.isDeleted() && note.kind == NoteEntryKind.DOCUMENT &&
+            (scope == null || note.folderId == scope) && note.matchesQuickFilter(quickFilter) && matches(note)
     }
 
     fun quickFilterCounts(notes: List<NoteEntry>, folders: List<NoteFolder>): Map<NoteQuickFilter, Int> {
-        // Search and workspace/folder selection must happen once, not five
-        // times. Locked notes are only eligible for ALL, even when pinned.
-        val scope = resolvedFolderId(folders)
         val foldersById = folders.associateBy(NoteFolder::id)
+        return countQuickFilters(notes, resolvedFolderId(folders)) { note ->
+            noteMatchesQuery(query, note, foldersById[note.folderId])
+        }
+    }
+
+    private fun countQuickFilters(
+        notes: List<NoteEntry>,
+        scope: String?,
+        matches: (NoteEntry) -> Boolean
+    ): Map<NoteQuickFilter, Int> {
+        // Locked notes are only eligible for ALL, even when pinned.
         val eligible = notes.filter { note ->
             !note.isDeleted() && note.kind == NoteEntryKind.DOCUMENT &&
-                (scope == null || note.folderId == scope) &&
-                noteMatchesQuery(query, note, foldersById[note.folderId])
+                (scope == null || note.folderId == scope) && matches(note)
         }
         val flags = IntArray(eligible.size) { index ->
             val note = eligible[index]
@@ -247,10 +319,11 @@ internal data class KnowledgeFilterState(
         return NoteQuickFilter.entries.associateWith { candidate -> counts[candidate.ordinal] }
     }
 
-    fun folderCounts(notes: List<NoteEntry>, folders: List<NoteFolder>): Map<String, Int> {
-        val candidates = copy(folderId = null).visibleDocuments(notes, folders)
-        return candidates.mapNotNull(NoteEntry::folderId).groupingBy { it }.eachCount() + ("" to candidates.size)
-    }
+    fun folderCounts(notes: List<NoteEntry>, folders: List<NoteFolder>): Map<String, Int> =
+        countFolders(copy(folderId = null).visibleDocuments(notes, folders))
+
+    private fun countFolders(candidates: List<NoteEntry>): Map<String, Int> =
+        candidates.mapNotNull(NoteEntry::folderId).groupingBy { it }.eachCount() + ("" to candidates.size)
 
     fun savedValues(): List<Any> = listOf(workspaceKey, query, folderId.orEmpty(), quickFilter.name, trashMode, collectionView.name, sortMode?.name.orEmpty())
 
@@ -461,6 +534,118 @@ class KnowledgeFilterStateTest {
         val searched = state.copy(query = "Beta").quickFilterCounts(notes, folders)
         assertEquals(1, searched[NoteQuickFilter.ALL])
         assertEquals(0, searched[NoteQuickFilter.PINNED])
+    }
+
+    @Test fun oneProjectionMatchesIndependentScopesAndPreservesExactRows() {
+        val firstFolder = NoteFolder(id = "overlap", name = "Projects / 北区")
+        val lastFolder = firstFolder.copy(name = "Projects / 南区")
+        val searchable = NoteEntry(
+            id = "shared-id", title = "Alpha 标题", folderId = firstFolder.id,
+            kind = NoteEntryKind.DOCUMENT, pinned = true,
+            document = NoteDocument(blocks = listOf(NoteBlock(type = NoteBlockType.TEXT, text = "- [ ] bodykey 正文"))),
+            attachments = listOf(NoteAttachment(id = "media", displayName = "diagram-fr.png")),
+            versions = listOf(
+                NoteVersionSnapshot(id = "old", sequence = 1, title = "archivekey"),
+                NoteVersionSnapshot(id = "latest", sequence = 2, title = "notinthesearch"),
+                NoteVersionSnapshot(id = "deleted-version", sequence = 3, title = "notinthesearch", deletedAtEpochMillis = 4)
+            ), latestVersionId = "latest"
+        )
+        val collision = searchable.copy(title = "Beta", folderId = "missing", document = NoteDocument(),
+            pinned = false, attachments = emptyList(), versions = emptyList())
+        val sameValue = searchable.copy()
+        val locked = searchable.copy(id = "locked", title = "unreadable", encryption = NoteEncryptionEnvelope(keyId = "sealed"))
+        val unlocked = searchable.copy(id = "unlocked", title = "readable now", folderId = null,
+            versions = emptyList(), encryption = locked.encryption, encryptionUnlocked = true)
+        val sticky = searchable.copy(id = "sticky-search", kind = NoteEntryKind.STICKY)
+        val deleted = searchable.copy(id = "deleted-search", deletedAtEpochMillis = 10)
+        val source = listOf(searchable, collision, sameValue, locked, unlocked, sticky, deleted, searchable)
+        val sorted = source.asReversed()
+        val localFolders = listOf(firstFolder, lastFolder, NoteFolder(id = "none", name = "No results"))
+        val foldedFolders = localFolders + firstFolder.copy()
+        val state = KnowledgeFilterState("account-a")
+        for (folderSet in listOf(localFolders, foldedFolders, emptyList())) {
+            for (folderId in listOf(null, "overlap", "missing", "none")) {
+                for (filter in NoteQuickFilter.entries) {
+                    for (query in listOf("", "  \n\t", "aLpHa  正文", " Beta ", "DIAGRAM-FR", "archivekey", "notinthesearch", "unreadable", "readable now", "projects 北区", "南区")) {
+                        val current = state.copy(query = query, folderId = folderId, quickFilter = filter)
+                        val result = current.collectionProjection(source, sorted, folderSet)
+                        assertEquals(current.quickFilterCounts(source, folderSet), result.quickCounts)
+                        assertEquals(current.folderCounts(source, folderSet), result.folderCounts)
+                        val expected = current.visibleDocuments(sorted, folderSet)
+                        assertEquals(expected.size, result.visibleNotes.size)
+                        expected.zip(result.visibleNotes).forEach { (note, projected) -> assertSame(note, projected) }
+                    }
+                }
+            }
+        }
+        val byArchived = state.copy(query = "  ARCHIVEKEY ").collectionProjection(source, sorted, localFolders)
+        assertSame(searchable, byArchived.visibleNotes[0])
+        assertSame(sameValue, byArchived.visibleNotes[1])
+        assertSame(searchable, byArchived.visibleNotes[2])
+        assertEquals(3, byArchived.visibleNotes.size)
+        assertEquals(3, state.copy(query = "北区").collectionProjection(source, sorted, localFolders).folderCounts["overlap"])
+        assertEquals(0, state.copy(query = "北区").collectionProjection(source, sorted, localFolders).quickCounts[NoteQuickFilter.ALL])
+        assertTrue(state.copy(query = "南区").collectionProjection(source, sorted, localFolders).visibleNotes.isEmpty())
+        assertEquals(3, state.copy(query = "南区").collectionProjection(source, sorted, localFolders).quickCounts[NoteQuickFilter.ALL])
+        assertSame(unlocked, state.copy(query = "readable now").collectionProjection(source, sorted, localFolders).visibleNotes.single())
+    }
+
+    @Test fun controlSeparatorsFollowTheSameBlankAndSearchRulesInBothPaths() {
+        val plain = notes[0]
+        val locked = plain.copy(id = "sealed-scope", encryption = NoteEncryptionEnvelope(keyId = "locked"))
+        val rows = listOf(plain, notes[1], locked)
+        val kotlinBlank = listOf("", " \t\r\n", "\u001c", "\u001d", "\u001e", "\u001f", "\u00a0", "\u2003", "\u3000")
+        for (query in kotlinBlank) {
+            assertTrue(query.isBlank())
+            // The existing matcher already skips JNI and text for these bytes,
+            // even on runtimes whose native tokenizer treats them differently.
+            assertTrue(noteMatchesQuery(query, plain, folders.first()))
+            assertTrue(noteMatchesQuery(query, locked, folders.first()))
+            val state = KnowledgeFilterState("account-a", query = query)
+            val result = state.collectionProjection(rows, rows.asReversed(), folders) { _, _, _ ->
+                error("Kotlin-blank search must not inspect any document")
+            }
+            assertEquals(rows.asReversed(), result.visibleNotes)
+            assertEquals(3, result.quickCounts[NoteQuickFilter.ALL])
+        }
+        for (query in listOf("\u0085", "\u0085Alpha", "\u001cAlpha", "\u001dAlpha", "\u001eAlpha", "\u001fAlpha", "\u00a0Alpha", "Alpha\u3000")) {
+            assertFalse(query.isBlank())
+            assertFalse(noteMatchesQuery(query, locked, folders.first()))
+            val state = KnowledgeFilterState("account-a", query = query)
+            val out = state.collectionProjection(rows, rows.asReversed(), folders)
+            assertEquals(state.quickFilterCounts(rows, folders), out.quickCounts)
+            assertEquals(state.folderCounts(rows, folders), out.folderCounts)
+            assertEquals(state.visibleDocuments(rows.asReversed(), folders), out.visibleNotes)
+            assertFalse(out.visibleNotes.any(NoteEntry::isEncryptionLocked))
+        }
+    }
+
+    @Test fun searchMemoIsPerProjectionAndOnlyReadableEligibleRowsAreInspected() {
+        val readA = notes[0]
+        val readB = readA.copy(title = "Unrelated", content = "other", pinned = false)
+        val unsearchable = readA.copy(id = "sealed", encryption = NoteEncryptionEnvelope(keyId = "locked"))
+        val source = listOf(readA, readB, unsearchable, notes[2], notes[3], readA)
+        val current = KnowledgeFilterState("account-a", query = "alpha")
+        val calls = java.util.IdentityHashMap<NoteEntry, Int>()
+        fun counted(query: String, note: NoteEntry, folder: NoteFolder?): Boolean {
+            check(!note.isEncryptionLocked() && !note.isDeleted() && note.kind == NoteEntryKind.DOCUMENT)
+            calls[note] = (calls[note] ?: 0) + 1
+            return noteMatchesQuery(query, note, folder)
+        }
+        val out = current.collectionProjection(source, source.asReversed(), folders, ::counted)
+        assertEquals(2, out.visibleNotes.size)
+        out.visibleNotes.forEach { assertSame(readA, it) }
+        assertEquals(2, calls.size)
+        assertEquals(1, calls[readA])
+        assertEquals(1, calls[readB])
+        val other = current.forWorkspace("account-b")
+        assertEquals("", other.query)
+        assertEquals(1, other.collectionProjection(listOf(readB), listOf(readB), folders) { _, _, _ ->
+            error("Blank query must not read search fields")
+        }.visibleNotes.size)
+        val fresh = other.copy(query = "alpha").collectionProjection(listOf(readB), listOf(readB), folders, ::counted)
+        assertTrue(fresh.visibleNotes.isEmpty())
+        assertEquals(2, calls[readB])
     }
 
     @Test fun candidateCountsReflectSearchAndScopeAndRepeatedSortChoicesAreNoOps() {

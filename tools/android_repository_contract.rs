@@ -23,16 +23,18 @@ const HISTORY: &str = include_str!("../native/gridtimer_native/src/sourcegen/and
 const RELEASE_INDEX: &str = include_str!("../documents/releases/README.md");
 const CANDIDATE_PUBLISHER: &str = include_str!("android_candidate_publish.rs");
 const HIERARCHY_UI_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_knowledge_hierarchy_ui.rs");
+const KOTLIN_SOURCES_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/kotlin_sources.rs");
 const DOCUMENT_TRANSITION_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_document_transition.rs");
 const PERFORMANCE_OVERRIDE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_performance_override.rs");
 const SNAPSHOT_WRITE_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_timer_latency.rs");
+#[cfg(test)]
+const DOCUMENT_TYPING_SOURCE: &str = include_str!("../native/gridtimer_native/src/sourcegen/android_document_typing_stability.rs");
 #[cfg(test)]
 #[path = "android_ai_probe_text.rs"]
 mod android_ai_probe_text;
 #[cfg(test)]
 #[path = "android_locale_probe_text.rs"]
 mod android_locale_probe_text;
-#[cfg(test)]
 const AI_PROBE_SOURCE: &str = include_str!("android_ai_conversation_probe.rs");
 #[cfg(test)]
 const LOCALE_PROBE_SOURCE: &str = include_str!("android_locale_probe.rs");
@@ -124,6 +126,30 @@ fn require_core_job(yaml: &str, name: &str, dual_api: bool) -> Result<(), String
     Ok(())
 }
 
+// These are the release-scored jobs; an optional trace matrix cannot replace them.
+fn require_scored_perf_lanes(yaml: &str) -> Result<(), String> {
+    let publisher = job_lines(yaml, "publish-signed-test-candidate")?;
+    if !publisher.iter().any(|l| l.trim() == "if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/verify/')") {
+        return Err("Candidate publication must exclude main and every verify/ branch".into());
+    }
+    for (job, artifact) in [
+        ("knowledge-motion-emulator", "name: knowledge-motion-api${{ matrix.api }}-evidence-${{ github.sha }}"),
+        ("game-work-mode-emulator", "name: android-game-work-mode-api${{ matrix.api }}-${{ github.sha }}"),
+    ] {
+        require_core_job(yaml, job, true)?;
+        let lines = job_lines(yaml, job)?;
+        let required = ["fail-fast: false", "api-level: ${{ matrix.api }}", artifact, "if-no-files-found: error",
+            r#"test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}""#];
+        if required.iter().any(|r| !lines.iter().any(|l| l.trim() == *r))
+            || lines.iter().any(|l| ["exclude:", "include:"].iter().any(|p| l.trim().starts_with(p)))
+            || lines.iter().any(|l| indentation(l) == 4 && l.trim().starts_with("continue-on-error:"))
+            || !publisher.iter().any(|l| l.trim() == format!("- {job}")) {
+            return Err(format!("{job} must score and archive both actual SDKs and block candidate publication on failure"));
+        }
+    }
+    Ok(())
+}
+
 fn require_stress_profiles(yaml: &str) -> Result<(), String> {
     let lines = job_lines(yaml, "knowledge-save-emulator")?;
     let history = lines.iter().filter_map(|line| line.trim().strip_prefix("history:")).collect::<Vec<_>>();
@@ -192,27 +218,71 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
         .map(|index| start + index)
         .ok_or("Knowledge hierarchy CONTENTS terminator is missing")?;
     let contents = &source[start..end];
-    let motion = contents.split_once("private class KnowledgeDirectoryMotion(")
-        .and_then(|(_, tail)| tail.split_once("suspend fun settle("))
-        .map(|(drawing, _)| drawing)
-        .ok_or("Keep the knowledge title drawing in KnowledgeDirectoryMotion")?;
-    if !motion.contains("val titleLayer: Modifier = Modifier.graphicsLayer")
-        || !motion.contains("compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto")
-        || motion.contains("drawWithContent") {
-        return Err("Use the retained title layer in KnowledgeDirectoryMotion.titleLayer; avoid per-frame draw recording and forced offscreen buffers".into());
+    if contents.contains("private class DirectoryCommitClock(")
+        || contents.contains("private class DirectoryCommitPipelineClock(")
+        || contents.contains("private class DirectoryLatestFramePresenter(")
+        || contents.contains("private class DirectoryLatestVsyncPresenter(")
+        || contents.contains("java.util.ArrayDeque<Ticket>")
+        || contents.contains("registerFrameCommitCallback(")
+        || contents.contains("kotlinx.coroutines.channels.Channel<Float>")
+        || contents.contains("withTimeoutOrNull(34L)")
+        || contents.contains("withTimeoutOrNull(48L)") {
+        return Err("Move directory identity motion to its dedicated platform RenderNode; Compose frame queues and GPU commit pacing both miss the frame budget".into());
     }
     for required in [
-        "size.width * translation.value",
-        "translation.animateTo(0f, spring(",
-        "titleMotion = motion.titleLayer",
-        "Row(modifier = titleMotion.fillMaxWidth(),",
+        "private class KnowledgeIdentityHost(",
+        "private fun knowledgeIdentityPlatformView(",
+        "private class KnowledgeIdentitySurface(",
+        "android.view.SurfaceView(context)",
+        "android.graphics.PixelFormat.TRANSLUCENT",
+        "holder.lockCanvas()",
+        "view.animate()",
+        ".translationX(0f)",
+        "android.view.animation.PathInterpolator(path)",
+        "SPRING_SAMPLES = 32",
+        "DAMPING_RATIO_NO_BOUNCY == 1f",
+        "STIFFNESS_MEDIUM",
+        "KnowledgeAnimatedIdentityRow(",
+        "motion.bind(view, active)",
     ] {
         if !contents.contains(required) {
-            return Err(format!("Knowledge directory motion contract missing {required}; draw the spring offset only on the archive identity row"));
+            return Err(format!("Directory motion must stay on the identity View RenderNode with the original spring; missing {required}"));
         }
     }
-    if contents.matches("modifier = titleMotion").count() != 1 {
-        return Err("Apply titleMotion only to the archive identity row; keep card chrome and action buttons stationary".into());
+    let motion = contents.split_once("private class KnowledgeDirectoryMotion(")
+        .and_then(|(_, tail)| tail.split_once("private data class KnowledgeIdentityModel("))
+        .map(|(drawing, _)| drawing)
+        .ok_or("Keep the knowledge title drawing in KnowledgeDirectoryMotion")?;
+    if motion.contains("Modifier.graphicsLayer")
+        || motion.contains("MutableFloatState")
+        || motion.contains("Animatable(")
+        || motion.contains("SpringAnimation(")
+        || contents.contains("androidx.compose.ui.platform.ComposeView")
+        || contents.contains(".withLayer()")
+        || contents.contains("android.widget.TextView(context)") {
+        return Err("Do not drive directory motion through Compose snapshots or a Compose graphicsLayer; bind the platform spring directly to the identity View".into());
+    }
+    for required in [
+        r#"KnowledgeDirectoryMotion("$workspace:$parentId", initialOffset)"#,
+        "titleMotion = motion",
+        "motion = titleMotion",
+        "modifier = Modifier.fillMaxWidth(),",
+    ] {
+        if !contents.contains(required) {
+            return Err(format!("Knowledge directory motion contract missing {required}; animate only the archive identity View"));
+        }
+    }
+    if contents.matches("motion = titleMotion").count() != 1 {
+        return Err("Apply titleMotion only to the archive identity View; keep card chrome and action buttons stationary".into());
+    }
+    for required in [
+        "Box(modifier = Modifier.fillMaxWidth())",
+        "modifier = Modifier.matchParentSize().graphicsLayer",
+        "parent display list. Title updates therefore submit one",
+    ] {
+        if !contents.contains(required) {
+            return Err(format!("Keep archive chrome in a stationary sibling layer; missing {required}"));
+        }
     }
     let browser = contents.split_once("internal fun KnowledgeHierarchyBrowser(")
         .and_then(|(_, tail)| tail.split_once("private fun KnowledgeHierarchyBrowserFrame("))
@@ -230,9 +300,61 @@ fn require_knowledge_motion_architecture(source: &str) -> Result<(), String> {
             return Err(format!("Keep directory work and Word state scoped to the current folder: {route_scope}"));
         }
     }
+    let frame = contents.split_once("private fun KnowledgeHierarchyBrowserFrame(")
+        .and_then(|(_, tail)| tail.split_once("internal fun KnowledgeHierarchyActionDialog("))
+        .map(|(frame, _)| frame)
+        .ok_or("Keep the directory frame separate from archive row drawing")?;
+    if frame.contains("callbacksAlive") {
+        return Err("Directory route work must be owned by its keyed coroutine scope; a disposed callback flag can leave a revisited parent permanently loading".into());
+    }
+    for required in [
+        "var loaded by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(!needsStoredOrder) }",
+        "var loading by remember(workspace, parentId, needsStoredOrder) { mutableStateOf(needsStoredOrder) }",
+        "if (needsStoredOrder) {\n        LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {",
+    ] {
+        if !frame.contains(required) {
+            return Err(format!("Directory order must be ready immediately for at most one item, but stay route-scoped otherwise: {required}"));
+        }
+    }
+    let load = frame.split_once("if (needsStoredOrder) {\n        LaunchedEffect(workspace, parentId, needsStoredOrder, reload) {")
+        .and_then(|(_, body)| body.split_once("\n        }\n    }")).map(|(body, _)| body)
+        .ok_or("Multi-child directory order load must stay inside its conditional effect")?;
+    let read = "KnowledgeDirectoryOrderStore.load(context, workspace, parentId)";
+    if frame.matches(read).count() != 1 || !load.contains(read) ||
+        !load.contains("kotlinx.coroutines.currentCoroutineContext().ensureActive()") ||
+        !load.contains("savedIds = stored\n                loaded = true") ||
+        !load.contains("catch (cancelled: CancellationException) {\n                throw cancelled") ||
+        !load.contains("catch (_: Exception) {\n                loaded = false") ||
+        !load.contains("finally {\n                loading = false") {
+        return Err("Preserve durable ordering, cancellation, retry and pending visibility when a directory needs a load".into());
+    }
     let viewport_clips = contents.matches(".clipToBounds()").count();
     if viewport_clips != 1 {
         return Err(format!("Knowledge directory must retain exactly one outer viewport clip, found {viewport_clips}; remove the redundant inner full-screen clip"));
+    }
+    Ok(())
+}
+
+fn require_timer_scroll_render_pipeline(source: &str) -> Result<(), String> {
+    let header = source.split_once("private fun HeaderBlock(")
+        .and_then(|(_, tail)| tail.split_once("private fun HeaderCardFrame("))
+        .map(|(body, _)| body)
+        .ok_or("Missing timer header source")?;
+    if header.contains("gridState: LazyGridState")
+        || header.contains("CompositingStrategy.Offscreen")
+        || !header.contains("modifier = Modifier.fillMaxWidth(),") {
+        return Err("Let LazyGrid retain the header RenderNode; do not allocate a second full-width offscreen texture while scrolling".into());
+    }
+    let tile = source.split_once("private fun TimerTile(")
+        .and_then(|(_, tail)| tail.split_once("private fun LazyGridState.findVisibleSlotItemInfo("))
+        .map(|(body, _)| body)
+        .ok_or("Missing timer tile source")?;
+    if tile.contains("gridState: LazyGridState?")
+        || tile.contains("CompositingStrategy.Offscreen")
+        || !tile.contains("compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto")
+        || !tile.contains("visualAlpha != 1f || tileLift != 0f || tileScale != 1f")
+        || !tile.contains("neutralSurfaceModifier.graphicsLayer") {
+        return Err("Ordinary LazyGrid tiles must stay on their neutral surface; create a transform RenderNode only for real press, drag or placeholder transforms".into());
     }
     Ok(())
 }
@@ -383,15 +505,32 @@ fn require_pdf_semantics_opt_in(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn require_ai_launcher_readiness(source: &str) -> Result<(), String> {
+    let module = source
+        .find("mod android_launcher_ready;")
+        .ok_or("AI acceptance must reuse the bounded launcher readiness check")?;
+    let ready = source
+        .find("android_launcher_ready::await_home(dir)?;")
+        .ok_or("AI acceptance must await a stable launcher before starting the app")?;
+    let launch = source
+        .find(r#"cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;"#)
+        .ok_or("AI acceptance launch command is missing")?;
+    if !(module < ready && ready < launch) {
+        return Err("AI launcher readiness must run before the tested app starts".into());
+    }
+    Ok(())
+}
+
 fn check_repository() -> Result<(), String> {
     require_pdf_semantics_opt_in(PDF_MEDIA_SOURCE)?;
+    require_ai_launcher_readiness(AI_PROBE_SOURCE)?;
     require_history_reclaim_gate(WORKFLOW, HISTORY_MIGRATION_SOURCE)?;
     require_device_history_readback(WORKFLOW, SAVE_PROBE)?;
     ANDROID_RELEASE.require_history_head(HISTORY)?;
     require_release_index_head(RELEASE_INDEX, ANDROID_APP_VERSION)?;
     require_candidate_publisher_identity(CANDIDATE_PUBLISHER)?;
     require_core_job(WORKFLOW, "knowledge-save-emulator", true)?;
-    require_core_job(WORKFLOW, "knowledge-motion-emulator", false)?;
+    require_scored_perf_lanes(WORKFLOW)?;
     require_core_job(WORKFLOW, "ai-conversation-emulator", true)?;
     require_core_job(WORKFLOW, "localization-emulator", true)?;
     require_stress_profiles(WORKFLOW)?;
@@ -399,6 +538,7 @@ fn check_repository() -> Result<(), String> {
     #[cfg(unix)]
     require_emulator_command_syntax(WORKFLOW)?;
     require_knowledge_motion_architecture(HIERARCHY_UI_SOURCE)?;
+    require_timer_scroll_render_pipeline(KOTLIN_SOURCES_SOURCE)?;
     require_explicit_knowledge_transition_direction(HIERARCHY_UI_SOURCE, DOCUMENT_TRANSITION_SOURCE)?;
     require_single_archive_row_surface(HIERARCHY_UI_SOURCE)?;
     require_knowledge_render_profile(PERFORMANCE_OVERRIDE_SOURCE)?;
@@ -612,38 +752,85 @@ mod tests {
     }
 
     #[test]
-    fn historical_directory_redraw_and_whole_card_motion_are_rejected_before_signing() {
-        // The 3.0.2.121 API 35 comparison measured 87 slow draw submissions
-        // in 95 frames, with the title's offset sampled during drawing.
-        let start = HIERARCHY_UI_SOURCE.find("    val titleLayer:").unwrap();
-        let end = start + HIERARCHY_UI_SOURCE[start..].find("    suspend fun settle(").unwrap();
-        let mut historical = HIERARCHY_UI_SOURCE.to_owned();
-        historical.replace_range(start..end, r#"    val titleDraw: Modifier = Modifier.drawWithContent {
-        val offset = size.width * translation.value
-        if (offset == 0f) {
-            drawContent()
-        } else {
-            clipRect { translate(left = offset) { this@drawWithContent.drawContent() } }
+    fn unseen_order_must_not_launch_for_small_directories_or_leak_across_routes() {
+        require_knowledge_motion_architecture(HIERARCHY_UI_SOURCE).unwrap();
+        let mutations = [
+            ("mutableStateOf(!needsStoredOrder)", "mutableStateOf(false)"),
+            ("if (needsStoredOrder) {\n        LaunchedEffect", "if (true) {\n        LaunchedEffect"),
+            ("LaunchedEffect(workspace, parentId, needsStoredOrder, reload)", "LaunchedEffect(Unit)"),
+            ("KnowledgeDirectoryOrderStore.load(context, workspace, parentId)", "emptyList<String>()"),
+            ("kotlinx.coroutines.currentCoroutineContext().ensureActive()\n                savedIds", "savedIds"),
+            ("savedIds = stored\n                loaded = true", "loaded = true"),
+            ("catch (cancelled: CancellationException) {\n                throw cancelled", "catch (cancelled: CancellationException) {\n                loaded = true"),
+            ("catch (_: Exception) {\n                loaded = false", "catch (_: Exception) {\n                loaded = true"),
+        ];
+        for (original, regression) in mutations {
+            let changed = HIERARCHY_UI_SOURCE.replace(original, regression);
+            assert_ne!(HIERARCHY_UI_SOURCE, changed, "{original}");
+            assert!(require_knowledge_motion_architecture(&changed).is_err(), "{original}");
         }
     }
 
-"#);
+    #[test]
+    fn historical_directory_redraw_and_whole_card_motion_are_rejected_before_signing() {
+        // The 3.0.2.121 API 35 comparison measured 87 slow draw submissions
+        // in 95 frames, with the title's offset sampled during drawing.
+        let historical = HIERARCHY_UI_SOURCE.replace(
+            "private class KnowledgeDirectoryMotion(",
+            "private class DirectoryLatestVsyncPresenter(\nprivate class KnowledgeDirectoryMotion(");
         let error = require_knowledge_motion_architecture(&historical).unwrap_err();
-        assert!(error.contains("Use the retained title layer"));
+        assert!(error.contains("platform RenderNode"));
+        let compose_animation = HIERARCHY_UI_SOURCE.replace(
+            "android.view.animation.PathInterpolator(path)",
+            "Animatable(path)");
+        assert!(require_knowledge_motion_architecture(&compose_animation).is_err());
         let remount = HIERARCHY_UI_SOURCE.replace(
             "        KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,",
             "        key(workspace, parentId) { KnowledgeHierarchyBrowserFrame(index, parentId, busy, message, currentScope,");
         assert!(require_knowledge_motion_architecture(&remount).unwrap_err().contains("Retain KnowledgeHierarchyBrowserFrame"));
         let shared_word_state = HIERARCHY_UI_SOURCE.replace("key(workspace, parentId) { KnowledgeWordPreviewAction", "run { KnowledgeWordPreviewAction");
         assert!(require_knowledge_motion_architecture(&shared_word_state).unwrap_err().contains("Word state scoped"));
+        let stale_lifetime = HIERARCHY_UI_SOURCE.replace(
+            "    // Empty and singleton directories have exactly one possible visible order.",
+            "    val callbacksAlive = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicBoolean(true) }\n    // Empty and singleton directories have exactly one possible visible order.");
+        assert!(require_knowledge_motion_architecture(&stale_lifetime).unwrap_err().contains("permanently loading"));
+        let unbounded = HIERARCHY_UI_SOURCE.replace(
+            "private class KnowledgeDirectoryMotion(",
+            "private val stale = kotlinx.coroutines.channels.Channel<Float>(kotlinx.coroutines.channels.Channel.UNLIMITED)\nprivate class KnowledgeDirectoryMotion(");
+        assert!(require_knowledge_motion_architecture(&unbounded).unwrap_err().contains("platform RenderNode"));
+        let direct_render = HIERARCHY_UI_SOURCE.replace(
+            "view.animate()",
+            "Animatable(0f)");
+        assert!(require_knowledge_motion_architecture(&direct_render).is_err());
+        let nested_compose = HIERARCHY_UI_SOURCE.replace(
+            "private fun knowledgeIdentityPlatformView(",
+            "private val stale = androidx.compose.ui.platform.ComposeView(context)\nprivate fun knowledgeIdentityPlatformView(");
+        assert!(require_knowledge_motion_architecture(&nested_compose).is_err());
+        let nested_text_views = HIERARCHY_UI_SOURCE.replace(
+            "private fun knowledgeIdentityPlatformView(",
+            "private val stale = android.widget.TextView(context)\nprivate fun knowledgeIdentityPlatformView(");
+        assert!(require_knowledge_motion_architecture(&nested_text_views).is_err());
         // Restore the pre-3.0.2.108 whole-card motion attachment. The
         // guard must reject it while leaving visual-only style changes valid.
         let whole_card = HIERARCHY_UI_SOURCE.replace(
-            "Row(modifier = titleMotion.fillMaxWidth(),",
-            "Row(modifier = Modifier.fillMaxWidth(),")
-            .replace("modifier = Modifier.fillMaxWidth().drawWithCache {",
-                "modifier = titleMotion.fillMaxWidth().drawWithCache {");
-        assert!(require_knowledge_motion_architecture(&whole_card).unwrap_err().contains("identity row"));
+            "motion = titleMotion,",
+            "motion = KnowledgeDirectoryMotion(\"whole-card\", 0f),");
+        assert!(require_knowledge_motion_architecture(&whole_card).unwrap_err().contains("identity View"));
+    }
+
+    #[test]
+    fn timer_scroll_does_not_allocate_per_item_offscreen_textures() {
+        assert!(require_timer_scroll_render_pipeline(KOTLIN_SOURCES_SOURCE).is_ok());
+        let tile_start = KOTLIN_SOURCES_SOURCE.find("private fun TimerTile(").unwrap();
+        let tile_end = tile_start + KOTLIN_SOURCES_SOURCE[tile_start..]
+            .find("private fun LazyGridState.findVisibleSlotItemInfo(").unwrap();
+        let mut historical = KOTLIN_SOURCES_SOURCE.to_owned();
+        let tile = historical[tile_start..tile_end]
+            .replace("CompositingStrategy.Auto", "CompositingStrategy.Offscreen");
+        historical.replace_range(tile_start..tile_end, &tile);
+        assert!(require_timer_scroll_render_pipeline(&historical).unwrap_err().contains("Ordinary LazyGrid tiles"));
+        let styled = KOTLIN_SOURCES_SOURCE.replace("RoundedCornerShape(26.dp)", "RoundedCornerShape(27.dp)");
+        assert!(require_timer_scroll_render_pipeline(&styled).is_ok());
     }
 
     #[test]
@@ -680,14 +867,39 @@ mod tests {
     }
 
     #[test]
-    fn sticky_long_input_is_paced_and_verified_before_version_creation() {
-        // API 35 artifact 15234674079 observed 247/249 bytes when a 40-digit
-        // row was sent in one shell command; API 36 artifact 15235331537 passed.
-        // Pace the same exact marker in chunks and verify each authored row.
+    fn sticky_long_input_uses_physical_keys_and_is_verified_before_version_creation() {
+        // API 36 artifact 16663896095 and API 35 job 151079655409 observed
+        // 125/126 bytes from batched commands. Keep separately acknowledged
+        // physical keys and verify every authored row before version creation.
         assert!(SAVE_PROBE.contains("ImeStableText::new(row)"));
-        assert!(SAVE_PROBE.contains("stable.chunks(10)"));
+        assert!(SAVE_PROBE.contains("send_physical_keys(stable)?"));
+        assert!(SAVE_PROBE.contains("physical_keyevent_commands().peekable()"));
         assert!(SAVE_PROBE.contains("verify_sticky_body_progress(&evidence, index, &expected)?;"));
+        let observation = SAVE_PROBE.split_once("fn verify_sticky_body_progress(").unwrap().1
+            .split_once("\n}\n").unwrap().0;
+        assert!(observation.contains("Duration::from_secs(2)"));
+        assert!(observation.contains("sleep(Duration::from_millis(80))"));
+        assert!(!observation.contains("cmd("));
+        assert!(!observation.contains("send_physical_keys"));
+        assert!(!SAVE_PROBE.contains("stable.chunks(10)"));
         assert!(!SAVE_PROBE.contains("cmd(&[\"shell\",\"input\",\"text\",&sticky_authored_row(index)])?;"));
+    }
+
+    #[test]
+    fn blank_line_input_and_neutral_timer_tiles_cannot_reintroduce_the_observed_losses() {
+        assert!(DOCUMENT_TYPING_SOURCE.contains(
+            "val unclassifiedEnter = source == android.view.InputDevice.SOURCE_UNKNOWN && virtual && enter"));
+        assert!(KOTLIN_SOURCES_SOURCE.contains(
+            "previous.text.all { it == '\\n' } && updated.text.all { it == '\\n' }"));
+        let dropped_enter = DOCUMENT_TYPING_SOURCE.replace(
+            "val unclassifiedEnter = source == android.view.InputDevice.SOURCE_UNKNOWN && virtual && enter",
+            "val unclassifiedEnter = false");
+        assert!(!dropped_enter.contains(
+            "val unclassifiedEnter = source == android.view.InputDevice.SOURCE_UNKNOWN && virtual && enter"));
+        let neutral_layer = KOTLIN_SOURCES_SOURCE.replace(
+            "visualAlpha != 1f || tileLift != 0f || tileScale != 1f",
+            "true");
+        assert!(require_timer_scroll_render_pipeline(&neutral_layer).is_err());
     }
 
     #[test]
@@ -769,6 +981,27 @@ mod tests {
     }
 
     #[test]
+    fn both_performance_lanes_are_required_before_candidate_publication() {
+        assert!(require_scored_perf_lanes(WORKFLOW).is_ok());
+        for job in ["knowledge-motion-emulator", "game-work-mode-emulator"] {
+            let start = WORKFLOW.find(&format!("  {job}:\n")).unwrap();
+            for (from, to) in [
+                ("api: [35, 36]", "api: [35]"),
+                ("api-level: ${{ matrix.api }}", "api-level: 35"),
+                ("needs: release", "continue-on-error: true\n    needs: release"),
+                ("fail-fast: false", "fail-fast: true"),
+                ("api: [35, 36]", "api: [35, 36]\n        exclude: [{api: 36}]"),
+                ("if-no-files-found: error", "if-no-files-found: warn"),
+            ] {
+                let changed = format!("{}{}", &WORKFLOW[..start], WORKFLOW[start..].replacen(from, to, 1));
+                assert!(require_scored_perf_lanes(&changed).is_err(), "{job}: {to}");
+            }
+            assert!(require_scored_perf_lanes(&WORKFLOW.replace(&format!("      - {job}\n"), "")).is_err());
+        }
+        assert!(require_scored_perf_lanes(&WORKFLOW.replace("!startsWith(github.ref, 'refs/heads/verify/')", "true")).is_err());
+    }
+
+    #[test]
     fn historical_branch_only_gates_are_rejected() {
         // Actual job fields from d964144d3ab8aacad7c9be2e8fa241e625ecc1c4.
         let old_save = "  knowledge-save-emulator:\n    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/perf/android-knowledge-commit-') || github.ref == 'refs/heads/perf/android-save-preflight-current-v3.0.2.4' || github.ref == 'refs/heads/fix/android-knowledge-motion-v3.0.2.15'\n    needs: release\n    strategy:\n      matrix:\n        api: ${{ fromJSON(github.ref == 'refs/heads/fix/android-knowledge-motion-v3.0.2.15' && '[35,36]' || '[35]') }}\n";
@@ -820,5 +1053,17 @@ mod tests {
         assert!(!prove_directory(&editor, Some(title)));
         assert!(prove_directory(&folder, Some(title)));
         assert!(!prove_directory(&folder.replace("[0,0][100,50]", "[0,0][0,0]"), Some(title)));
+    }
+
+    #[test]
+    fn ai_acceptance_cannot_start_before_launcher_readiness() {
+        assert!(require_ai_launcher_readiness(AI_PROBE_SOURCE).is_ok());
+        let missing = AI_PROBE_SOURCE.replace(
+            "android_launcher_ready::await_home(dir)?;",
+            "let _ = dir;",
+        );
+        assert!(require_ai_launcher_readiness(&missing)
+            .unwrap_err()
+            .contains("stable launcher"));
     }
 }

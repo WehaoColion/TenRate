@@ -296,14 +296,23 @@ pub(crate) fn project_current_detachments(
         else {
             continue;
         };
+        // Keep every matching descriptor, including duplicates. A newer row
+        // cannot authorize a different identity hidden in an older copy.
+        let mut descriptors = BTreeMap::<&str, Vec<&Value>>::new();
+        for attachment in records(note, "attachments") {
+            if let Some(id) = attachment.get("id").and_then(Value::as_str) {
+                if intents.contains_key(id) {
+                    descriptors.entry(id).or_default().push(attachment);
+                }
+            }
+        }
         let mut suppressed = BTreeSet::<String>::new();
         for (attachment_id, intent) in intents {
-            let matches = records(note, "attachments")
-                .filter(|attachment| {
-                    attachment.get("id").and_then(Value::as_str) == Some(attachment_id.as_str())
-                })
-                .collect::<Vec<_>>();
-            for attachment in &matches {
+            let matches = descriptors
+                .get(attachment_id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            for attachment in matches {
                 let actual = attachment_identity(attachment)?;
                 if let Some(expected) = &intent.identity {
                     if actual.as_ref().is_some_and(|actual| expected != actual) {
@@ -416,8 +425,31 @@ fn note_may_retain_attachment(note: &Value, attachment_id: &str, deleted_at: i64
             })
 }
 
+/// Only these deletion clocks are needed from the trusted pre-merge value.
+/// This evidence is local to the merge, never authority for physical removal.
+pub(crate) struct PriorDeletions {
+    notes: BTreeMap<String, i64>,
+    media: BTreeMap<String, i64>,
+}
+
+impl PriorDeletions {
+    pub(crate) fn capture(snapshot: &Value) -> Self {
+        let mut media = tombstones(snapshot, "noteAttachment");
+        for (id, floor) in tombstones(snapshot, "noteMedia") {
+            media
+                .entry(id)
+                .and_modify(|v| *v = (*v).max(floor))
+                .or_insert(floor);
+        }
+        Self {
+            notes: tombstones(snapshot, "note"),
+            media,
+        }
+    }
+}
+
 pub(crate) fn normalize_legacy_media_tombstones(
-    trusted_before: &Value,
+    trusted_before: PriorDeletions,
     incoming: &Value,
     merged: &mut Value,
     detachments: &NoteAttachmentDetachments,
@@ -425,8 +457,8 @@ pub(crate) fn normalize_legacy_media_tombstones(
 ) -> Result<LegacyMediaNormalization, String> {
     validate_detachments(detachments)?;
     let mut result = LegacyMediaNormalization::default();
-    let mut media_floors = BTreeMap::new();
-    for source in [&*merged, trusted_before, incoming] {
+    let mut media_floors = trusted_before.media;
+    for source in [&*merged, incoming] {
         for kind in ["noteAttachment", "noteMedia"] {
             for (id, floor) in tombstones(source, kind) {
                 media_floors
@@ -437,7 +469,7 @@ pub(crate) fn normalize_legacy_media_tombstones(
         }
     }
     let note_deletions = tombstones(merged, "note");
-    let old_note_deletions = tombstones(trusted_before, "note");
+    let old_note_deletions = trusted_before.notes;
     let incoming_note_deletions = tombstones(incoming, "note");
     let mut protect_current = BTreeMap::<String, i64>::new();
     for (attachment_id, deleted_at) in media_floors {
