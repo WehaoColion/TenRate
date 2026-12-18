@@ -44,6 +44,11 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         "private fun TimerTile(\n",
         "private fun TimerTileBodyText(\n",
         |tile| {
+            replace(tile,
+                r####"                                testTag = "slot_quick_actions_${slot.id}","####,
+                r####"                                testTag = "slot_quick_actions_${slot.id}",
+                                releaseIdleLiftLayer = true,"####,
+            )?;
             replace(
                 tile,
                 "    val animatedPreviewOffset by animateIntOffsetAsState(",
@@ -67,6 +72,40 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         }
     }
     val positionedModifier = modifier.then(previewPlacement)"#,
+            )
+        },
+    )?;
+    section(
+        &mut source,
+        "private fun ChromeIconButton(\n",
+        "private fun SlotBadge(",
+        |button| {
+            replace(button,
+                r####"    testTag: String? = null,"####,
+                r####"    testTag: String? = null,
+    releaseIdleLiftLayer: Boolean = false,"####,
+            )?;
+            replace(button,
+                r####"    val lift by animateFloatAsState("####,
+                r####"    val lift = animateFloatAsState("####,
+            )?;
+            replace(button,
+                r####"            .graphicsLayer { translationY = lift }"####,
+                r####"            .then(if (!releaseIdleLiftLayer) Modifier.graphicsLayer { translationY = lift.value }
+                else remember(lift) {
+                    // The same layout and click nodes survive press, cancel and rebound.
+                    // Only crossing zero invalidates placement; motion updates the layer.
+                    val moving = androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+                        lift.value != 0f
+                    }
+                    Modifier.layout { measurable, constraints ->
+                        val child = measurable.measure(constraints)
+                        layout(child.width, child.height) {
+                            if (moving.value) child.placeWithLayer(0, 0) { translationY = lift.value }
+                            else child.place(0, 0)
+                        }
+                    }
+                })"####,
             )
         },
     )?;
@@ -163,6 +202,28 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_lift_elision_is_only_for_board_quick_actions() {
+        let input = crate::android_timer_latency::tests::rendered(SCREEN);
+        let output = render(SCREEN, &input).unwrap();
+        let tile = output.split_once("private fun TimerTile(").unwrap().1
+            .split_once("private fun TimerTileBodyText(").unwrap().0;
+        assert_eq!(output.matches("releaseIdleLiftLayer = true").count(), 1);
+        assert!(tile.contains("testTag = \"slot_quick_actions_${slot.id}\",\n                                releaseIdleLiftLayer = true,"));
+        let button = output.split_once("private fun ChromeIconButton(").unwrap().1
+            .split_once("private fun SlotBadge(").unwrap().0;
+        for anchor in [
+            "releaseIdleLiftLayer: Boolean = false",
+            "val lift = animateFloatAsState(", "targetValue = if (pressed) 2f else 0f",
+            "animationSpec = componentPressSpring", ".size(44.dp)",
+            "if (!releaseIdleLiftLayer) Modifier.graphicsLayer { translationY = lift.value }",
+            "else remember(lift)", "lift.value != 0f", "if (moving.value) child.placeWithLayer(0, 0) { translationY = lift.value }",
+            "else child.place(0, 0)", "shadowElevation = shadow",
+        ] { assert!(button.contains(anchor), "{anchor}"); }
+        assert_eq!(button.matches(".clickable(").count(), 1);
+        assert!(button.find("else child.place(0, 0)").unwrap() < button.find(".clickable(").unwrap());
+    }
 
     #[test]
     fn tile_preview_keeps_relative_placement_but_skips_the_idle_layer() {

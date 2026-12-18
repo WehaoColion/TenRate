@@ -1927,6 +1927,9 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
     )
 
     private var preparedText: PreparedText? = null
+    // Retain the built-in root label/count, never a previous folder title or a post receipt.
+    private class RootShaping(val config: android.content.res.Configuration, val text: PreparedText)
+    private var rootShaping: RootShaping? = null
     private var postedFrame: PostedFrame? = null
     private var surfaceFormat = android.graphics.PixelFormat.UNKNOWN
     var onIdentityPosted: (() -> Unit)? = null
@@ -1967,6 +1970,7 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
     override fun onConfigurationChanged(config: android.content.res.Configuration) {
         super.onConfigurationChanged(config)
         preparedText = null
+        rootShaping = null
         requestLayout()
         renderSurface()
     }
@@ -1974,6 +1978,7 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
     fun releaseIdentity() {
         model = null
         preparedText = null
+        rootShaping = null
         clearPostedFrame()
         // Releasing (rather than resetting) this AndroidView on a workspace
         // switch also retires its pixels before a new workspace can be shown.
@@ -1986,6 +1991,12 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
         val spec = TextSpec(current, width, metrics.density, metrics.scaledDensity,
             android.os.LocaleList.getAdjustedDefault())
         preparedText?.let { if (it.spec == spec) return it }
+        if (current.routeKey == null) rootShaping?.let { cached ->
+            if (cached.text.spec == spec && cached.config == resources.configuration) {
+                preparedText = cached.text
+                return cached.text
+            }
+        }
         val textWidth = (width - 58f * spec.density).roundToInt().coerceAtLeast(1)
         val titlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = current.titleColor
@@ -2005,7 +2016,12 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
             current.itemCount, 0, current.itemCount.length, subtitlePaint, textWidth)
             .setIncludePad(false).setMaxLines(1)
             .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
-        return PreparedText(spec, title, subtitle).also { preparedText = it }
+        return PreparedText(spec, title, subtitle).also {
+            preparedText = it
+            if (current.routeKey == null) {
+                rootShaping = RootShaping(android.content.res.Configuration(resources.configuration), it)
+            }
+        }
     }
 
     fun hasPostedCurrentIdentity(): Boolean {
@@ -3087,6 +3103,22 @@ mod retained_directory_identity_tests {
         assert!(reuse < draw);
         assert!(surface.contains(".setIncludePad(false).setMaxLines(2)"));
         assert!(surface.contains(".setIncludePad(false).setMaxLines(1)"));
+    }
+
+    #[test]
+    fn only_root_layout_can_survive_a_route_switch_and_it_is_never_a_post_receipt() {
+        let surface = section(CONTENTS, "private class KnowledgeIdentitySurface(", "private class KnowledgeIdentityHost(");
+        let prepare = section(surface, "    private fun prepareText(", "    fun hasPostedCurrentIdentity()");
+        let active = prepare.find("if (it.spec == spec) return it").unwrap();
+        let root = prepare.find("if (current.routeKey == null) rootShaping?.let").unwrap();
+        let exact = prepare.find("cached.text.spec == spec && cached.config == resources.configuration").unwrap();
+        let promote = prepare.find("preparedText = cached.text").unwrap();
+        let miss = prepare.find("val textWidth = ").unwrap();
+        assert!(active < root && root < exact && exact < promote && promote < miss);
+        assert!(prepare.contains("if (current.routeKey == null) {\n                rootShaping = RootShaping(android.content.res.Configuration(resources.configuration), it)"));
+        assert!(!prepare.contains("postedFrame") && !prepare.contains("contentDescription"));
+        assert!(section(surface, "override fun onConfigurationChanged(", "fun releaseIdentity(").contains("rootShaping = null"));
+        assert!(section(surface, "fun releaseIdentity(", "private fun prepareText(").contains("rootShaping = null"));
     }
 
     #[test]

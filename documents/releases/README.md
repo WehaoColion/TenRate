@@ -1,3 +1,5 @@
+[Android 3.0.3.123 减少计时与目录的重复绘制工作](android/release_notes_v3.0.3.123.md)。
+
 [Android 3.0.3.122 加强文档输入验收的设备回执](android/release_notes_v3.0.3.122.md)。
 
 [Android 3.0.3.121 校正签名安装包的 SDK 核验](android/release_notes_v3.0.3.121.md)。
