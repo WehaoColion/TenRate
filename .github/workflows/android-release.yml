@@ -290,8 +290,14 @@ jobs:
             throw 'Packaged APK certificate differs from the original APK'
           }
           $badging = & "$env:ANDROID_HOME\build-tools\36.0.0\aapt2.exe" dump badging $apk
-          if ($LASTEXITCODE -ne 0 -or $badging -cnotcontains "sdkVersion:'26'" -or $badging -cnotcontains "targetSdkVersion:'36'") {
-            throw 'Signed Android package must declare minSdk 26 and targetSdk 36'
+          $badgingExit = $LASTEXITCODE
+          if ($badgingExit -ne 0) { throw "AAPT2 dump badging failed (exit $badgingExit)" }
+          $minLines = @($badging | Where-Object { $_ -cmatch "^minSdkVersion:" })
+          $targetLines = @($badging | Where-Object { $_ -cmatch "^targetSdkVersion:" })
+          "Signed APK SDK fields: min=[$($minLines -join ', ')] target=[$($targetLines -join ', ')]" | Write-Output
+          if ($minLines.Count -ne 1 -or $minLines[0].TrimEnd() -cne "minSdkVersion:'26'" -or
+              $targetLines.Count -ne 1 -or $targetLines[0].TrimEnd() -cne "targetSdkVersion:'36'") {
+            throw 'Signed Android package must declare exactly one minSdk 26 and targetSdk 36'
           }
           "Verified signed APK Android manifest: minSdk 26, targetSdk 36" >> $env:GITHUB_STEP_SUMMARY
           $source = Get-Content app/build/generated/source/rustAndroid/main/com/ofairyo/gridtimer/data/SyncRemoteRendezvous.kt -Raw

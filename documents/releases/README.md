@@ -1,3 +1,5 @@
+[Android 3.0.3.121 校正签名安装包的 SDK 核验](android/release_notes_v3.0.3.121.md)。
+
 [Android 3.0.3.120 接入 Android 16 的编译与目标 SDK 验收](android/release_notes_v3.0.3.120.md)。
 
 [Android 3.0.3.119 减少计时绘制和目录切换的重复工作](android/release_notes_v3.0.3.119.md)。
