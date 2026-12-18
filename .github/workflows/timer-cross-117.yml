@@ -1,0 +1,164 @@
+name: TenRate 117 isolated timer observations
+'on':
+  push:
+    branches: [diag/timer-cross-117]
+    paths: [.github/workflows/timer-cross-117.yml]
+permissions:
+  contents: read
+  actions: read
+env:
+  APP_SHA: e5d47a537b96908e41acd77f8ef8ab0cae0ad76c
+  APK: tenfold_v3.0.3.117.apk
+  SOURCE_RUN: '50045585436'
+  SOURCE_ID: '17115406161'
+  ARCHIVE_SHA: b058b11c12ab137681329338c926877e5d4e4749aa76f66dcf1ff798d8dc2489
+  SIGNER_SHA: 4ac7b86a600bbb3215a6187018c1442efcf3ffb25cdbeea0082cab81ef4d605f
+jobs:
+  observe:
+    if: github.repository == 'WehaoColion/TenRate'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+    env:
+      API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: e5d47a537b96908e41acd77f8ef8ab0cae0ad76c
+          persist-credentials: false
+      - name: Verify immutable archive, APK checksum and signer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          mkdir -p timer_evidence
+          base="repos/$GITHUB_REPOSITORY/actions/artifacts/$SOURCE_ID"
+          gh api "$base" > "$RUNNER_TEMP/meta.json"
+          jq -e --arg h "$APP_SHA" --arg d "sha256:$ARCHIVE_SHA" --arg id "$SOURCE_ID" --arg run "$SOURCE_RUN" --arg repo "$GITHUB_REPOSITORY_ID" '
+            (.id|tostring)==$id and .name=="tenrate-signed-apk" and (.expired==false) and
+            .digest==$d and (.workflow_run.id|tostring)==$run and .workflow_run.head_sha==$h and
+            (.workflow_run.repository_id|tostring)==$repo and (.workflow_run.head_repository_id|tostring)==$repo
+          ' "$RUNNER_TEMP/meta.json" > /dev/null
+          gh api "$base/zip" > "$RUNNER_TEMP/apk.zip"
+          printf '%s  %s\n' "$ARCHIVE_SHA" "$RUNNER_TEMP/apk.zip" | sha256sum -c -
+          cd "$RUNNER_TEMP"
+          for m in "$APK" "$APK.sha256"; do
+            test "$(unzip -Z1 apk.zip | grep -Fxc -- "$m")" -eq 1
+            unzip -p apk.zip "$m" > "$m"
+          done
+          sum=$(sha256sum "$APK" | cut -d' ' -f1)
+          test "$(tr -d '\r' < "$APK.sha256" | awk 'NF{print $1, $2}')" = "$sum $APK"
+          echo "TIMER_SHA=$sum" >> "$GITHUB_ENV"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          test -x "$signer" || sdkmanager 'build-tools;35.0.0'
+          "$signer" verify --verbose --print-certs "$APK" > "$GITHUB_WORKSPACE/timer_evidence/signer.txt"
+          grep -Fx 'Number of signers: 1' "$GITHUB_WORKSPACE/timer_evidence/signer.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $SIGNER_SHA" "$GITHUB_WORKSPACE/timer_evidence/signer.txt"
+          printf 'workflow_commit=%s\napp_commit=%s\nsource_run=%s\nsource_artifact_id=%s\narchive_sha256=%s\napk_sha256=%s\nsigner_sha256=%s\n' \
+            "$GITHUB_SHA" "$APP_SHA" "$SOURCE_RUN" "$SOURCE_ID" "$ARCHIVE_SHA" "$sum" "$SIGNER_SHA" > "$GITHUB_WORKSPACE/timer_evidence/input.txt"
+      - name: Build probe and identify eligible host render node
+        id: prep
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 -D warnings --test tools/android_timer_frame_experiment.rs -o "$RUNNER_TEMP/probe-tests"
+          "$RUNNER_TEMP/probe-tests"
+          rustc --edition=2021 -D warnings -O tools/android_timer_frame_experiment.rs -o "$RUNNER_TEMP/probe"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -e /dev/kvm
+          eligible=no
+          for n in /dev/dri/renderD*; do
+            test -c "$n" && test -r "$n" && test -w "$n" || continue
+            v=$(cat "/sys/class/drm/$(basename "$n")/device/vendor" 2>/dev/null || true)
+            case "$v" in 0x8086|0x10de|0x1002) eligible=yes; printf '%s %s\n' "$n" "$v" >> timer_evidence/host-gpu.txt;; esac
+          done
+          echo "host_gpu=$eligible" >> "$GITHUB_OUTPUT"
+          echo "eligible_host_render_node=$eligible" >> timer_evidence/input.txt
+          cat > "$RUNNER_TEMP/observe.sh" <<'SH'
+          set -euo pipefail
+          kind=$1
+          out="$GITHUB_WORKSPACE/timer_evidence"
+          adbdev() { adb -s emulator-5554 "$@"; }
+          test "$(adbdev shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          adbdev shell dumpsys SurfaceFlinger > "$out/$kind.surfaceflinger.txt"
+          gles=$(grep -m1 -E '^[[:space:]]*GLES:' "$out/$kind.surfaceflinger.txt")
+          if test "$kind" = software; then
+            grep -Eiq 'SwiftShader' <<< "$gles"
+          else
+            ! grep -Eiq 'SwiftShader|llvmpipe|softpipe|swrast|lavapipe|software rasterizer' <<< "$gles" || exit 2
+            grep -Eiq 'NVIDIA|GeForce|Quadro|Intel.*(Iris|UHD|HD Graphics|Arc|Graphics)|AMD.*Radeon|Radeon|radeonsi' <<< "$gles"
+          fi
+          adbdev install "$RUNNER_TEMP/$APK"
+          pkg=com.ofairyo.gridtimer
+          adbdev shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
+          for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+            adbdev shell settings put global "$scale" 1.0
+          done
+          adbdev shell cmd locale set-app-locales "$pkg" --user 0 --locales zh-CN
+          adbdev shell am start -W -n "$pkg/.MainActivity"
+          adbdev shell dumpsys SurfaceFlinger --latency > "$out/$kind.display-latency.txt"
+          adbdev shell dumpsys display > "$out/$kind.display.txt"
+          timeout -k 5s 600s "$RUNNER_TEMP/probe" --ci-fresh-trace emulator-5554 "$APP_SHA" 3.0.3.117 "$TIMER_SHA" "$out/$kind"
+          SH
+      - name: SwiftShader arm on fresh Pixel 6
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: timer117sw
+          force-avd-creation: true
+          emulator-port: 5554
+          disable-animations: false
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: bash "$RUNNER_TEMP/observe.sh" software
+      - name: Hardware arm only on same eligible runner
+        if: "!cancelled() && steps.prep.outcome == 'success' && steps.prep.outputs.host_gpu == 'yes'"
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: timer117hw
+          force-avd-creation: true
+          emulator-port: 5554
+          disable-animations: false
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu host -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: bash "$RUNNER_TEMP/observe.sh" hardware
+      - name: Mark separately comparable untraced GPU windows only
+        if: "!cancelled() && steps.prep.outputs.host_gpu == 'yes'"
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd timer_evidence
+          for arm in software hardware; do
+            test "$(wc -l < "$arm/windows.csv")" -eq 9
+            awk -F '\t' '$1 ~ /^(source_commit|app_version|installed_apk_sha256|android_api|android_fingerprint|wm_size|wm_density|app_locale_receipt|timer_mode|.*animation_scale|animator_duration_scale)$/ {print}' "$arm/identity.tsv" > "$arm.control"
+            cut -d, -f1-3,6-8 "$arm/windows.csv" > "$arm.anchors"
+            head -n1 "$arm.display-latency.txt" | tr -d '\r' > "$arm.period"
+            grep -Eq '^[1-9][0-9]*$' "$arm.period"
+          done
+          cmp software.control hardware.control
+          cmp software.anchors hardware.anchors
+          cmp software.period hardware.period
+          echo 'Paired untraced observations only; GPU backend order fixed, software first. No causal claim or release verdict.' > paired-windows.txt
+      - name: Preserve diagnostics including partial observations
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unscored-timer-117-api${{ matrix.api }}-${{ github.run_attempt }}
+          path: timer_evidence/
+          if-no-files-found: warn
+          retention-days: 7
