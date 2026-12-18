@@ -32,6 +32,9 @@ jobs:
           echo "4abac1aedc728d4b0c46cc2faa7c1b2ddc01c061f8e51c8eb2c6476aa94810dc  $RUNNER_TEMP/tenrate-118-signed.zip" | sha256sum -c -
           test "$(unzip -p "$RUNNER_TEMP/tenrate-118-signed.zip" tenfold_v3.0.3.118.apk | sha256sum | cut -d ' ' -f 1)" = 2cf2f2316f557ed44af27612b9d8dde1fb95da312ac0a6539dd95273c5376c1d
           git cat-file -e '1f3d02e0a63186b392fdd1dba50c4f2b68cf659c^{commit}'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
       - name: Ensure the Android signature verifier is available
         shell: bash
         run: |
