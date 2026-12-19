@@ -38,7 +38,17 @@ if [[ $opt_in == 1 && $SECONDS -lt 2700 ]]; then
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    timeout --kill-after=5s 240s "$diag" sample "$serial" "$gate_dir" "$out"
+    timeout --kill-after=5s 240s "$diag" sample "$serial" "$gate_dir" "$out" || exit $?
+    # Report only complete numeric trial metrics; reporting cannot change either verdict.
+    LC_ALL=C awk -F, -v api="$expected_api" -v rc="$gate_rc" '
+      NR == 1 { next }
+      NF == 8 && $1 ~ /^[1-4]$/ && $1 == NR-1 &&
+      $2 == ((NR == 2 || NR == 5) ? "native" : "low") &&
+      $6 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+$/ && $8 ~ /^[0-9]+$/ {
+        row[NR] = sprintf("unscored API%s trial%d %s: P90=%dms, janky=%d/%d; scored exit=%d", api, $1, $2, $8, $7, $6, rc); n++
+      }
+      END { if (NR == 5 && n == 4) for (i=2; i<=5; i++) print row[i] }
+    ' "$out/unscored-comparison.csv" 2>/dev/null || :
   ) || printf 'Unscored directory diagnostic incomplete. Original gate exit=%s.\n' "$gate_rc" >&2
 fi
 exit "$gate_rc"
