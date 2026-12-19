@@ -44,6 +44,8 @@ jobs:
           ./android_save_probe_tests
           rustc +stable --edition=2021 -D warnings --test tools/android_document_typing_probe.rs -o android_document_typing_probe_tests
           ./android_document_typing_probe_tests
+          rustc +stable --edition=2021 -D warnings --test tools/android_directory_buffer_experiment.rs -o android_directory_buffer_tests
+          ./android_directory_buffer_tests
 
   history-readback-probe:
     name: Build the read-only Android SQLite history verifier
@@ -1432,7 +1434,7 @@ jobs:
             adb shell settings put global transition_animation_scale 1.0
             adb shell settings put global animator_duration_scale 1.0
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
-            if test '${{ github.ref == 'refs/heads/diag/directory-buffer-3.0.3.90' || (startsWith(github.ref, 'refs/heads/verify/') && contains(github.event.head_commit.message, '[directory-trace]')) }}' = true; then TENRATE_DIRECTORY_DIAGNOSTIC=1 bash tools/android_directory_motion_post_gate.sh; else ./knowledge_motion_probe knowledge_motion_evidence; fi
+            if test '${{ (github.ref == 'refs/heads/diag/directory-buffer-3.0.3.90' && matrix.api == 35) || (startsWith(github.ref, 'refs/heads/verify/') && contains(github.event.head_commit.message, '[directory-trace]')) }}' = true; then TENRATE_DIRECTORY_DIAGNOSTIC=1 TENRATE_DIRECTORY_EXPECTED_API='${{ matrix.api }}' bash tools/android_directory_motion_post_gate.sh; else ./knowledge_motion_probe knowledge_motion_evidence; fi
       - name: Record simulator result
         if: always()
         shell: bash
@@ -1451,7 +1453,7 @@ jobs:
 
       - name: Archive the unscored directory-only display experiment
         continue-on-error: true
-        if: always() && (github.ref == 'refs/heads/diag/directory-buffer-3.0.3.90' || (startsWith(github.ref, 'refs/heads/verify/') && contains(github.event.head_commit.message, '[directory-trace]')))
+        if: always() && ((github.ref == 'refs/heads/diag/directory-buffer-3.0.3.90' && matrix.api == 35) || (startsWith(github.ref, 'refs/heads/verify/') && contains(github.event.head_commit.message, '[directory-trace]')))
         uses: actions/upload-artifact@v4
         with:
           name: knowledge-directory-unscored-api${{ matrix.api }}-${{ github.sha }}
