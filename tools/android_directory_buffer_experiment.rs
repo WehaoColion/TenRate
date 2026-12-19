@@ -251,18 +251,35 @@ impl Hosted {
     }
 }
 
-struct Gate { boot: String, apk: String, result: u8 }
+fn verify_gate_device(expected_api: &str, actual_api: &str, gate_boot: &str, actual_boot: &str) -> Result<(), String> {
+    if !matches!(expected_api, "35" | "36") {
+        return Err("Directory diagnostic requires workflow API 35 or 36".into());
+    }
+    if actual_api != expected_api {
+        return Err(format!("Directory diagnostic expected API {expected_api}, got {actual_api}"));
+    }
+    if actual_boot != gate_boot {
+        return Err("Directory diagnostic boot differs from the scored gate".into());
+    }
+    Ok(())
+}
+
+struct Gate { boot: String, apk: String, api: String, result: u8 }
 impl Gate {
     fn read(dir: &Path, hosted: &Hosted, device: &Device<'_>) -> Result<Self, String> {
         let receipt = fs::read_to_string(dir.join("post-gate.exit")).map_err(|e| format!("No completed gate receipt: {e}"))?;
         let fields: Vec<_> = receipt.split_ascii_whitespace().collect();
-        let [run, attempt, source, serial, boot, sha, status] = fields.as_slice() else {
+        let [run, attempt, source, serial, boot, sha, status, api] = fields.as_slice() else {
             return Err("Malformed completed gate receipt".into());
         };
         if *run != hosted.run || *attempt != hosted.attempt || *source != hosted.commit || *serial != device.0 ||
-            !hex(sha, 64) || *boot != device.boot()? {
+            !hex(sha, 64) {
             return Err("Gate receipt does not match this hosted boot/source/APK".into());
         }
+        if env::var("TENRATE_DIRECTORY_EXPECTED_API").ok().as_deref() != Some(*api) {
+            return Err("Gate receipt SDK differs from the workflow matrix".into());
+        }
+        verify_gate_device(api, &device.shell(&["getprop", "ro.build.version.sdk"])?, boot, &device.boot()?)?;
         let result = status.parse::<u8>().map_err(|_| "Malformed gate exit")?;
         let report = fs::read_to_string(dir.join("report.md")).map_err(|e| e.to_string())?;
         let verdict = report.lines().rev().find(|line| !line.is_empty());
@@ -276,7 +293,7 @@ impl Gate {
             || !dir.join("12_root_restored_after_parent_back.xml").is_file() {
             return Err("Stop before any override: the original folder and nested-route gate did not finish".into());
         }
-        Ok(Self { boot: (*boot).into(), apk: (*sha).into(), result })
+        Ok(Self { boot: (*boot).into(), apk: (*sha).into(), api: (*api).into(), result })
     }
 }
 
@@ -285,7 +302,7 @@ struct Identity { version: String, api: String, fingerprint: String, gles: Strin
 impl Identity {
     fn read(device: &Device<'_>, gate: &Gate) -> Result<Self, String> {
         let api = device.shell(&["getprop", "ro.build.version.sdk"])?;
-        if api != "35" || device.boot()? != gate.boot { return Err("Expected the original API 35 motion emulator boot".into()); }
+        verify_gate_device(&gate.api, &api, &gate.boot, &device.boot()?)?;
         let version = android_release_identity::installed_version(&device.shell(&["dumpsys", "package", APP])?)?;
         let packages = device.shell(&["cmd", "package", "list", "packages", "-U", "--user", "0", APP])?;
         let uid = packages.lines().find_map(|line| line.strip_prefix("package:com.ofairyo.gridtimer uid:").and_then(|v| v.parse().ok()))
@@ -462,6 +479,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workflow_sdk_and_original_boot_are_required_together() {
+        for api in ["35", "36"] {
+            assert!(verify_gate_device(api, api, "original", "original").is_ok());
+            assert!(verify_gate_device(api, api, "original", "new").is_err());
+        }
+        assert!(verify_gate_device("35", "36", "original", "original").is_err());
+        assert!(verify_gate_device("36", "35", "original", "original").is_err());
+        assert!(verify_gate_device("34", "34", "original", "original").is_err());
+        assert!(verify_gate_device("", "35", "original", "original").is_err());
+    }
 
     #[test]
     fn native_or_known_pair_is_not_inferred_from_wm_physical_size() {

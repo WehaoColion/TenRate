@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Run as one command from the API 35 emulator action on the diagnostic branch.
+# Run as one command from the dual-API emulator action on a diagnostic branch.
 # The normal probe owns the exit code. The diagnostic runs in an isolated subshell.
 gate_dir=knowledge_motion_evidence
 opt_in="${TENRATE_DIRECTORY_DIAGNOSTIC:-0}"
+expected_api="${TENRATE_DIRECTORY_EXPECTED_API:-}"
 serial="${ANDROID_SERIAL:-emulator-5554}"
 boot_before=
 if [[ $opt_in == 1 ]]; then
@@ -18,14 +19,15 @@ if [[ $opt_in == 1 && $SECONDS -lt 2700 ]]; then
     out=knowledge_directory_unscored
     diag="${RUNNER_TEMP:?}/directory-buffer-experiment"
     [[ ! -e $out && -n $boot_before ]] || exit 2
+    [[ $expected_api == 35 || $expected_api == 36 ]] || exit 2
     boot_after=$(timeout --kill-after=2s 8s adb -s "$serial" shell cat /proc/sys/kernel/random/boot_id) || exit 2
     [[ $boot_before == "$boot_after" ]] || exit 2
     shopt -s nullglob
     receipts=(motion_apk/tenfold_v*.apk.sha256)
     [[ ${#receipts[@]} == 1 ]] || exit 2
     read -r signed_sha _ < "${receipts[0]}" || exit 2
-    printf '%s %s %s %s %s %s %s\n' \
-      "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$serial" "$boot_after" "$signed_sha" "$gate_rc" \
+    printf '%s %s %s %s %s %s %s %s\n' \
+      "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$serial" "$boot_after" "$signed_sha" "$gate_rc" "$expected_api" \
       > "$gate_dir/post-gate.exit" || exit 2
     TENRATE_DIAGNOSTIC_SOURCE="$GITHUB_SHA" timeout --kill-after=5s 75s rustc --edition=2021 -D warnings -O \
       tools/android_directory_buffer_experiment.rs -o "$diag" || exit 2
