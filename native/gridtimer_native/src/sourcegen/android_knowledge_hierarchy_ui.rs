@@ -523,7 +523,7 @@ const STUDIO_NAVIGATION: &str = r####"    fun pushKnowledgeReturn() {
     }
 "####;
 const HIERARCHY_BROWSER: &str = r####"                    KnowledgeHierarchyBrowser(index = hierarchyIndex, parentId = hierarchyParentId,
-                        currentScope = {
+                        currentScope = { renderedIndex, renderedScope, renderedInteractive ->
                             if (!hierarchyCallbacksAlive.get() || !isCurrentFrame() || !hierarchyVisible) null
                             else {
                                 // Navigation and drag validation both run on Main. Reuse the
@@ -531,11 +531,16 @@ const HIERARCHY_BROWSER: &str = r####"                    KnowledgeHierarchyBrow
                                 // immutable snapshot; a newer snapshot must still be validated.
                                 val liveData = viewModel.appData.value
                                 val liveIndex = if (liveData === appData) hierarchyIndex else liveData.knowledgeHierarchy()
-                                com.ofairyo.gridtimer.data.knowledgeDirectoryOrderScope(
-                                    liveIndex, viewModel.currentWorkspaceKey(), hierarchyParentId,
-                                    canInteract = com.ofairyo.gridtimer.data.knowledgeDirectoryCollectionMayInteract(
-                                        currentFrame = isCurrentFrame(), collectionFrame = frame == null,
-                                        visible = hierarchyVisible, busy = hierarchyBusy || hierarchyRequest != null))
+                                val liveWorkspace = viewModel.currentWorkspaceKey()
+                                val liveParent = hierarchyParentId
+                                val interactive = com.ofairyo.gridtimer.data.knowledgeDirectoryCollectionMayInteract(
+                                    currentFrame = isCurrentFrame(), collectionFrame = frame == null,
+                                    visible = hierarchyVisible, busy = hierarchyBusy || hierarchyRequest != null)
+                                if (liveData === appData && liveIndex === renderedIndex && renderedScope != null &&
+                                    renderedScope.workspaceKey == liveWorkspace && renderedScope.parentId == liveParent &&
+                                    renderedInteractive == interactive) renderedScope
+                                else com.ofairyo.gridtimer.data.knowledgeDirectoryOrderScope(
+                                    liveIndex, liveWorkspace, liveParent, canInteract = interactive)
                             }
                         },
                         busy = hierarchyBusy, message = hierarchyMessage, onBack = {
@@ -2187,7 +2192,7 @@ private fun KnowledgeAnimatedIdentityRow(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: String?, busy: Boolean,
-    message: String, currentScope: () -> KnowledgeDirectoryOrderScope?,
+    message: String, currentScope: (KnowledgeHierarchy?, KnowledgeDirectoryOrderScope?, Boolean) -> KnowledgeDirectoryOrderScope?,
     onBack: () -> Unit, onBrowse: (String?) -> Unit,
     onOpen: (KnowledgeHierarchyNode) -> Unit, onRequest: (KnowledgeHierarchyRequest) -> Unit) {
     val workspace = LocalNoteMediaWorkspaceKey.current
@@ -2226,7 +2231,7 @@ internal fun KnowledgeHierarchyBrowser(index: KnowledgeHierarchy, parentId: Stri
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: String?, busy: Boolean,
-    message: String, currentScope: () -> KnowledgeDirectoryOrderScope?,
+    message: String, currentScope: (KnowledgeHierarchy?, KnowledgeDirectoryOrderScope?, Boolean) -> KnowledgeDirectoryOrderScope?,
     route: DirectoryRoute, titleMotion: KnowledgeDirectoryMotion,
     onBack: () -> Unit, onBrowse: (String?) -> Unit,
     onOpen: (KnowledgeHierarchyNode) -> Unit, onRequest: (KnowledgeHierarchyRequest) -> Unit) {
@@ -2280,7 +2285,9 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val maxScrollPx = with(density) { 18.dp.toPx() }
     val hysteresisPx = with(density) { 5.dp.toPx() }
 
-    fun freshScope(): KnowledgeDirectoryOrderScope? = latestFreshScope()?.takeIf {
+    fun freshScope(reuseRendered: Boolean = false): KnowledgeDirectoryOrderScope? = latestFreshScope(
+        if (reuseRendered) latestIndex else null, if (reuseRendered) latestScope else null, latestInteractive
+    )?.takeIf {
         latestInteractive && it.workspaceKey == workspace && it.parentId == parentId
     }
     fun stopAutoScroll() {
@@ -2295,7 +2302,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         previewIds = null
     }
     fun navigation(action: () -> Unit) {
-        if (!latestInteractive || saving || freshScope() == null) return
+        if (!latestInteractive || saving || freshScope(reuseRendered = true) == null) return
         cancelDrag()
         action()
     }
@@ -3184,6 +3191,17 @@ mod retained_directory_identity_tests {
 #[cfg(test)]
 mod directory_drag_preview_contract_tests {
     use super::CONTENTS;
+
+    #[test]
+    fn navigation_only_reuses_exact_live_scope() {
+        let browser = super::HIERARCHY_BROWSER;
+        assert!(browser.contains("liveData === appData && liveIndex === renderedIndex && renderedScope != null"));
+        assert!(browser.contains("renderedScope.workspaceKey == liveWorkspace && renderedScope.parentId == liveParent"));
+        assert!(browser.contains("renderedInteractive == interactive) renderedScope"));
+        assert!(browser.contains("liveIndex, liveWorkspace, liveParent, canInteract = interactive"));
+        assert_eq!(CONTENTS.matches("freshScope(reuseRendered = true)").count(), 1);
+        assert!(CONTENTS.contains("KnowledgeDirectoryOrderStore.commit(context, expected, { freshScope() }, proposed)"));
+    }
 
     #[test]
     fn drag_scores_only_visible_rows_and_keeps_independent_scope_guards() {

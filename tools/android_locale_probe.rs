@@ -36,11 +36,48 @@ fn launch_ok(output: &str) -> bool {
     statuses.next() == Some("Status: ok") && statuses.next().is_none()
 }
 
+// Park a system task behind TenRate on the API 35 functional AVD. Force-stop
+// must still kill TenRate every time. Never touch HOME, change a default app,
+// accept an app-error dialog, or replenish the shared three-Wait budget.
+fn settings_launch_ok(out: &str) -> bool {
+    let mut activities = out.lines().filter_map(|line| line.strip_prefix("Activity: "));
+    launch_ok(out) && matches!(activities.next(), Some(c) if c
+        .strip_prefix("com.android.settings/").is_some_and(|a| !a.is_empty()
+         && a.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.$".contains(&b))))
+        && activities.next().is_none()
+}
+
+fn first_owner_is(xml: &str, pkg: &str) -> bool {
+    xml.split_once("<node ").and_then(|(_, n)| n.split_once('>'))
+        .is_some_and(|(node, _)| node.contains(&format!(" package=\"{pkg}\""))
+            || node.starts_with(&format!("package=\"{pkg}\"")))
+}
+
+fn has_error_dialog(xml: &str) -> bool {
+    ["android:id/aerr_wait", "android:id/aerr_close", "android:id/aerr_restart"]
+        .iter().any(|id| xml.contains(&format!("resource-id=\"{id}\"")))
+}
+
 fn run(root: &Path) -> Result<(),String> {
     let user = cmd(&["shell", "am", "get-current-user"])?.trim().parse::<u32>()
         .map_err(|e| format!("Invalid Android user: {e}"))?;
+    let park = match cmd(&["shell","getprop","ro.build.version.sdk"])?.trim() {
+        "35" => true, "36" => false, sdk => return Err(format!("Unexpected locale acceptance SDK {sdk:?}")),
+    };
+    if park {
+        let start = cmd(&["shell","am","start","-W","-a","android.settings.SETTINGS","-p","com.android.settings"])?;
+        fs::write(root.join("settings-anchor.launch.txt"), &start).map_err(|e| e.to_string())?;
+        if !settings_launch_ok(&start) { return Err("API35 system Settings anchor did not start".into()); }
+    }
     for (index, locale) in LANGUAGES.iter().enumerate() {
         cmd(&["shell","am","force-stop",PACKAGE])?;
+        if park {
+            let xml = android_fresh_hierarchy::fresh_hierarchy(cmd,"/sdcard/locale_anchor.xml",3)?;
+            fs::write(root.join(format!("{locale}.anchor.xml")), &xml).map_err(|e|e.to_string())?;
+            if !first_owner_is(&xml, "com.android.settings") || has_error_dialog(&xml) {
+                return Err(format!("{locale}: API35 system Settings not foreground after force-stop; UI acceptance not attempted"));
+            }
+        }
         let result = cmd(&["shell","cmd","locale","set-app-locales",PACKAGE,"--locales",locale])?;
         if !result.trim().is_empty() {
             return Err(format!("{locale}: Android locale setter reported {result:?}"));
@@ -62,7 +99,15 @@ fn run(root: &Path) -> Result<(),String> {
             if android_launcher_overlay::wait_once(root, &xml, cmd)? {continue;}
             fs::write(root.join(format!("{locale}.xml")), &xml).map_err(|e|e.to_string())?;
             // Check a real translated navigation label, not a locale setting alone.
-            if let Some(label) = android_locale_probe_text::matched_navigation_label(locale, expected, &xml) {
+            if has_error_dialog(&xml) {
+                return Err(format!("{locale}: non-recoverable error dialog in application observation"));
+            }
+            if !first_owner_is(&xml, PACKAGE) { continue; }
+            let label = xml.split("<node ").skip(1).filter_map(|n| n.split_once('>'))
+                .map(|(node, _)| node).filter(|node| node.contains(&format!(" package=\"{PACKAGE}\""))
+                    || node.starts_with(&format!("package=\"{PACKAGE}\"")))
+                .find_map(|node| android_locale_probe_text::matched_navigation_label(locale, expected, node));
+            if let Some(label) = label {
                 matched = Some(label.to_owned());
                 break;
             }
@@ -86,6 +131,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_and_actual_foreground_app_are_disjoint() {
+        let out = "Status: ok\nActivity: com.android.settings/.Settings\n";
+        assert!(settings_launch_ok(out));
+        assert!(!settings_launch_ok(&out.replace(".settings/", ".settingsFake/")));
+        assert!(!settings_launch_ok(&format!("{out}Activity: com.android.settings/.Settings\n")));
+        assert!(!settings_launch_ok(&out.replace("Status: ok", "Status: timeout")));
+        let clean = r#"<hierarchy><node package="com.android.settings" text="Settings"/></hierarchy>"#;
+        assert!(first_owner_is(clean, "com.android.settings"));
+        assert!(!first_owner_is(clean, PACKAGE));
+        assert!(!has_error_dialog(clean));
+        assert!(has_error_dialog(r#"<node resource-id="android:id/aerr_close"/>"#));
+    }
 
     #[test]
     fn accepts_only_single_requested_locale_for_this_package_and_user() {

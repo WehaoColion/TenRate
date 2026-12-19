@@ -1,3 +1,5 @@
+[Android 3.0.3.127 减少计时表盘和知识目录重复计算](android/release_notes_v3.0.3.127.md)。
+
 [Android 3.0.3.126 修正安卓 16 目录诊断的 SDK 校验](android/release_notes_v3.0.3.126.md)。
 
 [Android 3.0.3.125 开启计时同包对照诊断，记录 APK 摘要](android/release_notes_v3.0.3.125.md)。
