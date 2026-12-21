@@ -442,7 +442,32 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           test -e /dev/kvm
+      - name: Prepare the million-history probe time budget
+        if: matrix.history == 'extreme'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci_extreme_evidence
+          printf 'state=prepared sha=%s api=%s run_id=%s attempt=%s\n' "$GITHUB_SHA" "${{ matrix.api }}" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > ci_extreme_evidence/budget.txt
+          cat > "$RUNNER_TEMP/tenrate-extreme-probe.sh" <<'BASH'
+          set -euo pipefail
+          receipt=ci_extreme_evidence/budget.txt
+          record() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$receipt"; }
+          record 'state=started limit=150m term_grace=30s'
+          status=0
+          # Use a separate process group so the watchdog signals this probe and its children.
+          # Do not use --foreground, rerun the probe, or convert a nonzero status to success.
+          timeout --verbose --signal=TERM --kill-after=30s 150m ./knowledge_save_probe knowledge_save_evidence || status=$?
+          record "state=returned exit=$status"
+          if (( status != 0 )); then
+            df -Pk . > ci_extreme_evidence/host-free.txt || :
+            timeout --kill-after=2s 5s adb -e get-state > ci_extreme_evidence/adb-state.txt 2>&1 || :
+          fi
+          exit "$status"
+          BASH
       - name: Install, launch, create a page, force-stop and verify on device
+        # The job ceiling is 240m; bound emulator provisioning, earlier probes and cleanup too.
+        timeout-minutes: ${{ matrix.history == 'extreme' && 195 || 240 }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
@@ -471,7 +496,7 @@ jobs:
             ./knowledge_save_probe sticky_newline_evidence --sticky-newlines || touch sticky_newlines_failed
             (timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe sticky_newline_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer)
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
-            ./knowledge_save_probe knowledge_save_evidence || touch knowledge_save_failed
+            if test "${{ matrix.history }}" = extreme; then bash "$RUNNER_TEMP/tenrate-extreme-probe.sh"; else ./knowledge_save_probe knowledge_save_evidence || touch knowledge_save_failed; fi
             test "${{ matrix.history }}" != baseline || (timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe knowledge_save_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer)
             test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN
             test "${{ matrix.history }}" != baseline || ./knowledge_save_probe migration_evidence --storage-migration || touch migration_failed
@@ -489,6 +514,7 @@ jobs:
         if: always()
         shell: bash
         run: |
+          if test -f ci_extreme_evidence/budget.txt; then cat ci_extreme_evidence/budget.txt >> "$GITHUB_STEP_SUMMARY"; fi
           if test -f migration_evidence/report.md; then cat migration_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
           if test -f pdf_attachment_evidence/report.md; then cat pdf_attachment_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
           if test -f word_evidence/report.md; then cat word_evidence/report.md >> "$GITHUB_STEP_SUMMARY"; fi
@@ -506,6 +532,7 @@ jobs:
         with:
           name: android-knowledge-save-and-typing-api${{ matrix.api }}-${{ matrix.history }}-${{ github.sha }}
           path: |
+            ci_extreme_evidence/
             pdf_attachment_evidence/
             word_evidence/
             migration_evidence/
