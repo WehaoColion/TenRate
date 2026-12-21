@@ -95,16 +95,70 @@ struct Node {
     bounds: [i32; 4],
 }
 
-fn adb(args: &[&str]) -> Result<Output, String> {
-    Command::new("adb").args(args).output().map_err(|e| e.to_string())
+// These limits guard collection on Linux CI; none is a product latency target.
+// Only the history acceptance path opts in. Other probe modes keep their existing transport.
+const ORDINARY: Duration = Duration::from_secs(60);
+const SEED_BATCH: Duration = Duration::from_secs(5 * 60);
+const MANIFEST: Duration = Duration::from_secs(15 * 60);
+const FULL_SCAN: Duration = Duration::from_secs(30 * 60);
+static HISTORY_TRANSPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static STAGE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
+fn history_transport() -> bool {
+    HISTORY_TRANSPORT.load(std::sync::atomic::Ordering::Relaxed)
+}
+fn host_budget(requested: Duration) -> Result<Duration, String> {
+    let remaining = STAGE_DEADLINE.get().map(|at| at.saturating_duration_since(std::time::Instant::now()));
+    let budget = remaining.map_or(requested, |time| time.min(requested));
+    if budget.is_zero() { Err("History fixture stage deadline elapsed; no command started".into()) }
+    else { Ok(budget) }
+}
+
+fn stage<T>(root: &Path, name: &str, limit: Duration, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    use std::{io::Write, time::Instant};
+    // Append and flush BEGIN before any device I/O. If the outer job stops, its last
+    // unpaired stage is evidence of the interruption, never a successful receipt.
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(root.join("history_stages.log"))
+        .map_err(|e| format!("Cannot open stage evidence: {e}"))?;
+    let mut record = |line: String| -> Result<(), String> {
+        eprintln!("{line}");
+        writeln!(file, "{line}").and_then(|_| file.flush()).map_err(|e| format!("Cannot write stage evidence: {e}"))
+    };
+    let started = Instant::now();
+    let deadline = started + host_budget(limit)?;
+    record(format!("BEGIN {name} limit_ms={}", (deadline - started).as_millis()))?;
+    let previous = STAGE_DEADLINE.replace(Some(deadline));
+    let result = work();
+    STAGE_DEADLINE.set(previous);
+    let result = result.and_then(|value| if Instant::now() >= deadline {
+        Err(format!("stage exceeded its {} ms host deadline", limit.as_millis()))
+    } else { Ok(value) });
+    record(format!("END {name} status={} elapsed_ms={}", if result.is_ok() {"ok"} else {"error"}, started.elapsed().as_millis()))?;
+    result.map_err(|error| format!("history stage {name}: {error}"))
+}
+
+fn adb_for(args: &[&str], limit: Duration) -> Result<Output, String> {
+    if history_transport() {
+        android_board_adb::platform_output("history probe", "adb", args, host_budget(limit)?, Duration::from_secs(2))
+    } else {
+        Command::new("adb").args(args).output().map_err(|e| e.to_string())
+    }
+}
+fn adb(args: &[&str]) -> Result<Output, String> { adb_for(args, ORDINARY) }
 fn cmd(args: &[&str]) -> Result<String, String> {
+    let limit = if args.starts_with(&["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped"]) {
+        FULL_SCAN
+    } else { ORDINARY };
+    cmd_for(args, limit)
+}
+fn cmd_for(args: &[&str], limit: Duration) -> Result<String, String> {
     // Retry only specific read-only evidence operations. Never replay a tap,
     // key event, SQL mutation, log clear or version creation.
     let diagnostic = args.first() == Some(&"logcat") && args.contains(&"-d");
     let attempts = if diagnostic { 3 } else { 1 };
     for attempt in 0..attempts {
-        let out = adb(args)?;
+        let out = adb_for(args, limit)?;
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
@@ -119,6 +173,13 @@ fn cmd(args: &[&str]) -> Result<String, String> {
 // Only the preflight root/UID operations may be retried. Never replay app writes.
 fn ensure_emulator_root() -> Result<(), String> {
     android_probe_root::ensure_rooted(|args| {
+        if history_transport() {
+            let out = adb_for(args, Duration::from_secs(4)).map_err(|e| {
+                if e.starts_with("Board ADB deadline") { format!("adb readiness command timed out: {e}") } else { e }
+            })?;
+            return if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) }
+                else { Err(format!("adb {args:?}: {} {}", out.status, String::from_utf8_lossy(&out.stderr))) };
+        }
         use std::process::Stdio;
         let mut child = Command::new("adb").args(args)
             .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
@@ -198,7 +259,11 @@ fn send_physical_keys(stable: ImeStableText<'_>) -> Result<u128, String> {
     Ok(started.elapsed().as_millis())
 }
 fn dump() -> Result<String, String> {
-    android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/knowledge_appearance.xml", 6)
+    if !history_transport() {
+        return android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/knowledge_appearance.xml", 6);
+    }
+    android_fresh_hierarchy::fresh_hierarchy_while(cmd, "/sdcard/knowledge_appearance.xml", 6,
+        |error| !android_board_adb::is_terminal(error) && !error.starts_with("History fixture stage deadline"))
 }
 fn capture(dir: &Path, title: &str) {
     if let Ok(xml) = dump() { let _ = fs::write(dir.join(format!("{title}.xml")), xml); }
@@ -817,7 +882,7 @@ fn stopped_sqlite(statement: &str) -> Result<String, String> {
     let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
     let command = format!("sqlite3 -readonly -batch -bail -cmd '.timeout 8000' {} {}",
         quote(DATABASE), quote(statement));
-    let result = cmd(&["shell", &command])?;
+    let result = cmd_for(&["shell", &command], FULL_SCAN)?;
     require_stopped_app()?;
     Ok(result.trim().to_owned())
 }
@@ -840,8 +905,10 @@ const DEVICE_MANIFEST: &str = "/data/local/tmp/tenrate_history_fixture.sqlite";
 fn build_history_manifest(sample: &Path, manifest: &Path, rows: usize) -> Result<(), String> {
     let executable = env::current_exe().map_err(|e| e.to_string())?
         .with_file_name(format!("android_history_fixture{}", env::consts::EXE_SUFFIX));
-    let output = Command::new(executable).arg(sample).arg(manifest).arg(rows.to_string())
-        .output().map_err(|e| format!("Cannot start the history fixture generator: {e}"))?;
+    let output = android_board_adb::platform_output("history manifest generator",
+        executable.to_str().ok_or("Fixture generator path is not UTF-8")?,
+        &[sample.to_str().ok_or("Sample path is not UTF-8")?, manifest.to_str().ok_or("Manifest path is not UTF-8")?,
+          &rows.to_string()], host_budget(MANIFEST)?, Duration::from_secs(2))?;
     if !output.status.success() {
         return Err(format!("Cannot generate independent history digests: {}",
             String::from_utf8_lossy(&output.stderr)));
@@ -850,7 +917,7 @@ fn build_history_manifest(sample: &Path, manifest: &Path, rows: usize) -> Result
 }
 
 fn device_manifest_sha256() -> Result<String, String> {
-    let output = cmd(&["shell", "sha256sum", DEVICE_MANIFEST])?;
+    let output = cmd_for(&["shell", "sha256sum", DEVICE_MANIFEST], MANIFEST)?;
     let mut fields = output.split_whitespace();
     let digest = fields.next().ok_or("Missing device reference digest")?;
     if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit())
@@ -861,8 +928,8 @@ fn device_manifest_sha256() -> Result<String, String> {
 }
 
 fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
-    let encoded = stopped_sqlite(
-        "SELECT hex(app_data_json) FROM current_snapshot WHERE workspace_key = 'guest';")?;
+    let encoded = stage(root, "manifest.read_seed", ORDINARY, || stopped_sqlite(
+        "SELECT hex(app_data_json) FROM current_snapshot WHERE workspace_key = 'guest';"))?;
     if encoded.is_empty() || encoded.len() % 2 != 0 {
         return Err("Seed current JSON is empty or has invalid hexadecimal encoding".into());
     }
@@ -877,9 +944,9 @@ fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
     let manifest = env::temp_dir().join(format!("tenrate-history-{}.sqlite", std::process::id()));
     // Reserve this path exclusively. A stale or concurrent file is never overwritten.
     fs::File::create_new(&manifest).map_err(|e| e.to_string())?;
-    let pushed = build_history_manifest(&sample, &manifest, HISTORY_ROWS).and_then(|()| {
-        cmd(&["push", manifest.to_str().ok_or("History manifest path is not UTF-8")?, DEVICE_MANIFEST])
-    });
+    let pushed = stage(root, "manifest.generate", MANIFEST, || build_history_manifest(&sample, &manifest, HISTORY_ROWS))
+        .and_then(|()| stage(root, "manifest.push", MANIFEST, || cmd_for(
+            &["push", manifest.to_str().ok_or("History manifest path is not UTF-8")?, DEVICE_MANIFEST], MANIFEST)));
     fs::remove_file(manifest).map_err(|e| e.to_string())?;
     pushed?;
     let bytes = payload.len() as u64 + 20;
@@ -890,15 +957,19 @@ fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
 // The emulator is rooted only for seeding a true on-disk historical workload.
 // Production APK still runs with its normal signature, sandbox and persistence code.
 fn seed_history(root: &Path) -> Result<String, String> {
-    cmd(&["shell", "am", "force-stop", PACKAGE])?;
-    ensure_emulator_root()?;
-    require_stopped_app()?;
-    let current = stopped_sqlite("SELECT COUNT(*) FROM current_snapshot WHERE workspace_key='guest';")?;
+    stage(root, "seed.prepare_all", Duration::from_secs(60 * 60), || seed_history_inner(root))
+}
+
+fn seed_history_inner(root: &Path) -> Result<String, String> {
+    stage(root, "seed.force_stop", ORDINARY, || cmd(&["shell", "am", "force-stop", PACKAGE]))?;
+    stage(root, "seed.root_uid", Duration::from_secs(90), ensure_emulator_root)?;
+    stage(root, "seed.check_stopped", ORDINARY, require_stopped_app)?;
+    let current = stage(root, "seed.current_count", ORDINARY, || stopped_sqlite("SELECT COUNT(*) FROM current_snapshot WHERE workspace_key='guest';"))?;
     if current != "1" {
         return Err(format!("Expected one guest current snapshot before seeding, found {current}"));
     }
     let payload_bytes = prepare_history_manifest(root)?;
-    let capacity = cmd(&["shell", "df", "-k", "/data"])?;
+    let capacity = stage(root, "seed.free_space", ORDINARY, || cmd(&["shell", "df", "-k", "/data"]))?;
     let available_kib = capacity.lines().last()
         .and_then(|line|line.split_whitespace().nth(3))
         .and_then(|value|value.parse::<u64>().ok()).ok_or("Could not read emulator free space")?;
@@ -916,26 +987,28 @@ fn seed_history(root: &Path) -> Result<String, String> {
     let write = |statement: &str| -> Result<String,String> {
         require_stopped_app()?;
         let command = format!("sqlite3 -batch -bail -cmd '.timeout 8000' {} {}",quote(DATABASE),quote(statement));
-        let result = cmd(&["shell",&command])?;
+        let result = cmd_for(&["shell",&command], SEED_BATCH)?;
         require_stopped_app()?;
         Ok(result.trim().to_owned())
     };
-    write("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")?;
-    write(history_fixture_sql::EMPTY_CHUNK_FIXTURE_TO_V5)?;
-    let legacy_schema = stopped_sqlite("SELECT (SELECT user_version FROM pragma_user_version) || ':' || count(*) FROM sqlite_master WHERE name LIKE 'history_chunk_%' OR name LIKE 'history_manifest_%'")?;
+    stage(root, "seed.checkpoint", SEED_BATCH, || write("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;"))?;
+    stage(root, "seed.schema", SEED_BATCH, || write(history_fixture_sql::EMPTY_CHUNK_FIXTURE_TO_V5))?;
+    let legacy_schema = stage(root, "seed.check_schema", ORDINARY, || stopped_sqlite("SELECT (SELECT user_version FROM pragma_user_version) || ':' || count(*) FROM sqlite_master WHERE name LIKE 'history_chunk_%' OR name LIKE 'history_manifest_%'"))?;
     if legacy_schema != "5:0" { return Err(format!("Fixture is not the original pre-chunk schema: {legacy_schema}")); }
     // Bounded transactions preserve the SQLite identity of every distinct row.
     for first in (1..=HISTORY_ROWS).step_by(HISTORY_BATCH_ROWS) {
         let last = (first + HISTORY_BATCH_ROWS - 1).min(HISTORY_ROWS);
-        write(&insert_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, first, last))?;
+        stage(root, &format!("seed.rows.{first}-{last}"), SEED_BATCH, ||
+            write(&insert_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, first, last)))?;
         println!("Seeded historical rows {first}..={last} / {HISTORY_ROWS}");
     }
-    write("PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);")?;
-    let count: usize = stopped_sqlite("SELECT COUNT(*) FROM snapshot_history WHERE workspace_key='guest';")?
+    stage(root, "seed.restore_wal", SEED_BATCH, || write("PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);"))?;
+    let count: usize = stage(root, "seed.count_all", FULL_SCAN, || stopped_sqlite("SELECT COUNT(*) FROM snapshot_history WHERE workspace_key='guest';"))?
         .parse().map_err(|_| "Could not read seeded history count")?;
     // Compare every persisted byte and digest with its own ordinal. A missing
     // row paired with a duplicate cannot satisfy the distinct-ordinal check.
-    let exact = stopped_sqlite(&verify_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, payload_bytes))?;
+    let exact = stage(root, "seed.verify_exact", FULL_SCAN, ||
+        stopped_sqlite(&verify_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, payload_bytes)))?;
     if count < HISTORY_ROWS || exact != format!("{HISTORY_ROWS}:{HISTORY_ROWS}") {
         return Err(format!("Historical fixture mismatch: total={count}, exact:distinct={exact}, expected={HISTORY_ROWS}"));
     }
@@ -950,8 +1023,8 @@ fn seed_history(root: &Path) -> Result<String, String> {
     fs::write(root.join("fixture_history_count.txt"),format!("{count}\n"))
         .map_err(|e|e.to_string())?;
     println!("Historical fixture: {count} rows, {exact} exact fixture rows, {} bytes",fixture_bytes.trim());
-    cmd(&["shell", "restorecon", DATABASE])?;
-    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
+    stage(root, "seed.restore_label", ORDINARY, || cmd(&["shell", "restorecon", DATABASE]))?;
+    stage(root, "seed.relaunch", ORDINARY, || cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY]))?;
     sleep(Duration::from_secs(7));
     Ok(manifest_sha)
 }
@@ -1647,18 +1720,29 @@ fn sticky_rich_roundtrip(root: &Path, prior_versions: usize) -> Result<String, S
     Ok(format!("PASS: RTF WebView version creation and restart retained every authored line in {expected} versions, {elapsed}ms. {report}"))
 }
 
+fn stopped_history_readback() -> Result<String, String> {
+    require_stopped_app()?;
+    let readback = cmd(&["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped",
+        DATABASE, DEVICE_MANIFEST, &HISTORY_ROWS.to_string()])?;
+    require_stopped_app()?;
+    Ok(readback)
+}
+
 fn run(root: &Path) -> Result<String, String> {
-    cmd(&["wait-for-device"])?;
-    let info = cmd(&["shell", "dumpsys", "package", PACKAGE])?;
+    HISTORY_TRANSPORT.store(true, std::sync::atomic::Ordering::Relaxed);
+    let trace = root.join("history_stages.log");
+    fs::write(&trace, format!("profile={} history_rows={HISTORY_ROWS}\n", ACTIVE.name)).map_err(|e| e.to_string())?;
+    stage(root, "startup.device", ORDINARY, || cmd(&["wait-for-device"]))?;
+    let info = stage(root, "startup.package", ORDINARY, || cmd(&["shell", "dumpsys", "package", PACKAGE]))?;
     let version = installed_version(&info)?;
-    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
+    stage(root, "startup.launch", ORDINARY, || cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY]))?;
     sleep(Duration::from_secs(7));
-    directory(root)?;
-    create_page(root, SEED, || Ok(()))?;
-    cmd(&["logcat", "-c"])?;
+    stage(root, "startup.directory", MANIFEST, || directory(root))?;
+    stage(root, "startup.seed_page", MANIFEST, || create_page(root, SEED, || Ok(())))?;
+    stage(root, "startup.clear_logs", ORDINARY, || cmd(&["logcat", "-c"]))?;
     let startup = std::time::Instant::now();
     let manifest_sha = seed_history(root)?;
-    let ready = directory(root);
+    let ready = stage(root, "seed.recovered_directory", MANIFEST, || directory(root));
     let elapsed = startup.elapsed().as_millis();
     println!("{HISTORY_ROWS} historical rows fixture preparation plus startup navigation: {elapsed} ms; ready={}", ready.is_ok());
     fs::write(root.join("history_startup_elapsed_ms.txt"), format!("{elapsed}\n"))
@@ -1811,10 +1895,7 @@ fn run(root: &Path) -> Result<String, String> {
     if device_manifest_sha256()? != manifest_sha {
         return Err("Original history reference changed between seeding and process death".into());
     }
-    require_stopped_app()?;
-    let readback = cmd(&["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped",
-        DATABASE, DEVICE_MANIFEST, &HISTORY_ROWS.to_string()])?;
-    require_stopped_app()?;
+    let readback = stage(root, "stopped.verify_bytes", FULL_SCAN, stopped_history_readback)?;
     let per_row: u64 = fs::read_to_string(root.join("history_payload_bytes.txt"))
         .map_err(|e| e.to_string())?.trim().parse().map_err(|_| "Invalid seeded payload length")?;
     let wanted = format!("verified_rows={HISTORY_ROWS} plain={} packed={packed_after} payload_bytes={} quick_check=ok",
@@ -2009,6 +2090,44 @@ fn storage_growth(root: &Path) -> Result<String, String> {
     android_storage_page_report::verified_pages(root, "restarted", DATABASE);
     let size = android_storage_growth_gate::finish(root)?;
     Ok(format!("Android {version}: {STORAGE_ROUNDS} fixed-length edits with exact SQLite and UI receipts. Durability PASS: 3003 exact history rows and current bytes verified before and after restart. {size}"))
+}
+
+#[cfg(test)]
+mod history_deadline_tests {
+    use super::*;
+
+    #[test]
+    fn receipt_is_visible_before_work_and_nested_failure_is_preserved() {
+        let dir = env::temp_dir().join(format!("tenrate-history-receipt-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history_stages.log");
+        fs::write(&path, "").unwrap();
+        let result: Result<(), String> = stage(&dir, "outer", Duration::from_secs(2), || {
+            assert!(fs::read_to_string(&path).unwrap().contains("BEGIN outer"));
+            stage(&dir, "inner", FULL_SCAN, || {
+                assert!(host_budget(FULL_SCAN)? <= Duration::from_secs(2));
+                Err("no exact receipt".to_owned())
+            })
+        });
+        assert_eq!(result.unwrap_err(), "history stage outer: history stage inner: no exact receipt");
+        assert_eq!(host_budget(FULL_SCAN).unwrap(), FULL_SCAN);
+        let log = fs::read_to_string(path).unwrap();
+        assert_eq!(log.lines().map(|l| l.split_whitespace().take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(),
+                   ["BEGIN outer", "BEGIN inner", "END inner", "END outer"]);
+        assert_eq!(log.matches("status=error").count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_process_capture_preserves_legitimate_nonzero_status_and_both_streams() {
+        let output = android_board_adb::platform_output("pidof fixture", "/bin/sh",
+            &["-c", "head -c 524288 /dev/zero & head -c 524288 /dev/zero >&2; wait; exit 1"],
+            Duration::from_secs(5), Duration::from_millis(25)).unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout, vec![0; 524288]);
+        assert_eq!(output.stderr, vec![0; 524288]);
+    }
 }
 
 fn main() {

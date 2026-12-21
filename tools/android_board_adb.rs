@@ -52,7 +52,7 @@ fn invoke(stage: &str, program: &str, args: &[&str], limit: Duration, kill_after
 }
 
 #[cfg(target_os = "linux")]
-fn platform_output(stage: &str, program: &str, args: &[&str], limit: Duration, kill_after: Duration) -> Result<Output, String> {
+pub(crate) fn platform_output(stage: &str, program: &str, args: &[&str], limit: Duration, kill_after: Duration) -> Result<Output, String> {
     linux::bounded_output(program, args, limit, kill_after, linux::EVIDENCE_LIMIT)
         .map_err(|error| match error {
             linux::Failure::Deadline(cleanup) => format!("{DEADLINE} after {limit:?}: {stage}: adb {args:?}{cleanup}"),
@@ -62,7 +62,7 @@ fn platform_output(stage: &str, program: &str, args: &[&str], limit: Duration, k
 }
 
 #[cfg(not(target_os = "linux"))]
-fn platform_output(stage: &str, _: &str, _: &[&str], _: Duration, _: Duration) -> Result<Output, String> {
+pub(crate) fn platform_output(stage: &str, _: &str, _: &[&str], _: Duration, _: Duration) -> Result<Output, String> {
     Err(format!("{EVIDENCE}: {stage}: the board probe requires a Linux runner"))
 }
 
