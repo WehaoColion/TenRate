@@ -146,7 +146,12 @@ fn adb_for(args: &[&str], limit: Duration) -> Result<Output, String> {
     }
 }
 fn adb(args: &[&str]) -> Result<Output, String> { adb_for(args, ORDINARY) }
-fn cmd(args: &[&str]) -> Result<String, String> { cmd_for(args, ORDINARY) }
+fn cmd(args: &[&str]) -> Result<String, String> {
+    let limit = if args.starts_with(&["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped"]) {
+        FULL_SCAN
+    } else { ORDINARY };
+    cmd_for(args, limit)
+}
 fn cmd_for(args: &[&str], limit: Duration) -> Result<String, String> {
     // Retry only specific read-only evidence operations. Never replay a tap,
     // key event, SQL mutation, log clear or version creation.
@@ -254,8 +259,11 @@ fn send_physical_keys(stable: ImeStableText<'_>) -> Result<u128, String> {
     Ok(started.elapsed().as_millis())
 }
 fn dump() -> Result<String, String> {
+    if !history_transport() {
+        return android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/knowledge_appearance.xml", 6);
+    }
     android_fresh_hierarchy::fresh_hierarchy_while(cmd, "/sdcard/knowledge_appearance.xml", 6,
-        |error| !history_transport() || (!android_board_adb::is_terminal(error) && !error.starts_with("History fixture stage deadline")))
+        |error| !android_board_adb::is_terminal(error) && !error.starts_with("History fixture stage deadline"))
 }
 fn capture(dir: &Path, title: &str) {
     if let Ok(xml) = dump() { let _ = fs::write(dir.join(format!("{title}.xml")), xml); }
@@ -949,6 +957,10 @@ fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
 // The emulator is rooted only for seeding a true on-disk historical workload.
 // Production APK still runs with its normal signature, sandbox and persistence code.
 fn seed_history(root: &Path) -> Result<String, String> {
+    stage(root, "seed.prepare_all", Duration::from_secs(60 * 60), || seed_history_inner(root))
+}
+
+fn seed_history_inner(root: &Path) -> Result<String, String> {
     stage(root, "seed.force_stop", ORDINARY, || cmd(&["shell", "am", "force-stop", PACKAGE]))?;
     stage(root, "seed.root_uid", Duration::from_secs(90), ensure_emulator_root)?;
     stage(root, "seed.check_stopped", ORDINARY, require_stopped_app)?;
@@ -1002,7 +1014,7 @@ fn seed_history(root: &Path) -> Result<String, String> {
     }
     // The digest database includes the generated first row ID. Pin the
     // completed reference before launching the app and keep it through restart.
-    let manifest_sha = stage(root, "seed.checksum", MANIFEST, device_manifest_sha256)?;
+    let manifest_sha = device_manifest_sha256()?;
     fs::write(root.join("reference_manifest.sha256"), &manifest_sha).map_err(|e| e.to_string())?;
     let fixture_bytes = cmd(&["shell","stat","-c","%s",DATABASE])?;
     let capacity = cmd(&["shell","df","-k","/data"])?;
@@ -1708,6 +1720,14 @@ fn sticky_rich_roundtrip(root: &Path, prior_versions: usize) -> Result<String, S
     Ok(format!("PASS: RTF WebView version creation and restart retained every authored line in {expected} versions, {elapsed}ms. {report}"))
 }
 
+fn stopped_history_readback() -> Result<String, String> {
+    require_stopped_app()?;
+    let readback = cmd(&["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped",
+        DATABASE, DEVICE_MANIFEST, &HISTORY_ROWS.to_string()])?;
+    require_stopped_app()?;
+    Ok(readback)
+}
+
 fn run(root: &Path) -> Result<String, String> {
     HISTORY_TRANSPORT.store(true, std::sync::atomic::Ordering::Relaxed);
     let trace = root.join("history_stages.log");
@@ -1721,7 +1741,7 @@ fn run(root: &Path) -> Result<String, String> {
     stage(root, "startup.seed_page", MANIFEST, || create_page(root, SEED, || Ok(())))?;
     stage(root, "startup.clear_logs", ORDINARY, || cmd(&["logcat", "-c"]))?;
     let startup = std::time::Instant::now();
-    let manifest_sha = stage(root, "seed.prepare_all", Duration::from_secs(60 * 60), || seed_history(root))?;
+    let manifest_sha = seed_history(root)?;
     let ready = stage(root, "seed.recovered_directory", MANIFEST, || directory(root));
     let elapsed = startup.elapsed().as_millis();
     println!("{HISTORY_ROWS} historical rows fixture preparation plus startup navigation: {elapsed} ms; ready={}", ready.is_ok());
@@ -1875,11 +1895,7 @@ fn run(root: &Path) -> Result<String, String> {
     if device_manifest_sha256()? != manifest_sha {
         return Err("Original history reference changed between seeding and process death".into());
     }
-    require_stopped_app()?;
-    let readback = stage(root, "stopped.verify_bytes", FULL_SCAN, || cmd_for(
-        &["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped",
-          DATABASE, DEVICE_MANIFEST, &HISTORY_ROWS.to_string()], FULL_SCAN))?;
-    require_stopped_app()?;
+    let readback = stage(root, "stopped.verify_bytes", FULL_SCAN, stopped_history_readback)?;
     let per_row: u64 = fs::read_to_string(root.join("history_payload_bytes.txt"))
         .map_err(|e| e.to_string())?.trim().parse().map_err(|_| "Invalid seeded payload length")?;
     let wanted = format!("verified_rows={HISTORY_ROWS} plain={} packed={packed_after} payload_bytes={} quick_check=ok",
