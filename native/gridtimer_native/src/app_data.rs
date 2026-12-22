@@ -2405,21 +2405,19 @@ pub fn set_theme_mode_app_data_json(raw: &str, theme_mode_code: i32, now: i64) -
 
 pub fn note_folder_count_pairs(raw: &str) -> Option<Vec<(String, i32)>> {
     let data = serde_json::from_str::<AppData>(raw).ok()?;
-    let mut pairs = Vec::<(String, i32)>::new();
+    // Insertion order is part of the caller-visible result. Keep the first
+    // live occurrence of each exact ID, without scanning earlier buckets.
+    let mut counts = indexmap::IndexMap::<String, i32>::new();
     for note in data.notes {
         if note.deleted_at_epoch_millis.is_some() {
             continue;
         }
-        let Some(folder_id) = note.folder_id else {
-            continue;
-        };
-        if let Some((_, count)) = pairs.iter_mut().find(|(id, _)| id == &folder_id) {
+        if let Some(folder_id) = note.folder_id {
+            let count = counts.entry(folder_id).or_insert(0);
             *count = count.saturating_add(1);
-        } else {
-            pairs.push((folder_id, 1));
         }
     }
-    Some(pairs)
+    Some(counts.into_iter().collect())
 }
 
 pub fn note_visibility_indices(raw: &str, deleted: bool) -> Option<Vec<i32>> {
@@ -7509,6 +7507,35 @@ mod tests {
         let unchanged_result = build_note_revisions(Some(&prior), &mut unchanged, 100_000, 100_005);
         assert_eq!(unchanged_result, vec![latest_dup, equivalent, tied_capture]);
         assert_eq!(serde_json::to_vec(&prior).unwrap(), prior_bytes);
+    }
+
+    #[test]
+    fn folder_counts_match_linear_oracle_in_first_live_occurrence_order() {
+        // Include duplicate note IDs, non-ASCII, blank, case-sensitive,
+        // unfiled, and trashed records. Read queries must not sanitize them.
+        let folder_ids = ["", " ", "B", "b", "Ｂ", "档案", "orphan"];
+        let default = default_app_data_json(1);
+        for seed in 0..96_usize {
+            let mut raw: serde_json::Value = serde_json::from_str(&default).unwrap();
+            let mut notes = Vec::new();
+            let mut oracle: Vec<(String, i32)> = Vec::new();
+            for i in 0..seed {
+                let x = (seed * 41 + i * 23 + i * i) % 211;
+                let id = folder_ids[x % folder_ids.len()];
+                let mut note = json!({"id": format!("n{}", i % 9), "createdAtEpochMillis": 1, "updatedAtEpochMillis": 1});
+                if x % 5 != 0 { note["folderId"] = json!(id); }
+                if x % 7 == 0 { note["deletedAtEpochMillis"] = json!(0); }
+                if x % 5 != 0 && x % 7 != 0 {
+                    if let Some((_, n)) = oracle.iter_mut().find(|(k, _)| k == id) {
+                        *n = n.saturating_add(1);
+                    } else { oracle.push((id.to_owned(), 1)); }
+                }
+                notes.push(note);
+            }
+            raw["notes"] = serde_json::Value::Array(notes);
+            assert_eq!(note_folder_count_pairs(&raw.to_string()), Some(oracle), "seed={seed}");
+        }
+        assert_eq!(note_folder_count_pairs("not-json"), None);
     }
 
     #[test]

@@ -10665,7 +10665,7 @@ fun NoteEntry.isStickyNote(): Boolean = kind == NoteEntryKind.STICKY
 fun NoteEntry.isNotebookDocument(): Boolean = kind == NoteEntryKind.DOCUMENT
 
 fun NoteEntry.attachmentCount(kind: NoteAttachmentKind? = null): Int {
-    if (isEncryptionLocked()) return 0
+    if (isEncryptionLocked() || attachments.isEmpty()) return 0
     NativeOptimizerBridge.countNoteAttachments(
         attachmentKindCodes = IntArray(attachments.size) { index -> attachments[index].kind.ordinal },
         targetKindCode = kind?.ordinal ?: -1

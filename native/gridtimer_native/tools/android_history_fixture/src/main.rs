@@ -57,6 +57,17 @@ fn build(sample: &Path, manifest: &Path, rows: u32) -> Result<(), Box<dyn Error>
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(feature = "device-readback")]
+    if let [mode, old_db, new_db, live, history, stage] = args.as_slice() {
+        if mode == "--compare-official-stable-v5" {
+            return migration_fixture::stable_v5_witness::compare(
+                Path::new(old_db), Path::new(new_db),
+                live.to_str().ok_or("Invalid live digest")?,
+                history.to_str().ok_or("Invalid history digest")?,
+                stage.to_str().ok_or("Invalid stable checkpoint")?,
+            );
+        }
+    }
+    #[cfg(feature = "device-readback")]
     if let [mode, database] = args.as_slice() {
         if mode == "--growth-pages" {
             print!("{}", migration_fixture::growth_pages::report(Path::new(database))?);

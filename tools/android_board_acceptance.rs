@@ -28,14 +28,23 @@ fn label(xml: &str, text: &str) -> Option<Node> {
 }
 
 fn wait_for(root: &Path, name: &str, verify: impl Fn(&str) -> bool) -> Result<String, String> {
+    let retain_input = name == "risk_source" || name == "risk_amount";
+    let mut last_mismatch = None;
     for _ in 0..8 {
-        if verify(&board_dump(&format!("{name}: wait for state"))?) {
+        let observed = board_dump(&format!("{name}: wait for state"))?;
+        if verify(&observed) {
             let xml = board_capture(root, name)?;
             if verify(&xml) {
                 return Ok(xml);
             }
+            if retain_input { last_mismatch = Some(xml); }
+        } else if retain_input {
+            last_mismatch = Some(observed);
         }
         sleep(Duration::from_millis(350));
+    }
+    if let Some(xml) = last_mismatch {
+        fs::write(root.join(format!("{name}.last_failed.xml")), xml).map_err(|e| e.to_string())?;
     }
     Err(format!("Expected screen state not observed: {name}"))
 }
@@ -137,6 +146,31 @@ fn tap_text(xml: &str, text: &str) -> Result<(), String> {
     tap(&label(xml, text).ok_or_else(|| format!("Missing visible control {text}"))?)
 }
 
+fn income_field(xml: &str, id: &str) -> Option<Node> {
+    let qualified = format!("{PACKAGE}:id/{id}");
+    let mut matched = nodes(xml).into_iter().filter(|n| n.editable && (n.resource_id == id || n.resource_id == qualified));
+    let first = matched.next()?;
+    if matched.next().is_some() { None } else { Some(first) }
+}
+
+fn exact_income_field(xml: &str, id: &str, expected: &str) -> bool {
+    income_field(xml, id).is_some_and(|n| n.text == expected)
+}
+
+#[test]
+fn income_gate_requires_the_exact_editable_and_exact_bytes() {
+    let field = |id: &str, value: &str| format!(r#"<node package="{PACKAGE}" enabled="true" class="android.widget.EditText" resource-id="{id}" text="{value}" bounds="[1,1][10,10]" />"#);
+    let id = "finance_income_source";
+    let good = field(id, "82731");
+    assert!(exact_income_field(&good, id, "82731"));
+    assert!(exact_income_field(&field(&format!("{PACKAGE}:id/{id}"), "82731"), id, "82731"));
+    for bad in [field(id,"2731"), field(id,"1827319"), field("finance_income_amount","82731"),
+        format!("{}{}", good, good), good.replace("android.widget.EditText","android.widget.TextView"),
+        good.replace(PACKAGE,"other.app"), good.replace("enabled=\"true\"","enabled=\"false\"")] {
+        assert!(!exact_income_field(&bad, id, "82731"));
+    }
+}
+
 fn income(root: &Path, home: &str) -> Result<(), String> {
     tap_text(home, "风控")?;
     let panel = wait_for(root, "risk_empty", |x| label(x, "记收入").is_some())?;
@@ -144,34 +178,18 @@ fn income(root: &Path, home: &str) -> Result<(), String> {
         return Err("Unexpected existing income on a fresh device".into());
     }
     tap_text(&panel, "记收入")?;
-    let fields = |xml: &str| {
-        nodes(xml)
-            .into_iter()
-            .filter(|node| node.editable)
-            .collect::<Vec<_>>()
-    };
     let form = wait_for(root, "risk_form", |x| {
-        fields(x).len() >= 2 && x.contains("金额")
+        income_field(x, "finance_income_source").is_some() && income_field(x, "finance_income_amount").is_some()
     })?;
-    let mut inputs = fields(&form);
-    inputs.sort_by_key(|n| n.bounds[1]);
-    tap(&inputs[0])?;
+    tap(&income_field(&form, "finance_income_source").ok_or("Missing income source")?)?;
     cmd(&["shell", "input", "text", "82731"])?;
-    let named = wait_for(root, "risk_source", |x| {
-        let inputs = fields(x);
-        inputs.len() >= 2 && inputs.iter().any(|n| n.text.contains("82731"))
-    })?;
-    // The keyboard may have moved the amount field.
-    let mut inputs = fields(&named);
-    inputs.sort_by_key(|n| n.bounds[1]);
-    let amount = inputs
-        .iter()
-        .find(|n| n.description.contains("金额") || n.text.contains("金额"))
-        .unwrap_or(&inputs[1]);
-    tap(amount)?;
+    let named = wait_for(root, "risk_source", |x| exact_income_field(x, "finance_income_source", "82731"))?;
+    // Re-read the actual amount editable after IME layout, not its old bounds.
+    tap(&income_field(&named, "finance_income_amount").ok_or("Missing income amount")?)?;
     cmd(&["shell", "input", "text", "12.34"])?;
     let draft = wait_for(root, "risk_amount", |x| {
-        fields(x).iter().any(|n| n.text.contains("12.34")) && label(x, "保存").is_some()
+        exact_income_field(x, "finance_income_source", "82731")
+            && exact_income_field(x, "finance_income_amount", "12.34") && label(x, "保存").is_some()
     })?;
     tap_text(&draft, "保存")?;
     wait_for(root, "risk_saved", income_visible)?;
