@@ -241,6 +241,7 @@ mod android_fresh_hierarchy;
 #[allow(dead_code)]
 mod android_board_adb;
 mod android_launcher_overlay;
+mod android_functional_foreground;
 mod android_launcher_ready;
 mod android_storage_launcher_diagnostic;
 mod android_knowledge_move_acceptance;
@@ -2158,10 +2159,10 @@ fn main() {
     } else if mode.as_deref() == Some("--storage-migration") {
         android_storage_migration_probe::run(&path)
     } else if mode.as_deref() == Some("--pdf-attachment") {
-        android_launcher_ready::await_home(&path)
+        android_functional_foreground::await_home(&path)
             .and_then(|_| android_word_acceptance::run_pdf_attachment(&path))
     } else if mode.as_deref() == Some("--word") {
-        android_launcher_ready::await_home(&path)
+        android_functional_foreground::await_home(&path)
             .and_then(|_| android_word_acceptance::run(&path))
     } else if mode.as_deref() == Some("--sticky-newlines") {
         // Standalone signed APK regression on clean state, before heavy load.

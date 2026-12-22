@@ -10,7 +10,6 @@ on:
       run_id:
         description: Successful Android signed APK workflow run ID
         required: true
-        default: '39128283968'
 
 permissions:
   actions: read
@@ -46,27 +45,64 @@ jobs:
           run_id = os.environ['APK_RUN_ID']
           if not run_id.isdecimal():
               raise SystemExit('Invalid workflow run ID')
-          run = json.loads(gh('api', f'repos/{repo}/actions/runs/{run_id}').stdout)
-          if (run.get('conclusion') != 'success'
-              or run.get('path') != '.github/workflows/android-release.yml'
-              or run.get('head_repository', {}).get('full_name') != repo):
-              raise SystemExit('Only a successful signed APK build from this repository can be published')
+          def api(route):
+              return json.loads(gh('api', f'repos/{repo}/{route}').stdout)
+
+          def acceptable(r, path, sha):
+              return (r.get('status') == 'completed' and r.get('conclusion') == 'success'
+                      and r.get('path') == '.github/workflows/' + path
+                      and (r.get('head_repository') or {}).get('full_name') == repo
+                      and r.get('head_branch') == 'main' and r.get('head_sha') == sha
+                      and r.get('event') in ('push', 'workflow_dispatch'))
+
+          def require_jobs(r, names, checkout_step=None):
+              # Only this run attempt counts. Do not combine passing jobs from older attempts.
+              attempt = int(r['run_attempt'])
+              page = api(f'actions/runs/{r["id"]}/attempts/{attempt}/jobs?per_page=100')
+              rows = page['jobs']
+              if len(rows) != page['total_count']:
+                  raise SystemExit('Incomplete job list; refusing release')
+              for name in names:
+                  matches = [row for row in rows if row['name'] == name]
+                  if (len(matches) != 1 or matches[0].get('status') != 'completed'
+                          or matches[0].get('conclusion') != 'success'):
+                      raise SystemExit(f'Missing or unsuccessful required job: {name}')
+                  if checkout_step and not any(step['name'] == checkout_step
+                          and step.get('status') == 'completed' and step.get('conclusion') == 'success'
+                          for step in matches[0].get('steps', [])):
+                      raise SystemExit('Exact Windows checkout receipt missing')
+
+          run = api(f'actions/runs/{run_id}')
           commit = run['head_sha']
+          if (not re.fullmatch('[0-9a-f]{40}', commit)
+                  or os.environ.get('GITHUB_REF') != 'refs/heads/main'
+                  or not acceptable(run, 'android-release.yml', commit)
+                  or api('git/ref/heads/main')['object']['sha'] != commit):
+              raise SystemExit('Release requires a successful Android run from the current main commit')
+          required = {'release', 'Android repository contract and historical error replay',
+                      'Build the read-only Android SQLite history verifier',
+                      'Rust SQLite physical reclaim and exact 500000-row history recovery'}
+          for sdk in (35, 36):
+              required.update({
+                  f'Android {sdk} baseline signed APK knowledge save and editor acceptance',
+                  f'Android {sdk} extreme signed APK knowledge save and editor acceptance',
+                  f'Android {sdk} signed APK fixed-length storage growth measurement',
+                  f'Android {sdk} signed multilingual navigation acceptance',
+                  f'Android {sdk} signed AI conversation layout acceptance',
+                  f'Android signed APK continuous knowledge motion on API {sdk}',
+                  f'Android work/game timer mode acceptance on API {sdk}'})
+          require_jobs(run, required)
+          page = api(f'actions/workflows/windows-parity.yml/runs?head_sha={commit}&branch=main&per_page=100')
+          if len(page['workflow_runs']) != page['total_count']:
+              raise SystemExit('Incomplete Windows run list; refusing release')
+          windows = [r for r in page['workflow_runs'] if r.get('event') in ('push', 'workflow_dispatch')]
+          if not windows:
+              raise SystemExit('No main Windows regression for the Android commit')
+          win = max(windows, key=lambda r: int(r['id']))
+          if not acceptable(win, 'windows-parity.yml', commit):
+              raise SystemExit('Latest main Windows regression on this commit did not succeed')
+          require_jobs(win, {'Desktop build and regression'}, 'Verify Windows checkout ' + commit)
           tag_target = commit
-          default_branch = json.loads(gh('api', f'repos/{repo}').stdout)['default_branch']
-          comparison = json.loads(gh('api', f'repos/{repo}/compare/{commit}...{default_branch}').stdout)
-          merged = comparison['merge_base_commit']['sha'] == commit
-          # A GITHUB_TOKEN can be restricted when creating a new tag on an older
-          # commit that changed workflows. Use this workflow's main commit only
-          # when all intervening differences are CI or documentation.
-          publisher_commit = os.environ['GITHUB_SHA']
-          delta = json.loads(gh('api', f'repos/{repo}/compare/{commit}...{publisher_commit}').stdout)
-          files = delta.get('files', [])
-          def publication_only(path):
-              return path in ('AGENTS.md', 'README.md') or path.startswith(('documents/', '.github/'))
-          if (merged and delta['merge_base_commit']['sha'] == commit and len(files) < 300
-              and all(publication_only(f['filename']) and publication_only(f.get('previous_filename', f['filename'])) for f in files)):
-              tag_target = publisher_commit
           gh('run', 'download', run_id, '--repo', repo, '--name', 'tenrate-signed-apk', '--dir', 'package')
           apks = list(pathlib.Path('package').glob('*.apk'))
           if len(apks) != 1:
@@ -81,6 +117,18 @@ jobs:
           if checksum.read_text().split() != [digest, apk.name]:
               raise SystemExit('APK checksum verification failed')
           tag = 'v' + version
+          # An orphan or prior release tag is usable only if it resolves to this exact APK commit.
+          tag_ref = gh('api', f'repos/{repo}/git/ref/tags/{tag}', check=False)
+          if tag_ref.returncode == 0:
+              target = json.loads(tag_ref.stdout)['object']
+              for _ in range(8):
+                  if target.get('type') != 'tag':
+                      break
+                  target = api(f'git/tags/{target["sha"]}')['object']
+              if target.get('type') != 'commit' or target.get('sha') != commit:
+                  raise SystemExit('Existing version tag points at a different commit')
+          elif '404' not in tag_ref.stderr:
+              raise SystemExit(tag_ref.stderr or 'Cannot confirm version tag')
           release = gh('api', f'repos/{repo}/releases/tags/{tag}', check=False)
           if release.returncode:
               if '404' not in release.stderr:
@@ -101,7 +149,7 @@ jobs:
               else:
                   gh('release', 'upload', tag, str(file), '--repo', repo)
           gh('release', 'edit', tag, '--repo', repo, '--draft=false',
-             '--prerelease=' + str(not merged).lower(), '--latest=' + str(merged).lower())
+             '--prerelease=false', '--latest=true')
           published = json.loads(gh('api', f'repos/{repo}/releases/tags/{tag}').stdout)
           asset = next(a for a in published['assets'] if a['name'] == apk.name)
           if asset['size'] != apk.stat().st_size:

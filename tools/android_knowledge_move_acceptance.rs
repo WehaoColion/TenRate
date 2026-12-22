@@ -1,7 +1,7 @@
 //! Supplemental signed-device probe for a legal move into a sibling knowledge page.
 //! It creates one synthetic fixture through the app and never retries a write.
 use super::{
-    android_launcher_ready, attr, capture, cmd, create_node, directory, dump, enabled_control,
+    android_functional_foreground, attr, capture, cmd, create_node, directory, dump, enabled_control,
     ensure_emulator_root, exact_nested_body_visible, fs, has_save_state, installed_version,
     prove_directory, read_live_sqlite, send_tap, sleep, stopped_sqlite, visible_app_nodes,
     Duration, Node, Path, ACTIVITY, CONFIRM, PACKAGE, SAVE_BUDGET_MS,
@@ -282,7 +282,7 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
         return Err("Emulator transport changed".into());
     }
     let boot = boot_id()?;
-    android_launcher_ready::await_home(root)?;
+    android_functional_foreground::await_home(root)?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     let cent_before = save_cent_expense(root)?;
     directory(root)?;

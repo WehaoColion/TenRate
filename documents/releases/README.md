@@ -1,3 +1,5 @@
+[Android 3.0.3.129 减少绘制开销并加强升级与发布校验](android/release_notes_v3.0.3.129.md)。
+
 [Android 3.0.3.128 补全安卓历史与计时发布验收](android/release_notes_v3.0.3.128.md)。
 
 [Android 3.0.3.127 减少计时表盘和知识目录重复计算](android/release_notes_v3.0.3.127.md)。

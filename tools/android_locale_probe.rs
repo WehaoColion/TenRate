@@ -2,6 +2,8 @@
 use std::{fs, path::Path, process::Command, thread::sleep, time::Duration};
 mod android_fresh_hierarchy;
 mod android_launcher_overlay;
+#[allow(dead_code)] mod android_board_adb;
+#[allow(dead_code)] mod android_functional_foreground;
 mod android_locale_probe_text;
 const PACKAGE: &str = "com.ofairyo.gridtimer";
 const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
@@ -72,7 +74,7 @@ fn run(root: &Path) -> Result<(),String> {
     for (index, locale) in LANGUAGES.iter().enumerate() {
         cmd(&["shell","am","force-stop",PACKAGE])?;
         if park {
-            let xml = android_fresh_hierarchy::fresh_hierarchy(cmd,"/sdcard/locale_anchor.xml",3)?;
+            let xml = android_functional_foreground::await_owner(root, &format!("{locale}.anchor"), &["com.android.settings"], 1)?;
             fs::write(root.join(format!("{locale}.anchor.xml")), &xml).map_err(|e|e.to_string())?;
             if !first_owner_is(&xml, "com.android.settings") || has_error_dialog(&xml) {
                 return Err(format!("{locale}: API35 system Settings not foreground after force-stop; UI acceptance not attempted"));

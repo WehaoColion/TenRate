@@ -196,12 +196,61 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             "                fontWeight = FontWeight.Medium,\n                fontFeatureSettings = \"tnum\"\n")
         },
     )?;
+    // Header action badges require translation only while pressed or rebounding.
+    // Keep their layout and input nodes mounted, dropping the identity layer at rest.
+    section(
+        &mut source,
+        "internal fun MiniChromeIconBadge(\n",
+        "internal fun shouldDismissTimerDetailDrag(\n",
+        |badge| {
+            replace(badge,
+                "    val lift by animateFloatAsState(",
+                "    val lift = animateFloatAsState(",
+            )?;
+            replace(badge,
+                "            .graphicsLayer { translationY = lift }",
+                r#"            .then(if (testTag != "home_header_history" && testTag != "home_header_theme")
+                Modifier.graphicsLayer { translationY = lift.value }
+                else remember(lift) {
+                    val moving = androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+                        lift.value != 0f
+                    }
+                    Modifier.layout { measurable, constraints ->
+                        val child = measurable.measure(constraints)
+                        layout(child.width, child.height) {
+                            if (moving.value) child.placeWithLayer(0, 0) { translationY = lift.value }
+                            else child.place(0, 0)
+                        }
+                    }
+                })"#,
+            )
+        },
+    )?;
     Ok(source)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_header_actions_preserve_press_rebound_and_input() {
+        let input = crate::android_timer_latency::tests::rendered(SCREEN);
+        let output = render(SCREEN, &input).unwrap();
+        let badge = output.split_once("internal fun MiniChromeIconBadge(\n").unwrap().1
+            .split_once("internal fun shouldDismissTimerDetailDrag(\n").unwrap().0;
+        for required in [
+            "val lift = animateFloatAsState(",
+            "targetValue = if (pressed) 1.5f else 0f",
+            "animationSpec = componentPressSpring",
+            "if (testTag != \"home_header_history\" && testTag != \"home_header_theme\")",
+            "val child = measurable.measure(constraints)",
+            "layout(child.width, child.height)",
+            "if (moving.value) child.placeWithLayer(0, 0) { translationY = lift.value }",
+            "else child.place(0, 0)",
+        ] { assert!(badge.contains(required), "{required}"); }
+        assert_eq!(badge.matches(".clickable(").count(), 1);
+    }
 
     #[test]
     fn idle_lift_elision_is_only_for_board_quick_actions() {

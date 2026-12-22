@@ -32,6 +32,9 @@ fn launcher_button(xml: &str) -> Option<(i32, i32)> {
     (*l >= 0 && *t >= 0 && r > l && b > t).then(|| (l + (r - l) / 2, t + (b - t) / 2))
 }
 
+#[allow(dead_code)] // Some standalone probes only need wait_once.
+pub fn is_waitable_launcher(xml: &str) -> bool { launcher_button(xml).is_some() }
+
 pub fn wait_once(
     dir: &Path,
     xml: &str,

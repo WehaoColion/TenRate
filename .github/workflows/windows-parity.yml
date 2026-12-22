@@ -8,6 +8,7 @@ on:
       - 'tools/windows_preview_README.txt'
   push:
     branches:
+      - main
       - feat/windows-android-parity-20261025
       - feat/windows-full-parity-20261114
       - feat/windows-parity-1.1.0.13-money-ai-20261114
@@ -18,6 +19,17 @@ on:
       - '.github/workflows/windows-parity.yml'
       - 'tools/windows_preview.iss'
       - 'tools/windows_preview_README.txt'
+      - 'app/**'
+      - 'tools/android*'
+      - 'tools/install_android_storage_test_image.sh'
+      - 'documents/releases/README.md'
+      - 'documents/releases/android/**'
+      - 'gradle/**'
+      - 'gradle.properties'
+      - 'build.gradle*'
+      - 'settings.gradle*'
+      - '.github/workflows/android-release.yml'
+      - '.github/workflows/publish-apk.yml'
   workflow_dispatch:
 permissions:
   contents: read

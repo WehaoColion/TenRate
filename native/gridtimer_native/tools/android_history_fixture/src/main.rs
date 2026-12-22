@@ -74,6 +74,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     #[cfg(feature = "device-readback")]
     if let [mode, database, manifest, rows] = args.as_slice() {
+        if mode == "--compare-frozen-v11" {
+            return migration_fixture::legacy_witness::compare(Path::new(database), Path::new(manifest), rows.to_str().ok_or("Missing exclusive media digest")?);
+        }
         if mode == "--seed-migration" {
             return migration_fixture::seed(Path::new(database), Path::new(manifest), rows.to_str().ok_or("Invalid original digest")?);
         }

@@ -13,6 +13,8 @@ use std::{
     path::{Component, Path},
 };
 
+#[path = "legacy_witness.rs"]
+pub mod legacy_witness;
 #[path = "growth_readback.rs"]
 pub mod growth_readback;
 #[path = "growth_pages.rs"]

@@ -67,6 +67,23 @@ impl<'a> FrozenWindow<'a> {
     }
 }
 
+// Accept a settled global counter only for the exact same complete single-window table.
+fn complete_profile(raw: &str) -> Option<&str> {
+    let w = FrozenWindow::parse(raw)?;
+    if w.rows.is_empty() || w.rows.iter().any(|row| row.3 == 0) { return None; }
+    let (before, tail) = raw.split_once("---PROFILEDATA---")?;
+    let mut lines = before.lines().map(str::trim).skip_while(|l| !l.starts_with("Window:"));
+    lines.next()?;
+    let mut totals = lines.filter_map(|l| l.strip_prefix("Total frames rendered:"));
+    let local = totals.next()?.trim().parse::<usize>().ok()?;
+    if totals.next().is_some() || local != w.rows.len() { return None; }
+    Some(tail.split_once("---PROFILEDATA---")?.0)
+}
+
+fn counter_lag(w: &FrozenWindow<'_>, raw: &str, global: u32) -> bool {
+    global > 0 && w.rows.len() as u64 == u64::from(global) + 1 && complete_profile(raw).is_some()
+}
+
 fn metrics(root: &Path, name: &str) -> Result<(u32, super::android_frame_timings::Samples, String), String> {
     let raw = super::android_board_adb::text(name, &["shell", "dumpsys", "gfxinfo", PACKAGE, "framestats"])?;
     fs::write(root.join(format!("{name}_frames.txt")), &raw).map_err(|e| e.to_string())?;
@@ -112,13 +129,17 @@ pub fn paused(root: &Path, paused: &str) -> Result<(), String> {
 
 fn scroll_metrics(root: &Path) -> Result<(u32, super::android_frame_timings::Samples), String> {
     let (frames, samples, raw) = metrics(root, "timer_scroll")?;
-    if let Some(first) = FrozenWindow::parse(&raw).filter(|w| w.one_open(frames)) {
+    if let Some(first) = FrozenWindow::parse(&raw).filter(|w| w.one_open(frames) || counter_lag(w, &raw, frames)) {
+        let frozen_profile = complete_profile(&raw);
         for i in 1..=3 {
             sleep(Duration::from_millis(60));
             let name = format!("timer_scroll_settle_{i}");
             let (count, next_samples, next_raw) = metrics(root, &name)?;
             let next = FrozenWindow::parse(&next_raw).filter(|w| first.same(w))
                 .ok_or("Incomplete scroll capture: frame IDs, source/reset, or previously completed timings changed")?;
+            if let Some(profile) = frozen_profile {
+                if complete_profile(&next_raw) != Some(profile) { return Err("Incomplete scroll capture: completed single-window frame table changed".into()); }
+            }
             if next.rows.len() as u64 == u64::from(count) && next.rows.iter().all(|r| r.3 != 0) {
                 for suffix in ["frames", "durations"] {
                     let canonical = root.join(format!("timer_scroll_{suffix}.txt"));
@@ -127,7 +148,7 @@ fn scroll_metrics(root: &Path) -> Result<(u32, super::android_frame_timings::Sam
                 }
                 return Ok((count, next_samples)); // the original whole-window gate still scores these rows
             }
-            if !next.one_open(count) { return Err("Incomplete scroll capture: inconsistent completion counters".into()); }
+            if !next.one_open(count) && !(frozen_profile.is_some() && count == frames) { return Err("Incomplete scroll capture: inconsistent completion counters".into()); }
         }
     }
     Ok((frames, samples)) // original gate rejects any unresolved row or count mismatch
@@ -180,6 +201,23 @@ mod frozen_window_tests {
     fn fixture(rows: &str) -> String {
         format!("** Graphics info for pid 7 [app] **\nStats since: 11ns\nWindow: main\nStats since: 10ns\n---PROFILEDATA---\nFlags,FrameTimelineVsyncId,IntendedVsync,FrameCompleted,\n{rows}\n---PROFILEDATA---\n")
     }
+    #[test]
+    fn local_count_can_witness_only_an_identical_complete_table() {
+        let initial = fixture("0,1,100,105,\n0,2,110,155,").replace(
+            "Window: main\nStats since: 10ns", "Window: main\nStats since: 10ns\nTotal frames rendered: 2");
+        let w = FrozenWindow::parse(&initial).unwrap();
+        assert!(super::counter_lag(&w, &initial, 1));
+        assert!(!super::counter_lag(&w, &initial, 0));
+        assert!(!super::counter_lag(&w, &initial, 2));
+        for bad in [initial.replace("rendered: 2", "rendered: 1"),
+            initial.replace("rendered: 2", "rendered: 2\nTotal frames rendered: 2"),
+            initial.replace("110,155,", "110,0,")] {
+            assert!(super::complete_profile(&bad).is_none());
+        }
+        let different = initial.replace("110,155,", "110,150,");
+        assert_ne!(super::complete_profile(&initial), super::complete_profile(&different));
+    }
+
     #[test]
     fn same_middle_completion_only() {
         let raw = fixture("0,1,100,105,\n1,2,110,0,\n0,3,120,140,");

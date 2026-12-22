@@ -337,15 +337,19 @@ private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier)
             tickColor.copy(alpha = if (isRunning) 0.34f else 0.25f),
             tickColor.copy(alpha = 0.16f), tickColor.copy(alpha = 0.11f)
         )
+        val bezelRimStroke = Stroke(radius * 0.02f)
+        val outerRingStroke = Stroke(radius * 0.11f)
+        val innerRimStroke = Stroke(radius * 0.012f)
+        val minuteRingStroke = Stroke(radius * 0.07f)
         onDrawBehind {
             drawCircle(bezel, radius * 0.94f)
-            drawCircle(highlight.copy(alpha = 0.32f), radius * 0.94f, style = Stroke(radius * 0.02f))
-            drawCircle(outer, radius * 0.82f, style = Stroke(radius * 0.11f))
+            drawCircle(highlight.copy(alpha = 0.32f), radius * 0.94f, style = bezelRimStroke)
+            drawCircle(outer, radius * 0.82f, style = outerRingStroke)
             drawCircle(surface.copy(alpha = 0.98f), radius * 0.62f)
             drawCircle(inner.copy(alpha = 0.92f), radius * 0.62f * 0.82f)
-            drawCircle(shadow.copy(alpha = 0.16f), radius * 0.62f, style = Stroke(radius * 0.012f))
+            drawCircle(shadow.copy(alpha = 0.16f), radius * 0.62f, style = innerRimStroke)
             tickGeometry?.draw(this, tickColors, strokes)
-            drawCircle(tickColor.copy(alpha = 0.08f), radius * 0.73f, style = Stroke(radius * 0.07f))
+            drawCircle(tickColor.copy(alpha = 0.08f), radius * 0.73f, style = minuteRingStroke)
         }
     })
 }
@@ -422,6 +426,24 @@ mod tests {
         assert!(build.contains("text = androidx.compose.ui.text.AnnotatedString(reading.value)"));
         assert!(build.contains("style = layout.layoutInput.style, softWrap = false, maxLines = 1"));
         assert_eq!(draw.split_once('}').unwrap().0.trim(), "drawText(live, color = ink)");
+    }
+
+    #[test]
+    fn timer_face_reuses_its_four_size_dependent_outline_strokes() {
+        let face = TIMER_DIAL.split_once("private fun TimerDialFace(").unwrap().1;
+        let (build, draw) = face.split_once("onDrawBehind {").unwrap();
+        for (style, width) in [
+            ("bezelRimStroke", "0.02f"),
+            ("outerRingStroke", "0.11f"),
+            ("innerRimStroke", "0.012f"),
+            ("minuteRingStroke", "0.07f"),
+        ] {
+            assert!(build.contains(&format!("val {style} = Stroke(radius * {width})")));
+            assert_eq!(draw.matches(&format!("style = {style}")).count(), 1);
+        }
+        assert!(!draw.contains("Stroke("));
+        assert_eq!(draw.matches("drawCircle(").count(), 7);
+        assert_eq!(draw.matches("tickGeometry?.draw(").count(), 1);
     }
 
     #[test]

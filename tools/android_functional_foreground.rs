@@ -1,0 +1,84 @@
+use super::{android_board_adb, android_fresh_hierarchy, android_launcher_overlay};
+use std::{path::Path, thread::sleep, time::Duration};
+
+// Preflight for functional tests only. Never repeat Wait on consecutive
+// sightings: identical fresh hierarchies do not prove separate ANR events.
+pub fn await_owner(
+    root: &Path, phase: &str, owners: &[&str], required: usize,
+) -> Result<String, String> {
+    let start = std::time::Instant::now();
+    let budget = Duration::from_secs(90);
+    let mut state = Preflight::default();
+    let mut poll = 0usize;
+    let mut bounded = |args: &[&str]| {
+        let left = budget.checked_sub(start.elapsed()).filter(|d| !d.is_zero())
+            .ok_or_else(|| format!("{phase}: foreground deadline"))?;
+        android_board_adb::output_with_limits(phase, args, left.min(Duration::from_secs(15)), Duration::from_secs(2))
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    while start.elapsed() < budget {
+        let xml = android_fresh_hierarchy::fresh_hierarchy(
+            &mut bounded, "/sdcard/tenrate_functional_foreground.xml", 1)?;
+        poll += 1;
+        let action = state.observe(&xml, owners, required);
+        if poll == 1 || !matches!(action, Action::Poll) {
+            std::fs::write(root.join(format!("{phase}.poll-{poll}.xml")), &xml)
+                .map_err(|e| e.to_string())?;
+        }
+        match action {
+            Action::Wait => { android_launcher_overlay::wait_once(root, &xml, &mut bounded)?; }
+            Action::Ready if start.elapsed() < budget => return Ok(xml),
+            Action::OtherError => return Err(format!("{phase}: unexpected system error dialog")),
+            _ => {}
+        }
+        sleep(Duration::from_secs(3).min(budget.saturating_sub(start.elapsed())));
+    }
+    Err(format!("{phase}: no verified foreground within 90 seconds"))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action { Poll, Wait, Ready, OtherError }
+#[derive(Default)]
+struct Preflight { showing: bool, clean: usize }
+impl Preflight {
+    fn observe(&mut self, xml: &str, owners: &[&str], required: usize) -> Action {
+        if android_launcher_overlay::is_waitable_launcher(xml) {
+            self.clean = 0;
+            return if std::mem::replace(&mut self.showing, true) { Action::Poll } else { Action::Wait };
+        }
+        self.showing = false;
+        if dialog_visible(xml) { return Action::OtherError; }
+        let owner = xml.split_once("<node ").and_then(|(_, n)| n.split_once('>'))
+            .and_then(|(n, _)| n.split_ascii_whitespace().find_map(|s| s.strip_prefix("package=\"")))
+            .and_then(|s| s.split_once('"')).map(|(a, _)| a);
+        self.clean = if owner.is_some_and(|a| owners.contains(&a)) { self.clean + 1 } else { 0 };
+        if self.clean >= required { Action::Ready } else { Action::Poll }
+    }
+}
+
+fn dialog_visible(xml: &str) -> bool {
+    ["android:id/aerr_wait", "android:id/aerr_close", "android:id/aerr_restart"]
+        .iter().any(|id| xml.contains(&format!("resource-id=\"{id}\"")))
+}
+
+pub fn await_home(root: &Path) -> Result<(), String> {
+    android_board_adb::text("functional HOME start",
+        &["shell","am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.HOME"])?;
+    await_owner(root, "functional-home", &["com.google.android.apps.nexuslauncher", "com.android.launcher3"], 3)
+        .map(|_| ())
+}
+
+#[test]
+fn persistent_popup_is_one_wait_not_a_pass() {
+    let dialog = r#"<node package="android" enabled="true" text="Pixel Launcher isn't responding" resource-id="android:id/alertTitle"/><node package="android" enabled="true" clickable="true" resource-id="android:id/aerr_wait" bounds="[70,1296][1010,1422]"/>"#;
+    let clean = r#"<node package="com.android.settings" />"#;
+    let owners = ["com.android.settings"];
+    let mut s = Preflight::default();
+    assert_eq!(s.observe(dialog, &owners, 2), Action::Wait);
+    for _ in 0..8 { assert_eq!(s.observe(dialog, &owners, 2), Action::Poll); }
+    assert_eq!(s.observe(&dialog.replace("Pixel Launcher", "tenfold"), &owners, 2), Action::OtherError);
+    assert_eq!(s.observe(clean, &owners, 2), Action::Poll);
+    assert_eq!(s.observe(dialog, &owners, 2), Action::Wait);
+    assert_eq!(s.observe(clean, &owners, 2), Action::Poll);
+    assert_eq!(s.observe(clean, &owners, 2), Action::Ready);
+}
