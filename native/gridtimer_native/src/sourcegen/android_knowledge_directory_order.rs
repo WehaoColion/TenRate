@@ -91,11 +91,11 @@ internal fun knowledgeDirectoryOrderScope(
 /** Deleted or moved IDs disappear from this projection; new siblings are appended. */
 internal fun knowledgeDirectoryOrderedIds(scope: KnowledgeDirectoryOrderScope, savedIds: List<String>): List<String> {
     if (!scope.requiresStoredOrder) return scope.items.map { it.id }
-    val available = scope.items.map { it.id }.toSet()
-    val ordered = LinkedHashSet<String>()
-    savedIds.forEach { if (it in available) ordered.add(it) }
-    scope.items.forEach { ordered.add(it.id) }
-    return ordered.toList()
+    val remaining = scope.items.mapTo(LinkedHashSet<String>()) { it.id }
+    val ordered = ArrayList<String>(remaining.size)
+    savedIds.forEach { if (remaining.remove(it)) ordered.add(it) }
+    remaining.forEach { ordered.add(it) }
+    return ordered
 }
 
 private fun directoryOrderIsPermutation(scope: KnowledgeDirectoryOrderScope, ids: List<String>): Boolean =
@@ -312,6 +312,10 @@ class KnowledgeDirectoryOrderTest {
         assertEquals(listOf("legacy", "page", "folder", "new-page"),
             knowledgeDirectoryOrderedIds(source, listOf("removed", "legacy", "legacy", "other-level", "page")))
         assertEquals(source.items.map { it.id }, knowledgeDirectoryOrderedIds(source, emptyList()))
+        val repeated = source.copy(items = source.items + source.items.first())
+        assertEquals(source.items.map { it.id }, knowledgeDirectoryOrderedIds(repeated, emptyList()))
+        assertEquals(listOf("new-page", "page", "folder", "legacy"),
+            knowledgeDirectoryOrderedIds(repeated, listOf("removed", "new-page", "new-page", "page")))
     }
 
     @Test fun trivialMembershipCannotNeedOrderButGrowthRestoresDurablePreference() {

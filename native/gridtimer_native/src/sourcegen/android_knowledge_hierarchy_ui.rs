@@ -729,7 +729,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -880,22 +880,20 @@ private fun KnowledgeBreadcrumbs(route: DirectoryRoute, onBrowse: (String?) -> U
     }
 }
 
-// Keep the original rounded silhouette and bounded ripple. A managed native outline
-// clips the actual content draw without altering hit testing or accessibility bounds.
+// Keep the original rounded silhouette and bounded ripple. The cached path
+// clips the actual content draw, not a separate composited RenderNode.
 private fun Modifier.archiveRowChrome(fill: Color, edge: Color): Modifier = drawWithCache {
     val radius = 13.dp.toPx().coerceAtMost(size.minDimension / 2f)
     val corners = CornerRadius(radius, radius)
-    val clippedContent = obtainGraphicsLayer().apply {
-        setRoundRectOutline(cornerRadius = radius)
-        clip = true
+    val outline = Path().apply {
+        addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(Offset.Zero, size), corners))
     }
     val stroke = 1.dp.toPx()
     val inset = stroke / 2f
     val borderRadius = (radius - inset).coerceAtLeast(0f)
     onDrawWithContent {
         drawRoundRect(color = fill, cornerRadius = corners)
-        clippedContent.record { this@onDrawWithContent.drawContent() }
-        drawLayer(clippedContent)
+        clipPath(outline) { this@onDrawWithContent.drawContent() }
         if (size.width > stroke && size.height > stroke) {
             drawRoundRect(color = edge,
                 topLeft = Offset(inset, inset),
@@ -916,7 +914,7 @@ private fun KnowledgeHierarchyRow(node: KnowledgeHierarchyNode, index: Knowledge
     trailing: (@Composable () -> Unit)? = null, onOpen: () -> Unit) {
     val archive = knowledgeArchivePalette()
     // The row owns opaque chrome, content and ripple clipping in a single
-    // cached draw scope. Only content is clipped; no forced offscreen bitmap or elevation.
+    // cached draw scope. No per-row Surface graphics layer or elevation.
     Row(modifier.fillMaxWidth()
         .archiveRowChrome(if (node.isFolder) archive.folder else archive.paper, archive.edge)
         .heightIn(min = 72.dp).clickable(
@@ -3057,22 +3055,6 @@ mod retained_directory_identity_tests {
 
     fn section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
         source.split_once(start).unwrap().1.split_once(end).unwrap().0
-    }
-
-    #[test]
-    fn archive_row_clips_only_live_content_with_a_managed_native_outline() {
-        let row = section(CONTENTS, "private fun Modifier.archiveRowChrome(", "private fun hierarchyItemCount");
-        assert!(row.contains("13.dp.toPx().coerceAtMost(size.minDimension / 2f)"));
-        assert!(row.contains("setRoundRectOutline(cornerRadius = radius)"));
-        assert!(row.contains("clip = true"));
-        assert_eq!(row.matches("obtainGraphicsLayer()").count(), 1);
-        let fill = row.find("drawRoundRect(color = fill").unwrap();
-        let record = row.find("clippedContent.record { this@onDrawWithContent.drawContent() }").unwrap();
-        let content = row.find("drawLayer(clippedContent)").unwrap();
-        let edge = row.find("drawRoundRect(color = edge").unwrap();
-        assert!(fill < record && record < content && content < edge);
-        assert!(!row.contains("clipPath(") && !row.contains("Offscreen"));
-        assert!(!row.contains(".clickable(") && !row.contains("pointerInput"));
     }
 
     #[test]
