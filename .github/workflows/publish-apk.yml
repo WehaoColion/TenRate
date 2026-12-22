@@ -55,22 +55,67 @@ jobs:
                       and r.get('head_branch') == 'main' and r.get('head_sha') == sha
                       and r.get('event') in ('push', 'workflow_dispatch'))
 
-          def require_jobs(r, names, checkout_step=None):
-              # Only this run attempt counts. Do not combine passing jobs from older attempts.
+          def require_jobs(r, required):
+              # The current attempt and commit must contain every named scoring step.
               attempt = int(r['run_attempt'])
               page = api(f'actions/runs/{r["id"]}/attempts/{attempt}/jobs?per_page=100')
               rows = page['jobs']
               if len(rows) != page['total_count']:
                   raise SystemExit('Incomplete job list; refusing release')
-              for name in names:
+              for name, steps in required.items():
                   matches = [row for row in rows if row['name'] == name]
-                  if (len(matches) != 1 or matches[0].get('status') != 'completed'
-                          or matches[0].get('conclusion') != 'success'):
-                      raise SystemExit(f'Missing or unsuccessful required job: {name}')
-                  if checkout_step and not any(step['name'] == checkout_step
-                          and step.get('status') == 'completed' and step.get('conclusion') == 'success'
-                          for step in matches[0].get('steps', [])):
-                      raise SystemExit('Exact Windows checkout receipt missing')
+                  if len(matches) != 1:
+                      raise SystemExit(f'Missing or ambiguous required job: {name}')
+                  row = matches[0]
+                  if (row.get('status') != 'completed' or row.get('conclusion') != 'success'
+                          or row.get('run_id') != r['id'] or row.get('run_attempt') != attempt
+                          or row.get('head_sha') != r['head_sha']):
+                      raise SystemExit(f'Wrong provenance or unsuccessful job: {name}')
+                  for scoring in steps:
+                      evidence = [step for step in row.get('steps', []) if step['name'] == scoring]
+                      if (len(evidence) != 1 or evidence[0].get('status') != 'completed'
+                              or evidence[0].get('conclusion') != 'success'):
+                          raise SystemExit(f'Missing or unsuccessful scoring step in {name}: {scoring}')
+
+          def android_scoring_steps():
+              required = {
+                  'release': ('Restore signing inputs and verify original certificate',
+                              'Build and check release APK', 'Upload APK'),
+                  'Android repository contract and historical error replay':
+                      ('Compile and execute the Rust contract before signing',),
+                  'Build the read-only Android SQLite history verifier':
+                      ('Test exact recovery and cross-compile the device verifier',),
+                  'Rust SQLite physical reclaim and exact 500000-row history recovery':
+                      ('Migrate and independently restore the 100000 and 500000 history fixtures',),
+              }
+              for sdk in (35, 36):
+                  for workload in ('baseline', 'extreme'):
+                      required[f'Android {sdk} {workload} signed APK knowledge save and editor acceptance'] = (
+                          'Install, launch, create a page, force-stop and verify on device',)
+                  required.update({
+                      f'Android {sdk} signed stable v5 non-clearing upgrade': (
+                          'Prepare fixture inputs and this-run signer receipt',
+                          'Build checked-out host readback oracle',
+                          'Seed stable through old UI, overlay install, check two cold launches',
+                          'Report verified stages only'),
+                      f'Android {sdk} signed APK fixed-length storage growth measurement': (
+                          'Measure fixed-size authored content through 2500 and 3000 real saves',
+                          'Require both durability and allocated-size receipts'),
+                      f'Android {sdk} signed multilingual navigation acceptance':
+                          ('Boot Android emulator, install signed APK and verify ten non-Chinese locales',),
+                      f'Android {sdk} signed AI conversation layout acceptance':
+                          ('Boot Android emulator, install signed APK and inspect AI chat',),
+                      f'Android signed APK continuous knowledge motion on API {sdk}':
+                          ('Launch, enable animations, interact and record real Android UI',),
+                      f'Android work/game timer mode acceptance on API {sdk}':
+                          ('Install exact signed APK and exercise work/game timer modes',),
+                  })
+              return required
+
+          def windows_scoring_steps(commit):
+              return {'Desktop build and regression': ('Verify Windows checkout ' + commit,
+                      'Compile Windows client', 'Launch real Windows GUI and inspect captures',
+                      'Test Windows client', 'Test shared core')}
 
           run = api(f'actions/runs/{run_id}')
           commit = run['head_sha']
@@ -79,19 +124,7 @@ jobs:
                   or not acceptable(run, 'android-release.yml', commit)
                   or api('git/ref/heads/main')['object']['sha'] != commit):
               raise SystemExit('Release requires a successful Android run from the current main commit')
-          required = {'release', 'Android repository contract and historical error replay',
-                      'Build the read-only Android SQLite history verifier',
-                      'Rust SQLite physical reclaim and exact 500000-row history recovery'}
-          for sdk in (35, 36):
-              required.update({
-                  f'Android {sdk} baseline signed APK knowledge save and editor acceptance',
-                  f'Android {sdk} extreme signed APK knowledge save and editor acceptance',
-                  f'Android {sdk} signed APK fixed-length storage growth measurement',
-                  f'Android {sdk} signed multilingual navigation acceptance',
-                  f'Android {sdk} signed AI conversation layout acceptance',
-                  f'Android signed APK continuous knowledge motion on API {sdk}',
-                  f'Android work/game timer mode acceptance on API {sdk}'})
-          require_jobs(run, required)
+          require_jobs(run, android_scoring_steps())
           page = api(f'actions/workflows/windows-parity.yml/runs?head_sha={commit}&branch=main&per_page=100')
           if len(page['workflow_runs']) != page['total_count']:
               raise SystemExit('Incomplete Windows run list; refusing release')
@@ -101,7 +134,7 @@ jobs:
           win = max(windows, key=lambda r: int(r['id']))
           if not acceptable(win, 'windows-parity.yml', commit):
               raise SystemExit('Latest main Windows regression on this commit did not succeed')
-          require_jobs(win, {'Desktop build and regression'}, 'Verify Windows checkout ' + commit)
+          require_jobs(win, windows_scoring_steps(commit))
           tag_target = commit
           gh('run', 'download', run_id, '--repo', repo, '--name', 'tenrate-signed-apk', '--dir', 'package')
           apks = list(pathlib.Path('package').glob('*.apk'))

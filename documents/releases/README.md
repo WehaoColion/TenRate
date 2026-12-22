@@ -1,3 +1,5 @@
+[Android 3.0.3.132 减少知识目录与计时表盘重复分配，补强升级验收](android/release_notes_v3.0.3.132.md)。
+
 [Android 3.0.3.131 加快便签目录计数，补强风控输入与旧版升级校验](android/release_notes_v3.0.3.131.md)。
 
 [Android 3.0.3.130 恢复目录单层绘制并减少排序临时分配](android/release_notes_v3.0.3.130.md)。

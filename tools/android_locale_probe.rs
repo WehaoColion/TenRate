@@ -60,25 +60,53 @@ fn has_error_dialog(xml: &str) -> bool {
         .iter().any(|id| xml.contains(&format!("resource-id=\"{id}\"")))
 }
 
+// Refresh the parking task before *each* cold start. A one-time launch does
+// not establish which task will be resumed after subsequent force-stops.
+// Only move away from a verified clean app screen after the first locale;
+// a Settings launch cannot dismiss or hide a TenRate error to pass this test.
+fn park_and_stop(
+    check_previous: bool,
+    mut run: impl FnMut(&[&str]) -> Result<String, String>,
+    mut save: impl FnMut(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    if check_previous {
+        let xml = android_fresh_hierarchy::fresh_hierarchy(&mut run, "/sdcard/locale_before_park.xml", 1)?;
+        save("before-park.xml", &xml)?;
+        if !first_owner_is(&xml, PACKAGE) || has_error_dialog(&xml) {
+            return Err("pre-parking foreground is not a clean TenRate screen".into());
+        }
+    }
+    let start = run(&["shell","am","start","-W","-a","android.settings.SETTINGS","-p","com.android.settings"])?;
+    save("settings-anchor.launch.txt", &start)?;
+    if !settings_launch_ok(&start) { return Err("API35 system Settings anchor did not start".into()); }
+    run(&["shell","am","force-stop",PACKAGE])?;
+    Ok(())
+}
+
 fn run(root: &Path) -> Result<(),String> {
     let user = cmd(&["shell", "am", "get-current-user"])?.trim().parse::<u32>()
         .map_err(|e| format!("Invalid Android user: {e}"))?;
     let park = match cmd(&["shell","getprop","ro.build.version.sdk"])?.trim() {
         "35" => true, "36" => false, sdk => return Err(format!("Unexpected locale acceptance SDK {sdk:?}")),
     };
-    if park {
-        let start = cmd(&["shell","am","start","-W","-a","android.settings.SETTINGS","-p","com.android.settings"])?;
-        fs::write(root.join("settings-anchor.launch.txt"), &start).map_err(|e| e.to_string())?;
-        if !settings_launch_ok(&start) { return Err("API35 system Settings anchor did not start".into()); }
-    }
     for (index, locale) in LANGUAGES.iter().enumerate() {
-        cmd(&["shell","am","force-stop",PACKAGE])?;
         if park {
-            let xml = android_functional_foreground::await_owner(root, &format!("{locale}.anchor"), &["com.android.settings"], 1)?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(90);
+            let phase = format!("{locale}.anchor");
+            park_and_stop(index != 0, |args| {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() { return Err(format!("{phase}: parking deadline")); }
+                android_board_adb::output_with_limits(&phase, args, left.min(Duration::from_secs(15)), Duration::from_secs(2))
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            }, |suffix, contents| fs::write(root.join(format!("{locale}.{suffix}")), contents)
+                .map_err(|e| e.to_string()))?;
+            let xml = android_functional_foreground::await_owner_until(root, &phase, &["com.android.settings"], 1, deadline)?;
             fs::write(root.join(format!("{locale}.anchor.xml")), &xml).map_err(|e|e.to_string())?;
             if !first_owner_is(&xml, "com.android.settings") || has_error_dialog(&xml) {
                 return Err(format!("{locale}: API35 system Settings not foreground after force-stop; UI acceptance not attempted"));
             }
+        } else {
+            cmd(&["shell","am","force-stop",PACKAGE])?;
         }
         let result = cmd(&["shell","cmd","locale","set-app-locales",PACKAGE,"--locales",locale])?;
         if !result.trim().is_empty() {
@@ -133,6 +161,50 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_is_refreshed_before_every_force_stop_not_after_it() {
+        let clean = format!(r#"<hierarchy><node package="{PACKAGE}"/></hierarchy>"#);
+        for previous in [false, true, true] {
+            let mut calls = Vec::new();
+            let mut evidence = Vec::new();
+            park_and_stop(previous, |args| {
+                calls.push(args.join(" "));
+                if args.len() == 2 { return Ok(clean.clone()); }
+                if args.get(2) == Some(&"start") { return Ok("Status: ok\nActivity: com.android.settings/.Settings\n".into()); }
+                Ok(String::new())
+            }, |name,_| { evidence.push(name.to_owned()); Ok(()) }).unwrap();
+            assert_eq!(calls.len(), 2 + usize::from(previous));
+            if previous { assert!(calls[0].contains("rm -f /sdcard/locale_before_park.xml && uiautomator dump")); }
+            assert_eq!(calls[calls.len()-2], "shell am start -W -a android.settings.SETTINGS -p com.android.settings");
+            assert_eq!(calls.last().unwrap(), &format!("shell am force-stop {PACKAGE}"));
+            assert_eq!(evidence.last().unwrap(), "settings-anchor.launch.txt");
+        }
+    }
+
+    #[test]
+    fn invalid_owners_or_error_dialogs_never_move_away_from_the_screen() {
+        for body in [r#"<node package="com.android.settings"/>"#.to_owned(),
+            format!(r#"<node package="{PACKAGE}"/><node resource-id="android:id/aerr_close"/>"#),
+            r#"<node package="android" text="Pixel Launcher isn't responding"/>"#.into()] {
+            let mut seen = 0;
+            let result = park_and_stop(true, |_| {seen+=1; Ok(format!("<hierarchy>{body}</hierarchy>"))}, |_,_|Ok(()));
+            assert!(result.is_err()); assert_eq!(seen, 1);
+        }
+    }
+
+    #[test]
+    fn bad_launch_transport_or_evidence_cannot_proceed_to_stop() {
+        for outcome in [Err("offline".to_owned()), Ok("Status: timeout".into()), Ok("Status: ok\nActivity: wrong.app/.Settings".into())] {
+            let mut seen=0;
+            assert!(park_and_stop(false, |_| { seen+=1; outcome.clone() }, |_,_|Ok(())).is_err());
+            assert_eq!(seen,1);
+        }
+        let mut seen=0;
+        assert!(park_and_stop(false, |_| {seen+=1;Ok("Status: ok\nActivity: com.android.settings/.Settings".into())}, |_,_|Err("write failed".into())).is_err());
+        assert_eq!(seen,1);
+    }
+
 
     #[test]
     fn settings_and_actual_foreground_app_are_disjoint() {

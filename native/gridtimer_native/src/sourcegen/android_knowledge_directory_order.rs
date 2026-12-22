@@ -58,6 +58,16 @@ internal data class KnowledgeDirectoryOrderScope(
         parentPathIds.all { it.isNotBlank() } && parentPathIds.distinct().size == parentPathIds.size
 }
 
+// The UI asks only for composed rows; never index every draggable sibling just to paint handles.
+// Check the canonical parent edge because a transient preview/pending ID can outlive a move.
+private fun KnowledgeHierarchyNode.isWritableDirectoryRow(index: KnowledgeHierarchy): Boolean =
+    writable && id !in index.issues
+
+internal fun KnowledgeDirectoryOrderScope.hasVisibleDragHandle(
+    index: KnowledgeHierarchy, node: KnowledgeHierarchyNode, displayedCount: Int
+): Boolean = canReorder && displayedCount > 1 && node.parentId == parentId &&
+    node.isWritableDirectoryRow(index)
+
 internal fun knowledgeDirectoryOrderScope(
     index: KnowledgeHierarchy,
     workspaceKey: String,
@@ -83,7 +93,7 @@ internal fun knowledgeDirectoryOrderScope(
         canReorder = canInteract && validParent && parentWritable,
         items = index.children(parentId).map { node ->
             KnowledgeDirectoryOrderItem(node.id,
-                node.writable && parentPathClear && node.id !in index.issues)
+                parentPathClear && node.isWritableDirectoryRow(index))
         }
     )
 }
@@ -525,6 +535,15 @@ class KnowledgeDirectoryOrderTest {
             assertEquals(index.children(parent).map { node ->
                 KnowledgeDirectoryOrderItem(node.id, node.writable && index.location(node.id).issue == null)
             }, projected.items)
+            // Oracle: the old scope-wide membership, including stale IDs rendered after moving.
+            for (interactive in listOf(true, false)) {
+                val visibleScope = knowledgeDirectoryOrderScope(index, "workspace-a", parent, interactive)
+                val previous = visibleScope.items.filter { it.canDrag }.mapTo(hashSetOf()) { it.id }
+                for (visibleCount in listOf(0, 1, 2, 512)) for (row in index.nodes.values) {
+                    assertEquals(visibleScope.canReorder && visibleCount > 1 && row.id in previous,
+                        visibleScope.hasVisibleDragHandle(index, row, visibleCount))
+                }
+            }
             val loc = parent?.let(index::location)
             val validParent = parent == null || (loc?.available == true && loc.issue == null)
             assertEquals(validParent && index.mayCreateInside(parent), projected.canReorder)

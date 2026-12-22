@@ -6,17 +6,23 @@ use std::{path::Path, thread::sleep, time::Duration};
 pub fn await_owner(
     root: &Path, phase: &str, owners: &[&str], required: usize,
 ) -> Result<String, String> {
-    let start = std::time::Instant::now();
-    let budget = Duration::from_secs(90);
+    await_owner_until(root, phase, owners, required, std::time::Instant::now() + Duration::from_secs(90))
+}
+
+// Callers may spend part of the original preflight budget preparing the
+// foreground. A re-park never grants another 90 seconds.
+pub fn await_owner_until(
+    root: &Path, phase: &str, owners: &[&str], required: usize, deadline: std::time::Instant,
+) -> Result<String, String> {
     let mut state = Preflight::default();
     let mut poll = 0usize;
     let mut bounded = |args: &[&str]| {
-        let left = budget.checked_sub(start.elapsed()).filter(|d| !d.is_zero())
+        let left = deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero())
             .ok_or_else(|| format!("{phase}: foreground deadline"))?;
         android_board_adb::output_with_limits(phase, args, left.min(Duration::from_secs(15)), Duration::from_secs(2))
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
     };
-    while start.elapsed() < budget {
+    while std::time::Instant::now() < deadline {
         let xml = android_fresh_hierarchy::fresh_hierarchy(
             &mut bounded, "/sdcard/tenrate_functional_foreground.xml", 1)?;
         poll += 1;
@@ -27,11 +33,11 @@ pub fn await_owner(
         }
         match action {
             Action::Wait => { android_launcher_overlay::wait_once(root, &xml, &mut bounded)?; }
-            Action::Ready if start.elapsed() < budget => return Ok(xml),
+            Action::Ready if std::time::Instant::now() < deadline => return Ok(xml),
             Action::OtherError => return Err(format!("{phase}: unexpected system error dialog")),
             _ => {}
         }
-        sleep(Duration::from_secs(3).min(budget.saturating_sub(start.elapsed())));
+        sleep(Duration::from_secs(3).min(deadline.saturating_duration_since(std::time::Instant::now())));
     }
     Err(format!("{phase}: no verified foreground within 90 seconds"))
 }

@@ -190,14 +190,18 @@ private fun AmbientBackdrop(hasRunningSlots: Boolean) {
                     shadow.copy(alpha = if (light) 0.035f else 0.08f)
                 )
             )
-            val runningGlow = Brush.radialGradient(
-                colors = listOf(accent.copy(alpha = if (light) 0.045f else 0.075f), Color.Transparent),
-                center = Offset(size.width * 0.5f, size.height * 0.82f),
-                radius = (size.minDimension * 0.7f).coerceAtLeast(1f)
-            )
-            onDrawBehind {
-                drawRect(surface)
-                if (hasRunningSlots) drawRect(runningGlow)
+            if (hasRunningSlots) {
+                val runningGlow = Brush.radialGradient(
+                    colors = listOf(accent.copy(alpha = if (light) 0.045f else 0.075f), Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.82f),
+                    radius = (size.minDimension * 0.7f).coerceAtLeast(1f)
+                )
+                onDrawBehind {
+                    drawRect(surface)
+                    drawRect(runningGlow)
+                }
+            } else {
+                onDrawBehind { drawRect(surface) }
             }
         }
     )
@@ -507,6 +511,26 @@ mod tests {
         assert_eq!(draw.matches("drawArc(").count(), 1);
         assert_eq!(draw.matches("drawLine(").count(), 3);
         assert_eq!(draw.matches("drawCircle(").count(), 5);
+    }
+
+    #[test]
+    fn timer_strip_reuses_the_original_gradient_and_idle_backdrop_skips_unused_brush() {
+        let base = crate::kotlin_sources::SOURCES.iter()
+            .find(|entry| entry.path.ends_with("/GridTimerScreen.kt")).unwrap();
+        let previous = crate::android_performance_override::render(base.path, base.contents).unwrap();
+        let actual = render(base.path, &previous).unwrap();
+        let (before, after) = actual.split_once("val pulse = runningHighlight.value").unwrap();
+        assert!(before.trim_end().ends_with(".drawWithCache {"));
+        let (cache, _) = after.split_once("onDrawBehind { drawRect(brush = stripBrush) }").unwrap();
+        assert_eq!(cache.matches("Brush.horizontalGradient(").count(), 1);
+        assert_eq!(cache.matches("Color.Transparent").count(), 2);
+        assert!(cache.contains("categoryAccent.copy(alpha = 0.16f + pulse * 0.24f)"));
+        let (_, running) = BACKDROP.split_once("if (hasRunningSlots) {").unwrap();
+        let (active, idle) = running.split_once("} else {").unwrap();
+        assert_eq!(active.matches("Brush.radialGradient(").count(), 1);
+        assert!(active.contains("drawRect(surface)\n                    drawRect(runningGlow)"));
+        assert!(!idle.contains("radialGradient"));
+        assert!(idle.contains("onDrawBehind { drawRect(surface) }"));
     }
 
     #[test]

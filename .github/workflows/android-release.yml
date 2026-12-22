@@ -652,6 +652,7 @@ jobs:
       - game-work-mode-emulator
       - ai-conversation-emulator
       - localization-emulator
+      - stable-v5-upgrade
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1703,3 +1704,86 @@ jobs:
           path: timer_unscored/
           if-no-files-found: warn
           retention-days: 7
+
+  stable-v5-upgrade:
+    name: Android ${{ matrix.api }} signed stable v5 non-clearing upgrade
+    needs: release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tenrate-signed-apk
+          path: signed_apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools build-tools;36.0.0'
+      - name: Prepare fixture inputs and this-run signer receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          art="$RUNNER_TEMP/stable-v5"
+          mkdir -m700 "$art"; echo "ART=$art" >> "$GITHUB_ENV"
+          gh api --header 'Accept: application/octet-stream' repos/WehaoColion/TenRate/releases/assets/787046779 > "$art/old.apk"
+          echo '9f568b28e69b95ef3176b2dfef0d97f5127b1069c8fe07b1a5412587089134a3  '"$art/old.apk" | sha256sum -c -
+          test "$(wc -c < "$art/old.apk")" -eq 25682453
+          shopt -s nullglob; apks=(signed_apk/tenfold_v*.apk); test "${#apks[@]}" -eq 1
+          apk=${apks[0]}; base=${apk##*/}; version=${base#tenfold_v}; version=${version%.apk}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          read -r sha receipt_name < <(tr -d '\r' < "$apk.sha256")
+          [[ $sha =~ ^[a-f0-9]{64}$ && $receipt_name == "$base" ]]
+          (cd signed_apk && tr -d '\r' < "$base.sha256" | sha256sum -c -)
+          printf '%s\n' "OLD_APK=$art/old.apk" "NEW_APK=$GITHUB_WORKSPACE/$apk" "NEW_SHA=$sha" "NEW_VERSION=$version" "BASELINE_DIR=$art/baseline" >> "$GITHUB_ENV"
+          python3 tools/android_stable_v5_ui_fixture.py generate "$art/png"
+          printf '%s\n' "LIVE_SHA=$(sha256sum < "$art/png/live.png" | cut -d' ' -f1)" "HISTORY_SHA=$(sha256sum < "$art/png/historical.png" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+          echo "candidate_source=$GITHUB_SHA same_run_signed_apk_sha=$sha api=${{ matrix.api }} old_asset=787046779" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build checked-out host readback oracle
+        run: |
+          set -euo pipefail
+          cd native/gridtimer_native
+          cargo fetch --locked
+          cargo test --locked --offline -p android_history_fixture --features device-readback
+          cargo build --release --locked --offline -p android_history_fixture --features device-readback
+          bin="$PWD/target/release/android_history_fixture"; test -x "$bin"
+          echo "CANDIDATE_COMPARE=$bin" >> "$GITHUB_ENV"
+      - name: Enable CI accelerator and provision exact system image
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -e /dev/kvm
+          bash tools/install_android_storage_test_image.sh '${{ matrix.api }}'
+      - name: Seed stable through old UI, overlay install, check two cold launches
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 16G
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: |
+            bash tools/android_stable_v5_ui_ci.sh '${{ matrix.api }}'
+      - name: Report verified stages only
+        if: success()
+        run: |
+          set -euo pipefail
+          for mark in installed opened; do grep -F "stable_v5_data_checkpoint=$mark " "$ART/witness.log" >/dev/null; done
+          test "$(grep -c '^stable_v5_data_checkpoint=opened ' "$ART/witness.log")" -eq 2
+          grep '^stable_v5_data_checkpoint=' "$ART/witness.log" >> "$GITHUB_STEP_SUMMARY"

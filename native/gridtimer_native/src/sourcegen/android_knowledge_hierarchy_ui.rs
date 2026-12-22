@@ -2276,7 +2276,6 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val viewport = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicReference<LayoutCoordinates?>(null) }
     val handleBounds = remember(workspace, parentId) { mutableMapOf<String, Rect>() }
     val normalIds = remember(directoryScope, savedIds) { knowledgeDirectoryOrderedIds(directoryScope, savedIds) }
-    val draggableIds = remember(directoryScope) { directoryScope.items.filter { it.canDrag }.mapTo(hashSetOf()) { it.id } }
     val displayedIds = pendingIds ?: previewIds ?: normalIds
     // Admission rejects both active dragging and pending saves, so only
     // the normal order is needed here; do not compare preview Lists in State.
@@ -2588,7 +2587,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                 val child = index.nodes[id]
                 if (child != null) {
                     val placeholder = dragging?.session?.draggedId == id
-                    val handleSlot = directoryScope.canReorder && displayedIds.size > 1 && id in draggableIds
+                    val handleSlot = directoryScope.hasVisibleDragHandle(index, child, displayedIds.size)
                     val draggable = canSort && handleSlot
                     DisposableEffect(id, handleBounds, draggable) { onDispose { handleBounds.remove(id) } }
                     var rowModifier: Modifier = if (dragging != null || pendingIds != null) Modifier.animateItem(
