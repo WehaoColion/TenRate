@@ -2,6 +2,8 @@
 """Disposable CI instrumentation only. No app-private writes or fixture database seeding."""
 import hashlib, os, pathlib, re, struct, subprocess, sys, time, uuid, xml.etree.ElementTree as ET, zlib
 
+from stable_v5_gallery_index import image_index
+
 PKG = "com.ofairyo.gridtimer"
 OLD = "9f568b28e69b95ef3176b2dfef0d97f5127b1069c8fe07b1a5412587089134a3"
 PAST, LIVE = "StableV5ArchiveSample", "StableV5LiveSample"
@@ -25,6 +27,9 @@ def guard():
     if sh("getprop","ro.build.version.sdk") not in ("35","36") or (sh("getprop","ro.boot.qemu")!="1" and sh("getprop","ro.kernel.qemu")!="1") or sh("id","-u")!="0": raise ValueError("wrong device or uid")
     s=sh("pm","path",PKG)
     if not re.fullmatch(r"package:/data/app/[A-Za-z0-9_=/~.+-]+/base\.apk",s) or sh("sha256sum",s[8:]).split()[0]!=OLD: raise ValueError("not official v3.0.2.14 APK")
+class FreshUIUnavailable(RuntimeError):
+    """Only bounded transient hierarchy failures; never wrong ACK, transport or root."""
+
 class TransientDump(Exception):
     pass
 
@@ -72,7 +77,7 @@ def fresh_root(until=None):
             last = type(err).__name__ + (": "+str(err) if isinstance(err, TransientDump) else "")
             if attempt < 3:
                 time.sleep(min(.35, max(0, until-time.monotonic())))
-    raise RuntimeError("no fresh UI hierarchy within retry budget: "+last)
+    raise FreshUIUnavailable("no fresh UI hierarchy within retry budget: "+last)
 
 def tree(until=None):
     return list(fresh_root(until).iter("node"))
@@ -84,11 +89,20 @@ def rect(n):
     return None
 def wait_nodes(pred, sec=30):
     until=time.monotonic()+sec
+    last = None
     while time.monotonic()<until:
-        ns=[x for x in tree(until) if rect(x) and pred(x)]
-        if ns: return ns
-        time.sleep(.6)
-    raise RuntimeError("expected UI control unavailable")
+        try:
+            ns=[x for x in tree(until) if rect(x) and pred(x)]
+        except FreshUIUnavailable as ex:
+            # A transient inner fresh-read budget can end before the original control
+            # deadline. Never retry a transport error or validate a late/stale XML.
+            last = ex
+        else:
+            if ns and time.monotonic()<until: return ns
+            last = None
+        time.sleep(min(.6, max(0, until-time.monotonic())))
+    raise RuntimeError("expected UI control unavailable") from last
+
 def exact(n,*names):
     return n.get("text") in names or n.get("content-desc") in names
 def tap(n): sh("input","tap",*rect(n)); time.sleep(.6)
@@ -98,11 +112,43 @@ def hit(*names,package=PKG):
     tap(ns[0])
 def visible(*names):
     return wait_nodes(lambda n:n.get("package")==PKG and exact(n,*names))
+def await_gallery_index(expected, seconds=60):
+    # Old APK fixture preparation only, not an app performance gate. The broadcast
+    # acknowledges delivery, not completion of indexing or the provider's URI bytes.
+    # A repeated file path may temporarily still identify the previous generation.
+    until=time.monotonic()+seconds
+    attempts=0
+    def run(*args):
+        remain=until-time.monotonic()
+        if remain<=0: raise TimeoutError("media readiness deadline")
+        return subprocess.check_output(
+            ["adb","-s",os.environ["ANDROID_SERIAL"],*args],
+            timeout=min(8,remain), stderr=subprocess.DEVNULL)
+    last="unobserved"
+    while time.monotonic()<until:
+        attempts+=1
+        try: rows=image_index(expected,run)
+        except (TimeoutError, subprocess.TimeoutExpired):
+            last="query-timeout"
+        else:
+            if len(rows)>1:
+                raise ValueError("ambiguous dedicated MediaStore witness")
+            if rows and rows[0]["mime"]!="image/png":
+                raise ValueError("wrong dedicated MediaStore MIME")
+            if rows and rows[0].get("matches_expected") is True and time.monotonic()<until:
+                print("old_v5_gallery_ready=true source_sha256="+expected+
+                      " attempts="+str(attempts), flush=True)
+                return
+            last="no-row" if not rows else "stale-bytes"
+        time.sleep(min(.6,max(0,until-time.monotonic())))
+    raise RuntimeError("MediaStore URI did not expose expected PNG within preparation budget: "+last)
+
+
 def stage(file):
     adb("push",file,IMAGE)
     if sh("sha256sum",IMAGE).split()[0]!=hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest(): raise ValueError("staged gallery hash mismatch")
     sh("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+IMAGE)
-    time.sleep(2)
+    await_gallery_index(hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest())
 def thumbnail(n):
     pkg=n.get("package","")
     return (pkg in ("com.android.providers.media.module","com.google.android.providers.media.module","com.android.providers.media","com.google.android.photopicker","com.android.photopicker")) and n.get("resource-id","").rsplit("/",1)[-1] in ("icon_thumbnail","media_thumbnail","thumbnail")

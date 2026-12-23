@@ -6,13 +6,13 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
 import android_stable_v5_ui_fixture as ui
+from stable_v5_gallery_index import image_index as gallery_index
 
 def binary_adb(*args):
     return subprocess.check_output(
@@ -35,28 +35,7 @@ def public_shape(root):
     return [list(k)+[v] for k,v in sorted(counts.items())]
 
 def image_index(expected):
-    # The WHERE expression is one *remote shell* argument. Never enumerate other media.
-    col="relative_path='Pictures/TenRateStableWitness/' AND _display_name='witness.png'"
-    reply=binary_adb("shell","content","query","--user","0","--uri",
-        "content://media/external/images/media","--projection","_id:_size:mime_type",
-        "--where",shlex.quote(col)).decode(errors="strict").strip()
-    rows=[]
-    if reply not in ("No result found.", "No result found"):
-        for line in reply.splitlines():
-            m=re.fullmatch(r"Row:\s*\d+\s+_id=(\d+),\s*_size=(\d+),\s*mime_type=([\w.+/-]+)",line.strip())
-            if m is None: raise ValueError("unexpected MediaStore result (not a zero-row observation)")
-            oid,size,mime=m.groups()
-            if int(size)>8192: raise ValueError("unexpected synthetic image size")
-            rows.append({"id":int(oid),"size":int(size),"mime":mime})
-        if not rows: raise ValueError("empty response without zero-row receipt")
-    # Read the MediaStore URI bytes (not just the local file on the shell path).
-    if len(rows)==1:
-        r=rows[0]
-        data=binary_adb("exec-out","content","read","--user","0","--uri",
-                        "content://media/external/images/media/"+str(r["id"]))
-        r["sha256"]=hashlib.sha256(data).hexdigest()
-        r["matches_expected"]=(len(data)==r["size"] and r["sha256"]==expected)
-    return rows
+    return gallery_index(expected, binary_adb)
 
 def png_info(data):
     if (len(data)<45 or not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") or

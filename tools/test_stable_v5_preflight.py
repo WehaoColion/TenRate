@@ -119,4 +119,85 @@ class Receipts(unittest.TestCase):
             with self.assertRaises(ValueError): obs(f.PAST,"thumbnail-found")
             capture.assert_not_called()
 
+
+class MockClock:
+    def __init__(self): self.now=0.
+    def monotonic(self): return self.now
+    def sleep(self,d): self.now+=max(d,.001)
+
+
+class ProviderAndWaitReplay(unittest.TestCase):
+    digest=hashlib.sha256(f.png(0)).hexdigest()
+    ok={"id":12,"mime":"image/png","size":99,"matches_expected":True}
+    def simulate(self,replies,seconds=4):
+        clock=MockClock()
+        with patch.object(f,"time",clock),patch.object(f,"image_index",side_effect=replies) as idx:
+            f.await_gallery_index(self.digest,seconds)
+        return [c.args[0] for c in idx.call_args_list]
+    def test_late_index_then_exact_bytes(self):
+        self.assertEqual(self.simulate([[],[],[self.ok]]),[self.digest]*3)
+    def test_stale_previous_generation_never_satisfies(self):
+        stale=dict(self.ok,matches_expected=False)
+        self.assertEqual(self.simulate([[stale],[],[self.ok]]),[self.digest]*3)
+    def test_duplicate_or_wrong_mime_fail_closed(self):
+        for rows in [[self.ok,self.ok],[dict(self.ok,mime="text/plain")]]:
+            with self.assertRaises(ValueError): self.simulate([rows])
+    def test_provider_malformed_or_transport_failure_is_fatal(self):
+        for ex in [ValueError("unrecognized"),OSError("offline")]:
+            with self.assertRaises(type(ex)): self.simulate([ex])
+    def test_timeout_is_bounded_and_not_positive(self):
+        with self.assertRaisesRegex(RuntimeError,"query-timeout"):
+            self.simulate([TimeoutExpired("adb",.5)]*12,seconds=2)
+    def test_late_provider_receipt_is_not_accepted(self):
+        clock=MockClock()
+        def late(expected,call): clock.now+=3;return [self.ok]
+        with patch.object(f,"time",clock),patch.object(f,"image_index",side_effect=late):
+            with self.assertRaises(RuntimeError): f.await_gallery_index(self.digest,2)
+    def test_stage_hash_reference_and_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); f.create(root/"png"); path=root/"png"/"live.png"
+            dig=hashlib.sha256(path.read_bytes()).hexdigest(); calls=[]
+            def sh(*args):
+                calls.append(args[0]);return dig+"  witness.png" if args[0]=="sha256sum" else ""
+            with patch.object(f,"adb",side_effect=lambda *a:calls.append(a[0])),patch.object(f,"sh",side_effect=sh),patch.object(f,"await_gallery_index",side_effect=lambda h:calls.append(h)):
+                f.stage(path)
+            self.assertEqual(calls,["push","sha256sum","am",dig])
+    def test_inner_transient_budget_respects_one_outer_deadline(self):
+        clock=MockClock();deads=[]
+        node=next(ET.fromstring(XML).iter("node"))
+        def tree(dead):
+            deads.append(dead)
+            if len(deads)==1:
+                clock.now+=18
+                raise f.FreshUIUnavailable("temporarily idle")
+            return [node]
+        with patch.object(f,"time",clock),patch.object(f,"tree",side_effect=tree):
+            self.assertEqual(f.wait_nodes(f.thumbnail,30),[node])
+        self.assertEqual(deads,[30,30])
+    def test_expired_late_hierarchy_not_accepted(self):
+        clock=MockClock(); node=next(ET.fromstring(XML).iter("node"))
+        def tree(dead): clock.now=dead;return [node]
+        with patch.object(f,"time",clock),patch.object(f,"tree",side_effect=tree):
+            with self.assertRaisesRegex(RuntimeError,"expected UI control unavailable"):
+                f.wait_nodes(f.thumbnail,30)
+    def test_wrong_ui_ack_remains_fatal_not_transient(self):
+        with patch.object(f,"tree",side_effect=RuntimeError("incorrect dump ack")) as get:
+            with self.assertRaisesRegex(RuntimeError,"incorrect dump ack"):
+                f.wait_nodes(f.thumbnail,30)
+            self.assertEqual(get.call_count,1)
+    def test_actual_scoped_uri_integrity_and_replacement_replay(self):
+        hist,live=f.png(0),f.png(1)
+        seq=iter([b"No result found.",("Row: 0 _id=18, _size=%d, mime_type=image/png"%len(hist)).encode(),hist,("Row: 0 _id=18, _size=%d, mime_type=image/png"%len(live)).encode(),live])
+        cmds=[]
+        def adb(args,**k):
+            cmds.append(args)
+            self.assertLessEqual(k["timeout"],8)
+            return next(seq)
+        clock=MockClock()
+        with patch.object(f,"time",clock),patch.dict("os.environ",{"ANDROID_SERIAL":"emulator-5554"}),patch.object(f.subprocess,"check_output",side_effect=adb):
+            f.await_gallery_index(hashlib.sha256(live).hexdigest(),8)
+        self.assertEqual([c[5] for c in cmds], ["query","query","read","query","read"])
+        self.assertTrue(all(c[-1]=="content://media/external/images/media/18" for c in cmds if c[5]=="read"))
+        self.assertTrue(all(shlex.split(c[-1])==["relative_path='Pictures/TenRateStableWitness/' AND _display_name='witness.png'"] for c in cmds if c[5]=="query"))
+
 if __name__=="__main__": unittest.main()

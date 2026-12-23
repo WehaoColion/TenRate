@@ -99,6 +99,7 @@ upgrade|open-check|check)
   if [[ $1 == upgrade ]]; then
     phase=installed
   elif [[ $1 == open-check ]]; then
+    stopped  # This must be a cold launch, not a surviving activity.
     component=$(shd cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tail -n1)
     [[ $component == "$pkg/"* && $component =~ ^[A-Za-z0-9_./$]+$ ]]
     output=$(shd am start -W -n "$component")
@@ -112,6 +113,9 @@ upgrade|open-check|check)
       sleep 1
     done
     (( ready==1 ))
+    # The shell is resumed before the repository restores old data. Observe the live
+    # old note in the real candidate UI before force-stop; never edit or seed it.
+    timeout -k 5 150 python3 tools/stable_v5_open_ready.py
   fi
   ad shell am force-stop "$pkg"; copy_stopped "$tmp/current"
   cp -a "$BASELINE_DIR/frozen" "$tmp/base"; compare "$tmp/base" "$tmp/current" "$phase"

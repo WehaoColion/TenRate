@@ -1,3 +1,4 @@
+// Build the portable sparse guard before filling its newly created history table.
 // v3.0.2.114 - Build a sparse schema rejection index for new migrations; retain existing full indexes.
 // v3.0.2.112 - Reject a known future history column before streaming payloads; never grant a receipt.
 // v3.0.2.78 - Keep late rejected-history evidence in a bounded restart preflight after burst saves.
@@ -103,12 +104,17 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 "        if (oldVersion < 5) createHistoryEncodingSchema(database)\n        if (oldVersion < 9) {\n            createHistoryGuardIndexes(database)\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_schema_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_digest_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_envelope_guard\")\n        }\n        if (oldVersion < 11) NativeSnapshotVerifier.installHistoryChunkSchema(database)")?;
             replace(&mut source, "    private fun createHistoryEncodingSchema(database: SQLiteDatabase) {",
                 &format!("{}\n    private fun createHistoryEncodingSchema(database: SQLiteDatabase) {{", HISTORY_GUARD_INDEXES.replace("__HISTORY_GUARD_FLAGS__", HISTORY_GUARD_FLAGS).replace("__HISTORY_SCHEMA_COLUMNS__", HISTORY_SCHEMA_COLUMNS).replace("__HISTORY_SCHEMA_PREDICATE__", HISTORY_SCHEMA_PREDICATE).replace("__HISTORY_SCHEMA_FLOOR__", &HISTORY_SCHEMA_FLOOR.to_string())))?;
-            // The attached export and the active database use one index definition.
-            // Otherwise a restored v8 database could skip onUpgrade and fail INDEXED BY.
+            // The portable destination is *new* and the copy is transactional. Build the
+            // sparse schema guard while its history is empty and let SQLite maintain it
+            // on INSERT. Appending it after materialization rereads every wide row.
+            // This does NOT allow a pre-existing legacy database to skip its mandatory scan.
+            let portable_encoding_column = r#"                database.execSQL("ALTER TABLE app_state_backup.snapshot_history ADD COLUMN storage_encoding INTEGER NOT NULL DEFAULT 0")"#;
+            replace(&mut source, portable_encoding_column, &format!(
+                "{portable_encoding_column}\n                database.execSQL(historySchemaGuardIndexSql(\"app_state_backup.\"))"
+            ))?;
             replace(&mut source,
                 "                database.execSQL(\"PRAGMA app_state_backup.user_version=$DATABASE_VERSION\")",
-                r####"                database.execSQL(historySchemaGuardIndexSql("app_state_backup."))
-                // The portable copy contains only v10 raw and single-row encodings.
+                r####"                // The portable copy contains only v10 raw and single-row encodings.
                 database.execSQL("PRAGMA app_state_backup.user_version=10")"####)?;
             // Saves may bypass a legacy row's body, but must NEVER prune
             // unauthenticated history before an explicit recovery/verification.
@@ -224,11 +230,12 @@ const HISTORY_GUARD_INDEXES: &str = r####"    // Bit 0: missing digest. Bit 1: u
         // sorts/inserts exceptional schema values. Existing full guards remain
         // intact. The optional payload-header guard is built only when empty.
         database.execSQL(historySchemaGuardIndexSql())
+        val schemaDone = android.os.SystemClock.elapsedRealtime()
         val empty = database.rawQuery("SELECT 1 FROM $HISTORY_TABLE LIMIT 1", null)
             .use { !it.moveToFirst() }
         if (empty && !hasHistoryHeaderGuard(database)) database.execSQL(historyGuardIndexSql())
         android.util.Log.i("StartupLatency",
-            "historyGuard fullIndex=${hasHistoryHeaderGuard(database)} schemaIndex=true")
+            "historyGuard fullIndex=${hasHistoryHeaderGuard(database)} schemaIndex=true schemaDdlMs=${schemaDone - started} optionalCheckMs=${android.os.SystemClock.elapsedRealtime() - schemaDone}")
         android.util.Log.i("StartupLatency", "historyGuard phase=header elapsedMs=${android.os.SystemClock.elapsedRealtime() - started}")
     }
 
@@ -864,6 +871,37 @@ mod generated_preflight_diagnostics_tests {
         assert_eq!(ids(), (268..=299).rev().collect::<Vec<_>>());
         db.execute("UPDATE snapshot_history SET sha256='valid' WHERE id>=268", []).unwrap();
         assert_eq!(ids(), (236..=267).rev().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn portable_guard_before_copy_preserves_rows_and_legacy_query_results() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE original(id INTEGER PRIMARY KEY, workspace_key TEXT, schema_version INTEGER, data BLOB, encoding INTEGER);
+            INSERT INTO original VALUES (1,'guest',15,x'0001ff',0),(2,'guest',16,x'ff0000',1),
+              (3,'guest',NULL,x'0000',0),(4,'other',4294967311,x'ff00ee',2);
+            ATTACH DATABASE ':memory:' AS early; ATTACH DATABASE ':memory:' AS late;").unwrap();
+        for (schema, early) in [("early", true), ("late", false)] {
+            db.execute_batch(&format!("BEGIN; CREATE TABLE {schema}.snapshot_history(id INTEGER PRIMARY KEY,workspace_key TEXT,schema_version INTEGER,data BLOB,encoding INTEGER);")).unwrap();
+            let ddl = format!("CREATE INDEX {schema}.snapshot_history_schema_v9 ON snapshot_history({HISTORY_SCHEMA_COLUMNS}) WHERE {HISTORY_SCHEMA_PREDICATE};");
+            if early { db.execute_batch(&ddl).unwrap(); }
+            db.execute_batch(&format!("INSERT INTO {schema}.snapshot_history SELECT * FROM original;
+                UPDATE {schema}.snapshot_history SET data=x'fa0077', encoding=1 WHERE id=4;")).unwrap();
+            if !early { db.execute_batch(&ddl).unwrap(); }
+            db.execute_batch("COMMIT").unwrap();
+            let forced = format!("SELECT id FROM {schema}.snapshot_history INDEXED BY snapshot_history_schema_v9 WHERE {HISTORY_SCHEMA_PREDICATE} ORDER BY id");
+            let ids = || db.prepare(&forced).unwrap().query_map([], |row| row.get::<_,i64>(0)).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+            assert_eq!(ids(), [2,3,4]);
+            let integrity: String = db.query_row(&format!("PRAGMA {schema}.integrity_check"), [], |row| row.get(0)).unwrap();
+            assert_eq!(integrity, "ok");
+            db.execute_batch(&format!("BEGIN; UPDATE {schema}.snapshot_history SET schema_version=15 WHERE id=2;")).unwrap();
+            assert_eq!(ids(), [3,4]);
+            db.execute_batch("ROLLBACK").unwrap();
+            assert_eq!(ids(), [2,3,4]);
+        }
+        for (a,b) in [("early","late"),("late","early")] {
+            let sql = format!("SELECT COUNT(*) FROM (SELECT * FROM {a}.snapshot_history EXCEPT SELECT * FROM {b}.snapshot_history)");
+            assert_eq!(db.query_row(&sql, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        }
     }
 
     #[test]

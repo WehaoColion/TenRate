@@ -210,6 +210,32 @@ mod tests {
         assert!(render(SCREEN, &out).is_err());
     }
 
+
+    #[test]
+    fn gallery_png_is_streamed_without_a_share_file_and_rolls_back_only_its_pending_row() {
+        let ui = actual("com/ofairyo/gridtimer/ui/NoteMediaUi.kt");
+        let (_, export) = ui.split_once("internal suspend fun exportNoteAsImage(").unwrap();
+        let (export, _) = export.split_once("internal fun toggleChecklistCompletion(").unwrap();
+        let (share, save) = export.split_once("        } else {\n            renderNoteImage(").unwrap();
+        assert!(share.contains("check(outputFile.createNewFile())"));
+        assert!(share.contains("shareFileWithChooser(context, renderFile,"));
+        assert!(share.contains("note_share_${System.currentTimeMillis()}${suffix}.png"));
+        assert!(save.contains("writeGalleryImage(context, note.displayTitle(), \"image/png\")"));
+        assert!(save.contains("check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))"));
+        assert!(!save.contains("shareDirectory") && !save.contains("renderFile"));
+        let (_, put) = ui.split_once("private fun writeGalleryImage(").unwrap();
+        let (put, _) = put.split_once("private fun buildGalleryDisplayName(").unwrap();
+        let mut cursor = put;
+        for needle in ["IS_PENDING, 1", "val uri = resolver.insert(", "openOutputStream(uri)?.use(writeBytes)",
+                       "IS_PENDING, 0", "resolver.update(uri, values, null, null) == 1",
+                       "catch (failure: Throwable)", "resolver.delete(uri, \"${MediaStore.Images.Media.IS_PENDING} = ?\", arrayOf(\"1\"))",
+                       "throw failure"] {
+            cursor = cursor.split_once(needle).unwrap_or_else(|| panic!("missing {needle}")).1;
+        }
+        let (render, _) = ui.split_once("private fun decodeBitmap(").unwrap();
+        assert!(render.contains("writeImage(bitmap)\n    } finally {\n        bitmap.recycle()"));
+    }
+
     #[test]
     fn pcm_releases_before_dispatcher_switch_and_preserves_cancellation() {
         let out = render(TRANSCRIBER, actual(TRANSCRIBER)).unwrap();

@@ -37847,15 +37847,19 @@ private fun TimerTile(
             )
         )
     }
-    val footerLabel = timerSlotFooterLabel(
-        note = slot.note,
-        isRunning = isRunning,
-        isOnBreak = isOnBreak,
-        canArchive = canArchive,
-        sessionCount = sessionCount,
-        todayDuration = todayDuration,
-        isBlankSlate = isBlankSlate
-    )
+    // The footer depends on the immutable slot snapshot and the two session totals.
+    // Keep a single result for this composition; disposal releases it with the tile.
+    val footerLabel = remember(slot, sessionCount, todayDuration) {
+        timerSlotFooterLabel(
+            note = slot.note,
+            isRunning = isRunning,
+            isOnBreak = isOnBreak,
+            canArchive = canArchive,
+            sessionCount = sessionCount,
+            todayDuration = todayDuration,
+            isBlankSlate = isBlankSlate
+        )
+    }
     val borderColor by animateColorAsState(
         targetValue = if (isRunning) {
             categoryAccent.copy(alpha = 0.30f)
@@ -49130,11 +49134,30 @@ internal suspend fun exportNoteAsImage(
     shareAfterExport: Boolean
 ) {
     runCatching {
-        val renderFile = renderNoteToShareImage(context, workspaceKey, note, folder)
         if (shareAfterExport) {
+            val renderFile = renderNoteImage(context, workspaceKey, note, folder) { bitmap ->
+                // Only a chooser needs a FileProvider file. Reserve a fresh path so concurrent
+                // exports never overwrite an image still readable through a previous URI grant.
+                val shareDir = NoteMediaStore.shareDirectory(context)
+                val suffix = java.util.UUID.randomUUID().leastSignificantBits and Long.MAX_VALUE
+                val outputFile = shareDir.resolve("note_share_${System.currentTimeMillis()}${suffix}.png")
+                check(outputFile.createNewFile())
+                try {
+                    outputFile.outputStream().use { output -> check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) }
+                    outputFile
+                } catch (failure: Throwable) {
+                    // This fresh, unpublished file has never left our process.
+                    outputFile.delete()
+                    throw failure
+                }
+            }
             shareFileWithChooser(context, renderFile, "image/png", "分享长图")
         } else {
-            saveImageFileToGallery(context, renderFile, note.displayTitle(), "image/png")
+            renderNoteImage(context, workspaceKey, note, folder) { bitmap ->
+                writeGalleryImage(context, note.displayTitle(), "image/png") { output ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+                }
+            }
             Toast.makeText(context, "长图已保存到相册", Toast.LENGTH_SHORT).show()
         }
     }.onFailure {
@@ -49203,12 +49226,13 @@ private fun mutateSelectedLines(
     return TextMutation(updated, blockStart, blockStart + transformed.length)
 }
 
-private suspend fun renderNoteToShareImage(
+private suspend fun <T> renderNoteImage(
     context: Context,
     workspaceKey: String,
     note: NoteEntry,
-    folder: NoteFolder?
-): File = withContext(Dispatchers.IO) {
+    folder: NoteFolder?,
+    writeImage: (Bitmap) -> T
+): T = withContext(Dispatchers.IO) {
     val width = 1242
     val padding = 84
     val contentWidth = width - padding * 2
@@ -49293,11 +49317,12 @@ private suspend fun renderNoteToShareImage(
     footerLayout.draw(canvas)
     canvas.restore()
 
-    val outputFile = NoteMediaStore.shareDirectory(context).resolve("note_share_${System.currentTimeMillis()}.png")
-    outputFile.outputStream().use { output -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, output) }
-    bitmap.recycle()
-    decodedAttachments.forEach { (_, attachmentBitmap) -> attachmentBitmap.recycle() }
-    outputFile
+    try {
+        writeImage(bitmap)
+    } finally {
+        bitmap.recycle()
+        decodedAttachments.forEach { (_, attachmentBitmap) -> attachmentBitmap.recycle() }
+    }
 }
 
 private fun decodeBitmap(file: File, maxDimension: Int): Bitmap? {
@@ -49324,6 +49349,18 @@ private suspend fun saveImageFileToGallery(
     displayName: String,
     mimeType: String
 ) = withContext(Dispatchers.IO) {
+    writeGalleryImage(context, displayName, mimeType) { output ->
+        sourceFile.inputStream().use { input -> input.copyTo(output) }
+    }
+}
+
+// Called on Dispatchers.IO. Android owns the destination; no second private PNG is needed.
+private fun writeGalleryImage(
+    context: Context,
+    displayName: String,
+    mimeType: String,
+    writeBytes: (java.io.OutputStream) -> Unit
+) {
     val resolver = context.contentResolver
     val safeDisplayName = buildGalleryDisplayName(displayName, mimeType)
     val values = ContentValues().apply {
@@ -49335,13 +49372,20 @@ private suspend fun saveImageFileToGallery(
         }
     }
     val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("无法创建保存目标。")
-    resolver.openOutputStream(uri)?.use { output ->
-        sourceFile.inputStream().use { input -> input.copyTo(output) }
-    } ?: error("无法打开保存目标。")
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        values.clear()
-        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
+    try {
+        resolver.openOutputStream(uri)?.use(writeBytes) ?: error("无法打开保存目标。")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            check(resolver.update(uri, values, null, null) == 1)
+        }
+    } catch (failure: Throwable) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Roll back only this attempt's freshly inserted, still-pending row.
+            // A successful or uncertain publish must never remove an already visible photo.
+            runCatching { resolver.delete(uri, "${MediaStore.Images.Media.IS_PENDING} = ?", arrayOf("1")) }
+        }
+        throw failure
     }
 }
 
@@ -61716,6 +61760,25 @@ mod tests {
         ] {
             assert!(tile.contains(required), "{required}");
         }
+    }
+
+    #[test]
+    fn timer_tile_keeps_footer_formatting_inside_its_snapshot_cache() {
+        let screen = source("com/ofairyo/gridtimer/ui/GridTimerScreen.kt");
+        let tile = screen.split_once("private fun TimerTile(\n").unwrap().1
+            .split_once("private fun TimerTileBodyText(\n").unwrap().0;
+        assert_eq!(tile.matches("timerSlotFooterLabel(").count(), 1);
+        let footer = tile.split_once("val footerLabel = remember(slot, sessionCount, todayDuration) {\n").unwrap().1
+            .split_once("\n    }\n").unwrap().0;
+        let arguments: Vec<_> = footer.lines().map(str::trim).collect();
+        assert_eq!(arguments, ["timerSlotFooterLabel(", "note = slot.note,", "isRunning = isRunning,",
+            "isOnBreak = isOnBreak,", "canArchive = canArchive,", "sessionCount = sessionCount,",
+            "todayDuration = todayDuration,", "isBlankSlate = isBlankSlate", ")"]);
+        assert!(tile.contains("val isRunning = slot.runningSinceEpochMillis != null"));
+        assert!(tile.contains("val isOnBreak = slot.isOnMicroBreak()"));
+        assert!(tile.contains("val isBlankSlate = remember(slot) { slot.isBlankSlate() }"));
+        assert!(tile.contains("val canArchive = !isRunning && !isBlankSlate"));
+        assert!(tile.contains("text = footerLabel,"));
     }
 
     #[test]

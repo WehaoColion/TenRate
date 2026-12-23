@@ -25,15 +25,35 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       APK_RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
     steps:
-      - name: Verify and publish the existing signed APK
+      - name: Ensure Android Build Tools 36.0.0
         shell: bash
         run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          [[ -n "$sdk" && -d "$sdk" ]] || { echo 'Android SDK not found' >&2; exit 1; }
+          bt="$sdk/build-tools/36.0.0"
+          ready() {
+            [[ -x "$bt/apksigner" && -x "$bt/aapt2" && -f "$bt/source.properties" ]] &&
+              grep -Eq '^Pkg\.Revision[[:space:]]*=[[:space:]]*36\.0\.0[[:space:]]*$' "$bt/source.properties"
+          }
+          if ! ready; then
+            manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            [[ -x "$manager" ]] || { echo 'Official Android SDK Manager not found' >&2; exit 1; }
+            # Only install the pinned package from the stable Android SDK channel.
+            # A new license prompt must not be accepted implicitly.
+            timeout 180s env -u GH_TOKEN -u GITHUB_TOKEN "$manager" "--sdk_root=$sdk" --channel=0 'build-tools;36.0.0' </dev/null
+          fi
+          ready || { echo 'Pinned Android Build Tools unavailable' >&2; exit 1; }
+      - name: Verify and publish the existing signed APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, re, subprocess
+          import base64, hashlib, json, os, pathlib, re, subprocess
 
           def gh(*args, check=True):
               result = subprocess.run(['gh', *args], capture_output=True, text=True)
@@ -117,9 +137,96 @@ jobs:
                       'Compile Windows client', 'Launch real Windows GUI and inspect captures',
                       'Test Windows client', 'Test shared core')}
 
+          def verify_apk_identity(apk, version, commit):
+              # Verify the actual download independently of the name of the build job.
+              gradle = api(f'contents/app/build.gradle?ref={commit}')
+              source = base64.b64decode(gradle['content']).decode('utf-8')
+              codes = re.findall(r'^\s*versionCode\s+(\d+)\s*$', source, re.MULTILINE)
+              names = re.findall(r"^\s*versionName\s+'([^']+)'\s*$", source, re.MULTILINE)
+              if len(codes) != 1 or names != [version]:
+                  raise SystemExit('Filename does not match the checked-out release version')
+              sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
+              if not sdk:
+                  raise SystemExit('Android SDK unavailable; refusing unverified publication')
+              builds = pathlib.Path(sdk) / 'build-tools' / '36.0.0'
+              def checked(tool, *args):
+                  result = subprocess.run([str(builds / tool), *args], capture_output=True, text=True)
+                  if result.returncode:
+                      raise SystemExit(f'{tool} verification failed')
+                  return result.stdout
+              certs = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]{64})\s*$',
+                                 checked('apksigner', 'verify', '--verbose', '--print-certs', str(apk)), re.MULTILINE)
+              if certs != ['4ac7b86a600bbb3215a6187018c1442efcf3ffb25cdbeea0082cab81ef4d605f']:
+                  raise SystemExit('Downloaded APK does not have the original single signer')
+              packages = re.findall(r'^package: (.+)$', checked('aapt2', 'dump', 'badging', str(apk)), re.MULTILINE)
+              if len(packages) != 1:
+                  raise SystemExit('Missing or ambiguous package identity')
+              for key, wanted in [('name', 'com.ofairyo.gridtimer'), ('versionName', version), ('versionCode', codes[0])]:
+                  if re.findall(r"(?:^|\s)" + key + r"='([^']*)'", packages[0]) != [wanted]:
+                      raise SystemExit(f'Wrong APK manifest field: {key}')
+
+          def release_target(tag, commit):
+              ref = gh('api', f'repos/{repo}/git/ref/tags/{tag}', check=False)
+              if ref.returncode:
+                  if '404' not in ref.stderr:
+                      raise SystemExit(ref.stderr or 'Cannot confirm version tag')
+                  return False
+              target = json.loads(ref.stdout)['object']
+              for _ in range(8):
+                  if target.get('type') != 'tag':
+                      break
+                  target = api(f'git/tags/{target["sha"]}')['object']
+              if target.get('type') != 'commit' or target.get('sha') != commit:
+                  raise SystemExit('Existing version tag points at a different commit')
+              return True
+
+          def find_release(tag):
+              result = gh('api', f'repos/{repo}/releases/tags/{tag}', check=False)
+              if result.returncode == 0:
+                  return json.loads(result.stdout)
+              if '404' not in result.stderr:
+                  raise SystemExit(result.stderr or 'Cannot resolve version release')
+              # A release can still be a draft before its tag exists. Do not create a
+              # second draft just because retrieval by tag returned not found.
+              found = []
+              for n in range(1, 51):
+                  rows = api(f'releases?per_page=100&page={n}')
+                  if not isinstance(rows, list):
+                      raise SystemExit('Invalid release inventory')
+                  found.extend(row for row in rows if row.get('tag_name') == tag)
+                  if len(found) > 1:
+                      raise SystemExit('Multiple matching drafts; refusing to guess')
+                  if len(rows) < 100:
+                      return found[0] if found else None
+              raise SystemExit('Incomplete release inventory; refusing to create another draft')
+
+          def check_release(meta, tag, commit, has_tag, public=False):
+              if (type(meta.get('id')) is not int or meta['id'] <= 0 or meta.get('tag_name') != tag
+                      or type(meta.get('draft')) is not bool or type(meta.get('prerelease')) is not bool
+                      or meta['prerelease'] or (public and meta['draft'])
+                      or (not has_tag and (not meta['draft'] or meta.get('target_commitish') != commit))):
+                  raise SystemExit('Release is not a compatible draft or an exact stable release')
+
+          def checked_assets(route, manifest, *, complete):
+              # Use the assets endpoint, not the potentially truncated assets field on a release.
+              rows = api(route + '/assets?per_page=100')
+              seen = {}
+              if not isinstance(rows, list):
+                  raise SystemExit('Invalid release asset list')
+              for row in rows:
+                  name = row.get('name')
+                  if (name not in manifest or name in seen or row.get('state') != 'uploaded'
+                          or row.get('size') != manifest[name][0] or row.get('digest') != manifest[name][1]):
+                      raise SystemExit(f'Unexpected, unfinished or mismatched release asset: {name}')
+                  seen[name] = row
+              if complete and seen.keys() != manifest.keys():
+                  raise SystemExit('Official release must contain exactly the signed APK and its checksum')
+              return seen
+
           run = api(f'actions/runs/{run_id}')
           commit = run['head_sha']
           if (not re.fullmatch('[0-9a-f]{40}', commit)
+                  or os.environ.get('GITHUB_SHA') != commit
                   or os.environ.get('GITHUB_REF') != 'refs/heads/main'
                   or not acceptable(run, 'android-release.yml', commit)
                   or api('git/ref/heads/main')['object']['sha'] != commit):
@@ -135,58 +242,61 @@ jobs:
           if not acceptable(win, 'windows-parity.yml', commit):
               raise SystemExit('Latest main Windows regression on this commit did not succeed')
           require_jobs(win, windows_scoring_steps(commit))
-          tag_target = commit
           gh('run', 'download', run_id, '--repo', repo, '--name', 'tenrate-signed-apk', '--dir', 'package')
           apks = list(pathlib.Path('package').glob('*.apk'))
           if len(apks) != 1:
               raise SystemExit('Expected one release APK')
           apk = apks[0]
           match = re.fullmatch(r'tenfold_v(\d+(?:\.\d+){2,3})\.apk', apk.name)
-          if not match:
+          if not match or not apk.name.isascii():
               raise SystemExit('Unexpected APK filename')
           version = match.group(1)
           checksum = apk.with_name(apk.name + '.sha256')
+          entries = list(apk.parent.iterdir())
+          if ({p.name for p in entries} != {apk.name, checksum.name}
+                  or any(p.is_symlink() or not p.is_file() for p in entries)):
+              raise SystemExit('Unexpected entries in the signed APK artifact')
+          verify_apk_identity(apk, version, commit)
           digest = hashlib.sha256(apk.read_bytes()).hexdigest()
           if checksum.read_text().split() != [digest, apk.name]:
               raise SystemExit('APK checksum verification failed')
           tag = 'v' + version
-          # An orphan or prior release tag is usable only if it resolves to this exact APK commit.
-          tag_ref = gh('api', f'repos/{repo}/git/ref/tags/{tag}', check=False)
-          if tag_ref.returncode == 0:
-              target = json.loads(tag_ref.stdout)['object']
-              for _ in range(8):
-                  if target.get('type') != 'tag':
-                      break
-                  target = api(f'git/tags/{target["sha"]}')['object']
-              if target.get('type') != 'commit' or target.get('sha') != commit:
-                  raise SystemExit('Existing version tag points at a different commit')
-          elif '404' not in tag_ref.stderr:
-              raise SystemExit(tag_ref.stderr or 'Cannot confirm version tag')
-          release = gh('api', f'repos/{repo}/releases/tags/{tag}', check=False)
-          if release.returncode:
-              if '404' not in release.stderr:
-                  raise SystemExit(release.stderr)
-              notes = pathlib.Path('release_notes.md')
-              notes.write_text(f'Android {version} 正式签名 APK。\n\n构建提交：`{commit}`\n\nSHA256：`{digest}`\n\n[构建与检查记录]({run["html_url"]})\n')
-              gh('release', 'create', tag, '--repo', repo, '--target', tag_target,
-                 '--title', f'Android {version}', '--draft', '--notes-file', str(notes))
-              metadata = {'assets': []}
-          else:
-              metadata = json.loads(release.stdout)
-          names = {a['name'] for a in metadata['assets']}
-          for file in [apk, checksum]:
-              if file.name in names:
-                  gh('release', 'download', tag, '--repo', repo, '--pattern', file.name, '--dir', 'existing')
-                  if pathlib.Path('existing', file.name).read_bytes() != file.read_bytes():
-                      raise SystemExit('An existing release asset differs; refusing to overwrite it')
-              else:
-                  gh('release', 'upload', tag, str(file), '--repo', repo)
-          gh('release', 'edit', tag, '--repo', repo, '--draft=false',
-             '--prerelease=false', '--latest=true')
-          published = json.loads(gh('api', f'repos/{repo}/releases/tags/{tag}').stdout)
-          asset = next(a for a in published['assets'] if a['name'] == apk.name)
-          if asset['size'] != apk.stat().st_size:
-              raise SystemExit('Published asset size differs')
+          has_tag = release_target(tag, commit)
+          meta = find_release(tag)
+          if meta is None:
+              notes = (f'Android {version} 正式签名 APK。\n\n构建提交：`{commit}`\n\nSHA256：`{digest}`\n\n'
+                       f'[构建与检查记录]({run["html_url"]})\n')
+              # Capture the immutable release ID before writing any asset.
+              meta = json.loads(gh('api', '--method', 'POST', f'repos/{repo}/releases',
+                                   '-f', f'tag_name={tag}', '-f', f'target_commitish={commit}',
+                                   '-f', f'name=Android {version}', '-f', f'body={notes}',
+                                   '-F', 'draft=true').stdout)
+          check_release(meta, tag, commit, has_tag)
+          route = f'releases/{meta["id"]}'
+          files = [apk, checksum]
+          manifest = {p.name: (p.stat().st_size, 'sha256:' + hashlib.sha256(p.read_bytes()).hexdigest()) for p in files}
+          present = checked_assets(route, manifest, complete=not meta['draft'])
+          if meta['draft']:
+              for p in files:
+                  if p.name not in present:
+                      endpoint = f'https://uploads.github.com/repos/{repo}/{route}/assets?name={p.name}'
+                      mime = 'application/vnd.android.package-archive' if p == apk else 'text/plain'
+                      gh('api', '--method', 'POST', '-H', f'Content-Type: {mime}', '--input', str(p), endpoint)
+              # Never mutate an already public release; verify all remote bytes before flipping draft.
+              staged = api(route)
+              check_release(staged, tag, commit, release_target(tag, commit))
+              if not staged['draft'] or staged['id'] != meta['id']:
+                  raise SystemExit('Draft changed while staging')
+              checked_assets(route, manifest, complete=True)
+              if api('git/ref/heads/main')['object']['sha'] != commit:
+                  raise SystemExit('main changed while staging; refusing promotion')
+              gh('api', '--method', 'PATCH', f'repos/{repo}/{route}', '-F', 'draft=false',
+                 '-F', 'prerelease=false', '-f', 'make_latest=true')
+          published = api(f'releases/tags/{tag}')
+          if published['id'] != meta['id'] or not release_target(tag, commit):
+              raise SystemExit('Tag or release identity changed')
+          check_release(published, tag, commit, True, public=True)
+          asset = checked_assets(route, manifest, complete=True)[apk.name]
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
               summary.write(f'[{apk.name}]({asset["browser_download_url"]})\n\nSHA256: `{digest}`\n')
           print(published['html_url'])

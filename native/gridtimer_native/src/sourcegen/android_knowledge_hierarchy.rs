@@ -246,37 +246,56 @@ private fun normalizeKnowledgeHierarchy(notes: List<NoteEntry>, folders: List<No
                 (page?.get("locked") as? JsonPrimitive)?.booleanOrNull != true &&
                 (version == null || version == 1), oldFolder)
     }
-    val parents = source.mapValues { (id, node) ->
-        val parent = node.parentId
-        when {
-            parent == null -> null
-            parent == id -> { issues[id] = KnowledgeHierarchyIssue.CYCLE; null }
-            source[parent] == null -> { issues[id] = KnowledgeHierarchyIssue.MISSING_PARENT; null }
-            source.getValue(parent).note?.encryption != null -> { issues[id] = KnowledgeHierarchyIssue.INACCESSIBLE_PARENT; null }
-            else -> parent
+    // The construction map has not escaped. Keep its insertion order and retain
+    // the existing row object unless an invalid edge actually needs repairing.
+    for (entry in source.entries) {
+        val node = entry.value
+        val parent = node.parentId ?: continue
+        val issue = when {
+            parent == entry.key -> KnowledgeHierarchyIssue.CYCLE
+            parent !in source -> KnowledgeHierarchyIssue.MISSING_PARENT
+            source.getValue(parent).note?.encryption != null -> KnowledgeHierarchyIssue.INACCESSIBLE_PARENT
+            else -> null
         }
-    }.toMutableMap()
-    // Resolve cycles in linear time. Every record remains reachable; no recursion/depth limit.
-    val complete = hashSetOf<String>()
-    source.keys.forEach { start ->
-        if (start !in complete) {
-            val path = ArrayList<String>()
-            val local = HashMap<String, Int>()
-            var current: String? = start
-            while (current != null && current !in complete) {
-                val cycle = local[current]
-                if (cycle != null) {
-                    path.subList(cycle, path.size).forEach { id -> parents[id] = null; issues[id] = KnowledgeHierarchyIssue.CYCLE }
-                    break
-                }
-                local[current] = path.size; path += current
-                current = parents[current]
-            }
-            complete.addAll(path)
+        if (issue != null) {
+            issues[entry.key] = issue
+            entry.setValue(node.copy(parentId = null))
         }
     }
-    val projected = source.mapValuesTo(LinkedHashMap()) { (id, item) -> item.copy(parentId = parents[id]) }
-    return NormalizedKnowledgeProjection(projected, issues)
+
+    // A root and a direct child of a root provably cannot belong to a cycle.
+    // For deeper paths use a single iterative walk (false = active, true = done).
+    // It is linear across the graph, including a deep chain and branches entering a cycle.
+    val mark = HashMap<String, Boolean>()
+    val path = ArrayList<String>()
+    for (start in source.keys) {
+        var current = start
+        while (true) {
+            val parent = source.getValue(current).parentId ?: break
+            if (source.getValue(parent).parentId == null) break
+            val seen = mark[current]
+            if (seen == true) break
+            if (seen == false) {
+                var member = current
+                do {
+                    val row = source.getValue(member)
+                    val next = checkNotNull(row.parentId)
+                    source[member] = row.copy(parentId = null)
+                    issues[member] = KnowledgeHierarchyIssue.CYCLE
+                    member = next
+                } while (member != current)
+                break
+            }
+            mark[current] = false
+            path.add(current)
+            current = parent
+        }
+        if (path.isNotEmpty()) {
+            for (id in path) mark[id] = true
+            path.clear()
+        }
+    }
+    return NormalizedKnowledgeProjection(source, issues)
 }
 "####;
 
@@ -297,6 +316,43 @@ class KnowledgeHierarchyTest {
             })
         }, blocks = listOf(NoteBlock(id = "$id-body", text = "body of $id")))
     )
+
+    @Test fun allFourNodeParentGraphsKeepExactlyTheCycleMembersAndOrderedChildren() {
+        // Enumerate 6^4 raw graphs (four IDs, root, missing). The oracle follows
+        // each path independently; no shared marks, mutation, or depth assumptions.
+        val ids = listOf("a", "b", "c", "d")
+        val choices = listOf(null, "absent") + ids
+        repeat(1296) { code ->
+            var digits = code
+            val raw = ids.associateWith {
+                val choice = choices[digits % choices.size]
+                digits /= choices.size
+                choice
+            }
+            val notes = ids.asReversed().map { page(it, raw[it]).copy(updatedAtEpochMillis = 0L) }
+            val index = buildKnowledgeHierarchy(notes, emptyList())
+            val expected = ids.associateWith { id ->
+                val visited = hashSetOf<String>()
+                var cursor: String? = id
+                while (cursor != null && cursor in raw && visited.add(cursor)) cursor = raw[cursor]
+                when {
+                    raw[id] == "absent" -> KnowledgeHierarchyIssue.MISSING_PARENT
+                    cursor == id -> KnowledgeHierarchyIssue.CYCLE
+                    else -> null
+                }
+            }
+            assertEquals(ids, index.nodes.keys.toList())
+            for (id in ids) {
+                assertEquals(expected[id], index.issues[id])
+                assertEquals(if (expected[id] == null) raw[id] else null, index.parentOf(id))
+                assertSame(notes.single { it.id == id }, index.nodes.getValue(id).note)
+            }
+            for (parent in listOf(null) + ids) {
+                val group = ids.filter { (if (expected[it] == null) raw[it] else null) == parent }
+                assertEquals(group, index.children(parent).map { it.id })
+            }
+        }
+    }
 
     @Test fun scopedCreationIgnoresUnrelatedBrokenHierarchyWithoutDroppingOriginals() {
         val parent = page("parent")

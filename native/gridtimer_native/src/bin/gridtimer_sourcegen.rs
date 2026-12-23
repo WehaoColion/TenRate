@@ -1127,6 +1127,13 @@ mod tests {
             assert!(publish.find("check(restored.contentEquals(raw))").unwrap() < publish.find("put(\"storage_encoding\", 2)").unwrap());
             assert!(db.contains("materializeBackupHistory(database)"));
             assert!(db.contains("PRAGMA app_state_backup.user_version=10"));
+            let backup = db.split_once("private fun copyDatabaseToAttachedBackup(").unwrap().1
+                .split_once("private fun verifyBackupDatabase(").unwrap().0;
+            let guard = r#"database.execSQL(historySchemaGuardIndexSql("app_state_backup."))"#;
+            assert_eq!(backup.matches(guard).count(), 1);
+            assert!(backup.find("CREATE TABLE app_state_backup.snapshot_history").unwrap() < backup.find(guard).unwrap());
+            assert!(backup.find(guard).unwrap() < backup.find("INSERT INTO app_state_backup.snapshot_history").unwrap());
+            assert!(backup.find("materializeBackupHistory(database)").unwrap() < backup.find("PRAGMA app_state_backup.user_version=10").unwrap());
             assert!(compaction.contains("val roundTrip = database.querySnapshotRows(HISTORY_TABLE, arrayOf(\"app_data_json\")"));
             assert!(!compaction.contains("val roundTrip = database.rawQuery("));
             // Read-only quarantined-current visitor must never reserve a writer on API 35+.
