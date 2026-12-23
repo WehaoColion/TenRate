@@ -3,6 +3,7 @@
 #[allow(dead_code)]
 mod android_board_adb;
 mod android_directory_evidence;
+mod android_directory_layer_trace;
 #[allow(dead_code)]
 mod android_frame_timings;
 #[allow(dead_code)]
@@ -423,7 +424,15 @@ fn experiment(device: &Device<'_>, hosted: &Hosted, gate: &Gate, out: &Path) -> 
     })();
     let restore = guard.restore();
     match (result, restore) {
-        (Ok(table), Ok(())) => fs::write(out.join("unscored-comparison.csv"), table).map_err(|e| e.to_string()),
+        (Ok(table), Ok(())) => {
+            // Preserve the complete untraced comparison before any optional instrumentation.
+            fs::write(out.join("unscored-comparison.csv"), table).map_err(|e| e.to_string())?;
+            if let Err(e) = android_directory_layer_trace::collect(device, hosted, gate, out) {
+                let _ = fs::write(out.join("native-layer-trace-incomplete.txt"), &e);
+                eprintln!("Unscored native layer trace incomplete: {e}");
+            }
+            Ok(())
+        },
         (Err(e), Ok(())) | (Ok(_), Err(e)) => Err(e),
         (Err(e), Err(restore)) => Err(format!("{e}; display restoration also unverified: {restore}")),
     }

@@ -20,6 +20,9 @@ struct Trace {
     app_threads: BTreeSet<u64>,
     render_threads: BTreeSet<u64>,
     offsets: Vec<i64>,
+    draws: BTreeMap<u64, BTreeSet<u64>>,
+    submits: BTreeMap<u64, BTreeSet<u64>>,
+    other_owners: BTreeSet<u64>,
 }
 
 fn number(b: &[u8], key: u64) -> Result<u64, String> {
@@ -36,6 +39,33 @@ fn number(b: &[u8], key: u64) -> Result<u64, String> {
         Ok(())
     })?;
     value.ok_or_else(|| format!("Missing scheduler field {key}"))
+}
+
+// A thread name is not an identity: on API 36 a release-fence helper can share
+// the app's RenderThread comm. Only exact app-owned HWUI frame markers count.
+#[derive(Debug, PartialEq, Eq)]
+enum Hwui { Draw, Submit }
+
+fn unsigned(text: &str) -> Option<u64> {
+    (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| text.parse().ok()).flatten()
+}
+
+fn hwui_marker(raw: &[u8], pid: u64) -> Option<(Hwui, u64)> {
+    let line = std::str::from_utf8(raw).ok()?;
+    let (owner, label) = line.strip_suffix('\n')?.strip_prefix("B|")?.split_once('|')?;
+    if unsigned(owner)? != pid { return None; }
+    if let Some(token) = label.strip_prefix("DrawFrames ") {
+        return Some((Hwui::Draw, unsigned(token)?));
+    }
+    // Require a real MainActivity window submission, not a callback/counter
+    // mentioning a vsync ID or another layer in the same process.
+    let (window, rest) = label.strip_prefix("setFrameTimelineInfo(VRI[MainActivity]#")?
+        .split_once(") frameNumber: ")?;
+    let (frame, token) = rest.split_once(" vsyncId: ")?;
+    unsigned(window)?;
+    unsigned(frame)?;
+    Some((Hwui::Submit, unsigned(token)?))
 }
 
 // perfetto/protos/perfetto/trace/{clock_snapshot,ps/process_tree,
@@ -69,7 +99,32 @@ impl Trace {
         Ok(())
     }
 
-    fn bundle(&mut self, b: &[u8]) -> Result<(), String> {
+    fn render_tid(&self, pid: u64, matched: &BTreeSet<u64>) -> Result<u64, String> {
+        let ids: Vec<_> = self.app_threads.intersection(&self.render_threads).copied().collect();
+        let tid = match ids.as_slice() {
+            [one] => *one,
+            // In the ambiguous case every independently matched SurfaceFrame
+            // must have BOTH the matching draw and window submission on exactly
+            // one same TID. Never choose by name, CPU time or number of samples.
+            [_, _, ..] if !matched.is_empty() && self.draws.len() == 1 && self.submits.len() == 1 => {
+                let (&draw_tid, draws) = self.draws.first_key_value().unwrap();
+                let (&submit_tid, submits) = self.submits.first_key_value().unwrap();
+                if draw_tid != submit_tid || !ids.contains(&draw_tid) || draws != matched || submits != matched {
+                    return Err("Ambiguous timer RenderThread frame ownership".into());
+                }
+                draw_tid
+            }
+            _ => return Err("Expected a unique app RenderThread or complete per-frame ownership".into()),
+        };
+        if tid == pid || pid == 0 || tid == 0 || self.other_owners.contains(&tid)
+            || self.draws.keys().chain(self.submits.keys()).any(|candidate| *candidate != tid)
+        {
+            return Err("Conflicting timer RenderThread identity".into());
+        }
+        Ok(tid)
+    }
+
+    fn bundle(&mut self, b: &[u8], pid: u64, matched: &BTreeSet<u64>) -> Result<(), String> {
         let cpu = number(b, 1)?;
         fields(b, |id, field| match (id, field) {
             (3, Number(0)) | (5, Number(0)) => Ok(()),
@@ -78,6 +133,20 @@ impl Trace {
             (5, _) => Err("Expected ftrace boot clock".into()),
             (2, Bytes(event)) => fields(event, |tag, field| {
                 match (tag, field) {
+                    (3, Bytes(print)) => fields(print, |key, field| {
+                        if let (2, Bytes(buf)) = (key, field) {
+                            if let Some((kind, token)) = hwui_marker(buf, pid) {
+                                if matched.contains(&token) {
+                                    let tid = number(event, 2)?;
+                                    match kind {
+                                        Hwui::Draw => self.draws.entry(tid).or_default().insert(token),
+                                        Hwui::Submit => self.submits.entry(tid).or_default().insert(token),
+                                    };
+                                }
+                            }
+                        }
+                        Ok(())
+                    })?,
                     (4, Bytes(s)) => {
                         let t = number(event, 1)?;
                         let (prev, next, state) = (number(s, 2)?, number(s, 6)?, number(s, 4)?);
@@ -116,18 +185,21 @@ impl Trace {
         })
     }
 
-    fn parse(raw: &[u8], pid: u64) -> Result<(Events, Events, i64, u64), String> {
+    fn parse(raw: &[u8], pid: u64, matched: &BTreeSet<u64>) -> Result<(Events, Events, i64, u64), String> {
         let mut tr = Self::default();
         fields(raw, |k, frame| {
             let (1, Bytes(packet)) = (k, frame) else {
                 return Err("Malformed trace".into());
             };
             fields(packet, |id, value| match (id, value) {
-                (1, Bytes(b)) => tr.bundle(b),
+                (1, Bytes(b)) => tr.bundle(b, pid, matched),
                 (2, Bytes(tree)) => fields(tree, |k, f| {
                     if let (2, Bytes(thread)) = (k, f) {
+                        let tid = number(thread, 1)?;
                         if number(thread, 3)? == pid {
-                            tr.app_threads.insert(number(thread, 1)?);
+                            tr.app_threads.insert(tid);
+                        } else {
+                            tr.other_owners.insert(tid);
                         }
                     }
                     Ok(())
@@ -136,17 +208,7 @@ impl Trace {
                 _ => Ok(()),
             })
         })?;
-        let ids: Vec<_> = tr
-            .app_threads
-            .intersection(&tr.render_threads)
-            .copied()
-            .collect();
-        let [render] = ids[..] else {
-            return Err("Expected one app RenderThread".into());
-        };
-        if render == pid || pid == 0 || render == 0 {
-            return Err("Bad thread identity".into());
-        }
+        let render = tr.render_tid(pid, matched)?;
         tr.offsets.sort_unstable();
         let shifts = &tr.offsets;
         // Only join CLOCK_MONOTONIC gfxinfo to BOOTTIME in continuous windows.
@@ -194,7 +256,7 @@ pub(super) fn report(
     frames: &str,
     matched: &BTreeSet<u64>,
 ) -> Result<String, String> {
-    let (main, rt, shift, tid) = Trace::parse(bytes, pid)?;
+    let (main, rt, shift, tid) = Trace::parse(bytes, pid, matched)?;
     let owner = format!("** Graphics info for pid {pid} [com.ofairyo.gridtimer] **");
     if !frames.lines().any(|l| l.trim() == owner) {
         return Err("Wrong timer frame owner".into());
@@ -294,6 +356,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn frame_markers_require_an_exact_owned_main_window_marker() {
+        assert_eq!(hwui_marker(b"B|2540|DrawFrames 23531\n", 2540), Some((Hwui::Draw, 23531)));
+        assert_eq!(hwui_marker(b"B|2540|setFrameTimelineInfo(VRI[MainActivity]#0) frameNumber: 356 vsyncId: 23531\n", 2540), Some((Hwui::Submit, 23531)));
+        for raw in [
+            "I|2540|DrawFrames 23531\n", "B|2541|DrawFrames 23531\n", "B|2540|DrawFrames +23531\n",
+            "B|2540|DrawFrames 23531 extra\n", "B|2540|DrawFrames 23531",
+            "B|2540|setFrameTimelineInfo(VRI[Other]#0) frameNumber: 356 vsyncId: 23531\n",
+            "B|2540|setFrameTimelineInfo(VRI[MainActivity]#x) frameNumber: 356 vsyncId: 23531\n",
+            "B|2540|setFrameTimelineInfo(VRI[MainActivity]#0) frameNumber:  vsyncId: 23531\n",
+        ] { assert!(hwui_marker(raw.as_bytes(), 2540).is_none(), "{raw}"); }
+    }
+
+    #[test]
+    fn duplicate_renderthread_names_require_unique_measured_draws_and_submissions() {
+        let tokens = BTreeSet::from([11, 12]);
+        let fixture = || Trace {
+            app_threads: BTreeSet::from([5, 7, 9]),
+            render_threads: BTreeSet::from([7, 9, 20]),
+            draws: BTreeMap::from([(7, tokens.clone())]),
+            submits: BTreeMap::from([(7, tokens.clone())]),
+            ..Trace::default()
+        };
+        assert_eq!(fixture().render_tid(5, &tokens).unwrap(), 7);
+        for mode in 0..8 {
+            let mut tr = fixture();
+            match mode {
+                0 => tr.draws.clear(),
+                1 => tr.submits.clear(),
+                2 => { tr.submits.get_mut(&7).unwrap().remove(&12); },
+                3 => { tr.draws.insert(9, BTreeSet::from([12])); },
+                4 => { tr.other_owners.insert(7); },
+                5 => { tr.submits = BTreeMap::from([(9, tokens.clone())]); },
+                6 => { tr.draws.insert(20, tokens.clone()); },
+                _ => { tr.draws.get_mut(&7).unwrap().remove(&11); },
+            }
+            assert!(tr.render_tid(5, &tokens).is_err(), "{mode}");
+        }
+        assert!(fixture().render_tid(5, &BTreeSet::new()).is_err());
+    }
+
     fn bytes(tag: u8, body: &[u8]) -> Vec<u8> {
         assert!(tag <= 15 && body.len() < 128);
         [vec![tag * 8 + 2, body.len() as u8], body.to_owned()].concat()
@@ -354,17 +457,17 @@ FrameTimelineVsyncId,Flags,IntendedVsync,HandleInputStart,SyncQueued,SyncStart,S
     #[test]
     fn missing_clock_wrong_process_lost_events_and_unsupported_encodings_are_not_evidence() {
         let raw = trace();
-        assert!(Trace::parse(&raw, 6).is_err());
-        assert!(Trace::parse(&raw[16..], 5).is_err());
-        assert!(Trace::parse(&raw[..raw.len() - 1], 5).is_err());
+        assert!(Trace::parse(&raw, 6, &BTreeSet::new()).is_err());
+        assert!(Trace::parse(&raw[16..], 5, &BTreeSet::new()).is_err());
+        assert!(Trace::parse(&raw[..raw.len() - 1], 5, &BTreeSet::new()).is_err());
         for field in [vec![24, 1], vec![34, 0], vec![40, 1]] {
             let bad_bundle = bytes(1, &bytes(1, &[vec![8, 0], field].concat()));
-            assert!(Trace::parse(&[raw.clone(), bad_bundle].concat(), 5).is_err());
+            assert!(Trace::parse(&[raw.clone(), bad_bundle].concat(), 5, &BTreeSet::new()).is_err());
         }
         let step = bytes(
             1,
             &bytes(6, &[10, 4, 8, 3, 16, 10, 10, 6, 8, 6, 16, 0x80, 0x80, 8]),
         );
-        assert!(Trace::parse(&[raw, step].concat(), 5).is_err());
+        assert!(Trace::parse(&[raw, step].concat(), 5, &BTreeSet::new()).is_err());
     }
 }

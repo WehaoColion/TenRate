@@ -1025,9 +1025,19 @@ fn seed_history_inner(root: &Path) -> Result<String, String> {
         .map_err(|e|e.to_string())?;
     println!("Historical fixture: {count} rows, {exact} exact fixture rows, {} bytes",fixture_bytes.trim());
     stage(root, "seed.restore_label", ORDINARY, || cmd(&["shell", "restorecon", DATABASE]))?;
-    stage(root, "seed.relaunch", ORDINARY, || cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY]))?;
-    sleep(Duration::from_secs(7));
     Ok(manifest_sha)
+}
+
+// Count the whole cold recovery, including the launch command, UI settling,
+// and positive directory proof. Seeding the stopped test database is setup.
+fn timed_seed_recovery(
+    root: &Path, launch: impl FnOnce() -> Result<(), String>,
+    settle_and_prove: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    stage(root, "seed.recovered_directory", Duration::from_secs(RECOVERY_BUDGET_SECONDS), || {
+        stage(root, "seed.relaunch", ORDINARY, launch)?;
+        settle_and_prove()
+    })
 }
 
 fn inspect_preflight_logs(root: &Path) -> Result<&'static str, String> {
@@ -1743,7 +1753,10 @@ fn run(root: &Path) -> Result<String, String> {
     stage(root, "startup.clear_logs", ORDINARY, || cmd(&["logcat", "-c"]))?;
     let startup = std::time::Instant::now();
     let manifest_sha = seed_history(root)?;
-    let ready = stage(root, "seed.recovered_directory", MANIFEST, || directory(root));
+    let ready = timed_seed_recovery(root,
+        || cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY]).map(|_| ()),
+        || { sleep(Duration::from_secs(7)); directory(root) },
+    );
     let elapsed = startup.elapsed().as_millis();
     println!("{HISTORY_ROWS} historical rows fixture preparation plus startup navigation: {elapsed} ms; ready={}", ready.is_ok());
     fs::write(root.join("history_startup_elapsed_ms.txt"), format!("{elapsed}\n"))
@@ -2096,6 +2109,39 @@ fn storage_growth(root: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod history_deadline_tests {
     use super::*;
+
+    #[test]
+    fn seeded_recovery_clock_includes_launch_and_directory_proof() {
+        let dir = env::temp_dir().join(format!("tenrate-recovery-clock-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history_stages.log");
+        fs::write(&path, "").unwrap();
+        let log = || fs::read_to_string(&path).unwrap();
+        timed_seed_recovery(&dir, || {
+            let lines = log();
+            assert_eq!(lines.lines().next(), Some("BEGIN seed.recovered_directory limit_ms=600000"));
+            assert!(lines.contains("BEGIN seed.relaunch"));
+            Ok(())
+        }, || {
+            assert!(log().contains("END seed.relaunch status=ok"));
+            assert!(!log().contains("END seed.recovered_directory"));
+            Ok(())
+        }).unwrap();
+        assert!(log().contains("END seed.recovered_directory status=ok"));
+        fs::write(&path, "").unwrap();
+        let result = timed_seed_recovery(&dir, || Err("launch failed".into()),
+            || panic!("a failed launch must never reach directory proof"));
+        assert!(result.is_err());
+        assert!(!log().contains("END seed.recovered_directory status=ok"));
+        fs::write(&path, "").unwrap();
+        let result = stage(&dir, "short_test_clock", Duration::from_millis(120), || {
+            timed_seed_recovery(&dir, || Ok(()), || { sleep(Duration::from_millis(180)); Ok(()) })
+        });
+        assert!(result.is_err());
+        assert!(log().contains("END seed.recovered_directory status=error"));
+        assert!(!log().contains("END seed.recovered_directory status=ok"));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn receipt_is_visible_before_work_and_nested_failure_is_preserved() {

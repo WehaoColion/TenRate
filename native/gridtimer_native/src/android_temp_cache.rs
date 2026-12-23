@@ -14,6 +14,7 @@ const GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 const SOFT_BYTES: u64 = 128 * 1024 * 1024;
 static LOCK: Mutex<()> = Mutex::new(());
 static BEFORE_FIRST_DECODER: Once = Once::new();
+static BEFORE_FIRST_VALID_BOOT: Once = Once::new();
 
 fn direct_dir(dir: &Path) -> bool {
     dir.is_absolute()
@@ -225,6 +226,84 @@ fn reap_released(cache: &Path, boot: i32, now: SystemTime) {
     }
 }
 
+// Only names minted for an *unpublished* diagnostic data ZIP or its temporary
+// frozen SQLite copy. The final export, real databases and SAF files never
+// receive this prefix. A later boot establishes that no writer can remain.
+fn abandoned_data_stage(name: &str, current_boot: i32) -> bool {
+    if current_boot <= 0 {
+        return false;
+    }
+    let (name, nested) = if let Some(rest) = name.strip_prefix("..tenfold_dstage1_") {
+        (rest, true)
+    } else if let Some(rest) = name.strip_prefix(".tenfold_dstage1_") {
+        (rest, false)
+    } else {
+        return false;
+    };
+    let Some((epoch, rest)) = name.split_once('_') else {
+        return false;
+    };
+    if !numeric(epoch, 10)
+        || !epoch
+            .parse::<i32>()
+            .is_ok_and(|e| e >= 0 && e < current_boot)
+    {
+        return false;
+    }
+    let Some((id, tail)) = rest.split_once('_') else {
+        return false;
+    };
+    if id.len() != 36
+        || !id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            14 => b == b'4',
+            19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
+    {
+        return false;
+    }
+    let core = ["-journal", "-wal", "-shm"]
+        .iter()
+        .find_map(|suffix| tail.strip_suffix(suffix))
+        .unwrap_or(tail);
+    if !nested && core == "db" {
+        return true;
+    }
+    let temp = if nested {
+        core.strip_prefix("db.")
+    } else if core == tail {
+        core.strip_prefix("z.")
+    } else {
+        None
+    };
+    temp.and_then(|n| n.strip_suffix(".tmp"))
+        .is_some_and(|n| numeric(n, 20))
+}
+
+fn reap_abandoned_data_stages(cache: &Path, boot: i32) {
+    let root = cache.join("shared_exports");
+    if !direct_dir(&root) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| abandoned_data_stage(name, boot))
+        {
+            continue;
+        }
+        if let Some(meta) = single_file(&path) {
+            unlink_matching(&path, &identity(&meta));
+        }
+    }
+}
+
 // The generated decoder waits for this process-wide barrier before opening
 // any PCM. Only stale, private scratch left by a dead process is considered.
 fn reap_stale_pcm(cache: &Path, now: SystemTime) {
@@ -282,6 +361,9 @@ fn maintain(cache: &Path, released: &str, boot: i32, possible_grant: bool) {
         return;
     }
     let Ok(_guard) = LOCK.lock() else { return };
+    if boot >= 0 {
+        BEFORE_FIRST_VALID_BOOT.call_once(|| reap_abandoned_data_stages(cache, boot));
+    }
     BEFORE_FIRST_DECODER.call_once(|| reap_stale_pcm(cache, SystemTime::now()));
     if !released.is_empty() {
         retire(cache, Path::new(released), boot, possible_grant);
@@ -323,6 +405,86 @@ mod tests {
             // Only the unique synthetic directory created above.
             let _ = fs::remove_dir_all(self.0.parent().unwrap());
         }
+    }
+
+    #[test]
+    fn only_prior_boot_working_files_are_reclaimed() {
+        let dir = Sandbox::new();
+        let owned = dir.0.join("shared_exports");
+        let id = "b5555555-2222-4777-a555-111111111111";
+        let tag = format!(".tenfold_dstage1_4_{id}_");
+        let mut stale = vec![];
+        for s in [
+            format!("{tag}z.733.tmp"),
+            format!("{tag}db"),
+            format!("{tag}db-wal"),
+            format!(".{tag}db.333.tmp"),
+            format!(".{tag}db.333.tmp-journal"),
+        ] {
+            let path = owned.join(s);
+            fs::write(&path, b"old scratch").unwrap();
+            stale.push(path);
+        }
+        // Sparse logical size is not physical disk use or device evidence.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&stale[0])
+            .unwrap()
+            .set_len(2u64 << 30)
+            .unwrap();
+        let mut physical = fs::OpenOptions::new().write(true).open(&stale[1]).unwrap();
+        let chunk = [0x5bu8; 64 * 1024];
+        for _ in 0..256 {
+            physical.write_all(&chunk).unwrap();
+        }
+        physical.sync_all().unwrap();
+        let bytes = physical.metadata().unwrap().blocks() * 512;
+        drop(physical);
+        assert_eq!(fs::metadata(&stale[1]).unwrap().len(), 16 * 1024 * 1024);
+        eprintln!(
+            "synthetic SQLite-workfile: length=16777216 allocated_before={} after=absent (fixture)",
+            bytes
+        );
+        let mut keep = vec![];
+        for name in [
+            format!(".tenfold_dstage1_5_{id}_db"),
+            format!(".tenfold_dstage1_6_{id}_db"),
+            format!("{tag}db.notes"),
+            format!("{tag}z.12.tmp-shm"),
+            format!("{tag}z.tmp"),
+            format!("{tag}db.1.tmp"),
+            format!(".{tag}db.8.tmp.bak"),
+            format!("{tag}db-journalx"),
+            format!(".tenfold_dstage1_4_unknown_db"),
+            format!("tenfold_data_20261216_120000_{id}.zip"),
+            format!(".tenfold_data_20261216_120000_{id}.zip.app_state.db"),
+            "app_state.db".into(),
+            "app_state.db-wal".into(),
+            "notes.png".into(),
+        ] {
+            let p = owned.join(name);
+            fs::write(&p, b"keep me").unwrap();
+            keep.push(p);
+        }
+        let alias = owned.join(format!("{tag}z.21.tmp"));
+        fs::hard_link(&keep[0], &alias).unwrap();
+        let sym = owned.join(format!("{tag}z.22.tmp"));
+        std::os::unix::fs::symlink(&keep[0], &sym).unwrap();
+        let sub = owned.join(format!("{tag}z.23.tmp"));
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("inner"), b"leave intact").unwrap();
+        reap_abandoned_data_stages(&dir.0, -1);
+        reap_abandoned_data_stages(&dir.0, 4);
+        assert!(stale.iter().all(|p| p.exists()));
+        reap_abandoned_data_stages(&dir.0, 5);
+        reap_abandoned_data_stages(&dir.0, 5);
+        assert!(stale.iter().all(|p| !p.exists()));
+        for p in keep {
+            assert_eq!(fs::read(p).unwrap(), b"keep me");
+        }
+        assert_eq!(fs::read(&alias).unwrap(), b"keep me");
+        assert!(fs::symlink_metadata(sym).unwrap().is_symlink());
+        assert_eq!(fs::read(sub.join("inner")).unwrap(), b"leave intact");
     }
 
     #[test]
