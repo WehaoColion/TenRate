@@ -11,6 +11,7 @@ mod android_save_probe_fixture;
 use android_save_probe_fixture::{installed_version, SqliteWriter};
 mod android_share_cache_listing;
 mod android_knowledge_share_probe;
+mod android_editor_viewport;
 #[path = "android_ime_marker.rs"]
 mod android_ime_marker;
 use android_ime_marker::ImeStableMarker;
@@ -375,7 +376,8 @@ fn run(out:&Path)->Result<String,String>{
         return Err("App did not remain running after reopening the document".into());
     }
     let share_result = android_knowledge_share_probe::export_and_check(out)?;
-    Ok(format!("PASS: H1 reused one block. Enter created one paragraph. Row centers before/after typing were {before_y:?} and {after_y:?}. SQLite contention held the visible receipt in Saving. Uncontended body edit reached a local receipt in {hot_ms} ms and final edit followed by Back exited in {exit_ms} ms (including UIAutomator), with app durable receipt in {receipt_ms} ms. The heading and full paragraph survived force-stop after local confirmation.\n\n{share_result}"))
+    let viewport = android_editor_viewport::both(out)?;
+    Ok(format!("PASS: H1 reused one block. Enter created one paragraph. Row centers before/after typing were {before_y:?} and {after_y:?}. SQLite contention held the visible receipt in Saving. Uncontended body edit reached a local receipt in {hot_ms} ms and final edit followed by Back exited in {exit_ms} ms (including UIAutomator), with app durable receipt in {receipt_ms} ms. The heading and full paragraph survived force-stop after local confirmation.\n\n{share_result}\n\n{viewport}"))
 }
 fn main(){
     let path=env::args_os().nth(1).map(PathBuf::from)

@@ -75,7 +75,7 @@ pub fn render(path: &str, input: &str) -> Result<String, String> {
     replace_once(
         &mut canvas,
         "    onOpenActions: () -> Unit,\n    onInsertAfter: () -> Unit,\n    onTextChanged: (TextFieldValue) -> Unit,",
-        "    onOpenActions: () -> Unit,\n    onInsertAfter: () -> Unit,\n    onDragStart: (Float) -> Unit,\n    onDragBy: (Float) -> Unit,\n    onDragEnd: () -> Unit,\n    onDragCancel: () -> Unit,\n    dragging: Boolean,\n    dragOffsetY: Float,\n    onTextChanged: (TextFieldValue) -> Unit,",
+        "    onOpenActions: () -> Unit,\n    onInsertAfter: () -> Unit,\n    onDragStart: (Float) -> Boolean,\n    onDragBy: (Float) -> Unit,\n    onDragEnd: () -> Unit,\n    onDragCancel: () -> Unit,\n    dragging: Boolean,\n    dragOffsetY: Float,\n    onTextChanged: (TextFieldValue) -> Unit,",
     )?;
     replace_once(
         &mut canvas,
@@ -85,7 +85,7 @@ pub fn render(path: &str, input: &str) -> Result<String, String> {
     replace_once(
         &mut canvas,
         "    val imageAttachment = remember(note.attachments, block.attachmentId) {",
-        "    val currentOpenActions by rememberUpdatedState(onOpenActions)\n    val currentDragStart by rememberUpdatedState(onDragStart)\n    val currentDragBy by rememberUpdatedState(onDragBy)\n    val currentDragEnd by rememberUpdatedState(onDragEnd)\n    val currentDragCancel by rememberUpdatedState(onDragCancel)\n    val imageAttachment = remember(note.attachments, block.attachmentId) {",
+        "    val gripContainer = androidx.compose.ui.layout.LocalPinnableContainer.current\n    val currentOpenActions by rememberUpdatedState(onOpenActions)\n    val currentDragStart by rememberUpdatedState(onDragStart)\n    val currentDragBy by rememberUpdatedState(onDragBy)\n    val currentDragEnd by rememberUpdatedState(onDragEnd)\n    val currentDragCancel by rememberUpdatedState(onDragCancel)\n    val imageAttachment = remember(note.attachments, block.attachmentId) {",
     )?;
     replace_once(
         &mut canvas,
@@ -93,6 +93,7 @@ pub fn render(path: &str, input: &str) -> Result<String, String> {
         DRAG_HANDLE,
     )?;
     source.replace_range(start..end, &canvas);
+    source.push_str(GRIP_OWNERSHIP);
     Ok(source)
 }
 
@@ -134,10 +135,10 @@ const DRAG_STATE: &str = r####"    var editorViewportHeightPx by remember(note.i
         dragPreviewIds = remaining
     }
 
-    fun startBlockDrag(id: String, localY: Float) {
-        if (draggedBlockId != null || blocks.size < 2) return
+    fun startBlockDrag(id: String, localY: Float): Boolean {
+        if (draggedBlockId != null || blocks.size < 2) return false
         val position = editorListState.layoutInfo.visibleItemsInfo
-            .firstOrNull { it.key == id } ?: return
+            .firstOrNull { it.key == id } ?: return false
         focusManager.clearFocus(force = true)
         dragKeyboard?.hide()
         selectedBlockMenuId = null
@@ -147,6 +148,7 @@ const DRAG_STATE: &str = r####"    var editorViewportHeightPx by remember(note.i
         dragDropIndex = blocks.indexOfFirst { it.id == id }.coerceAtLeast(0)
         dragPreviewIds = blocks.map(NoteBlock::id)
         dragHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        return true
     }
 
     fun dragBlockBy(id: String, deltaY: Float) {
@@ -170,6 +172,9 @@ const DRAG_STATE: &str = r####"    var editorViewportHeightPx by remember(note.i
                     next.add(target, moved)
                     beginEditing()
                     recordChange(currentDraftState().copy(blocks = next))
+                    // applyDraftState restored the previous text target; a grip drop
+                    // changes order only. Do not jump to it or open the keyboard.
+                    pendingFocusBlockId = null
                 }
             }
         }
@@ -217,8 +222,9 @@ const DRAG_LIST_START: &str = r####"        } else items(displayedBlocks, key = 
             if (dropBeforeId == block.id) {
                 Spacer(Modifier.fillMaxWidth().height(2.dp).background(editorAccent))
             }
-            val dragRow = editorListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == block.id }
-            val offsetY = if (draggedBlockId == block.id && dragRow != null)
+            val dragRow = if (draggedBlockId == block.id)
+                editorListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == block.id } else null
+            val offsetY = if (dragRow != null)
                 dragFingerY - dragRow.offset - gripTopPx - dragTouchLocalY else 0f
             DocumentCanvasBlock("####;
 
@@ -244,16 +250,29 @@ const DRAG_HANDLE: &str = r####"                    .pointerInput(block.id) {
                         // parent around a drag detector that may consume DOWN.
                         detectTapGestures(onTap = { currentOpenActions() })
                     }
-                    .pointerInput(block.id) {
-                        detectDragGestures(
-                            onDragStart = { position -> currentDragStart(position.y) },
-                            onDragCancel = { currentDragCancel() },
-                            onDragEnd = { currentDragEnd() },
-                            onDrag = { change, amount ->
-                                change.consume()
-                                currentDragBy(amount.y)
-                            }
-                        )
+                    .pointerInput(note.id, block.id, focusWorkspaceKey, gripContainer) {
+                        val grip = DocumentGripOwnership()
+                        grip.during {
+                            detectDragGestures(
+                                onDragStart = { position ->
+                                    // Capture callbacks for this accepted grip. A later row
+                                    // using the same block ID must not receive its cleanup.
+                                    val cancel = currentDragCancel
+                                    val end = currentDragEnd
+                                    grip.acquire(start = { currentDragStart(position.y) },
+                                        finish = { commit -> if (commit) end() else cancel() },
+                                        pin = { gripContainer?.pin()?.let { handle -> { handle.release() } } })
+                                },
+                                onDragCancel = { grip.finish(false) },
+                                onDragEnd = { grip.finish(true) },
+                                onDrag = { change, amount ->
+                                    if (grip.active) {
+                                        change.consume()
+                                        currentDragBy(amount.y)
+                                    }
+                                }
+                            )
+                        }
                     }
                     .semantics {
                         contentDescription = "拖动调整块顺序，点击打开操作菜单"
@@ -262,6 +281,33 @@ const DRAG_HANDLE: &str = r####"                    .pointerInput(block.id) {
                             true
                         }
                     },"####;
+
+// Keep the input coroutine and item pin alive for the same gesture. A
+// detached/cancelled node can leave detectDragGestures without a terminal
+// callback; its parent edge-scroll effect must never retain that grip.
+const GRIP_OWNERSHIP: &str = r#"
+internal class DocumentGripOwnership {
+    private var complete: ((Boolean) -> Unit)? = null
+    val active: Boolean get() = complete != null
+
+    fun acquire(start: () -> Boolean, finish: (Boolean) -> Unit, pin: () -> (() -> Unit)?) {
+        if (active || !start()) return
+        var release: (() -> Unit)? = null
+        complete = { commit -> try { finish(commit) } finally { release?.invoke() } }
+        release = pin()
+    }
+
+    fun finish(commit: Boolean) {
+        val owned = complete ?: return
+        complete = null
+        owned(commit)
+    }
+
+    suspend fun during(detect: suspend () -> Unit) {
+        try { detect() } finally { finish(false) }
+    }
+}
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -281,6 +327,9 @@ mod tests {
         assert!(result.contains("dragPreviewIds = remaining"));
         assert!(result.contains("materializedTextBlocks()"));
         assert!(result.contains("recordChange(currentDraftState().copy(blocks = next))"));
+        let commit = result.split_once("    fun finishBlockDrag(").unwrap().1
+            .split_once("    LaunchedEffect(draggedBlockId)").unwrap().0;
+        assert!(commit.find("recordChange(").unwrap() < commit.find("pendingFocusBlockId = null").unwrap());
         assert!(result.contains("onDragCancel = { finishBlockDrag(block.id, false) }"));
         assert!(result.contains("currentDragBy(amount.y)"));
         assert!(result.contains("editorListState.scrollBy(scroll)"));

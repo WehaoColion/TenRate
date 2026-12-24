@@ -3,6 +3,7 @@
 import hashlib, os, pathlib, re, struct, subprocess, sys, time, uuid, xml.etree.ElementTree as ET, zlib
 
 from stable_v5_gallery_index import image_index
+import stable_v5_fixture_viewport as viewport
 
 PKG = "com.ofairyo.gridtimer"
 OLD = "9f568b28e69b95ef3176b2dfef0d97f5127b1069c8fe07b1a5412587089134a3"
@@ -194,16 +195,48 @@ def seed(d, observe=None):
     stage(d/"live.png"); image_note(LIVE, observe)
     # .14 retention policy can depend on durable revision cadence, not merely UI visibility.
     time.sleep(47)
-    hit(PAST); visible(PAST); hit("更多","More"); hit("删除便签","Delete note"); visible("移入回收站","Move to trash"); hit("确认","Confirm")
-    visible("最近便签","Recent notes"); hit("回收站","Trash")
-    visible(PAST)
-    ns=tree()
-    # Only the single synthetic trash entry may be purged. Never clear a trash folder.
-    buttons=[n for n in ns if n.get("package")==PKG and exact(n,"彻底删除","Delete permanently") and rect(n)]
-    if len(buttons)!=1: raise ValueError("must see one synthetic trash row with one delete control")
-    tap(buttons[0]); visible("彻底删除","Delete permanently"); hit("确认","Confirm")
+    archive_old_note(observe)
     time.sleep(5)
     print("stable_old_ui_fixture_actions=completed (baseline oracle still required)")
+
+ARCHIVE_STEPS=("open-archive","verify-archive-editor","open-more","select-delete",
+               "verify-move-dialog","confirm-move","verify-recent","open-trash",
+               "verify-trash-note","select-purge","verify-purge-dialog","confirm-purge")
+
+def archive_old_note(observe=None):
+    def purge():
+        ns=tree()
+        # A single synthetic archive title and a single permanent-delete control must
+        # coexist; never act on the live note or on the empty-trash command.
+        if (not any(n.get("package")==PKG and exact(n,PAST) and rect(n) for n in ns) or
+            any(n.get("package")==PKG and exact(n,LIVE) and rect(n) for n in ns)):
+            raise ValueError("wrong synthetic trash row")
+        buttons=[n for n in ns if n.get("package")==PKG and exact(n,"彻底删除","Delete permanently") and rect(n)]
+        if len(buttons)!=1: raise ValueError("must see one synthetic trash row with one delete control")
+        tap(buttons[0])
+    ops=(
+        lambda: viewport.reveal(sys.modules[__name__],"archive"),
+        lambda: wait_nodes(lambda n:n.get("package")==PKG and n.get("class","").endswith("EditText") and exact(n,PAST)),
+        lambda: hit("更多","More"),
+        lambda: viewport.reveal(sys.modules[__name__],"menu"),
+        lambda: visible("移入回收站","Move to trash"),
+        lambda: hit("确认","Confirm"),
+        lambda: visible("最近便签","Recent notes"),
+        lambda: hit("回收站","Trash"),
+        lambda: visible(PAST),
+        purge,
+        lambda: visible("彻底删除","Delete permanently"),
+        lambda: hit("确认","Confirm"))
+    for label,op in zip(ARCHIVE_STEPS,ops,strict=True):
+        print("old_v5_archive_step=begin:"+label,flush=True)
+        try: op()
+        except Exception:
+            if observe:
+                try: observe("fixture","failed-"+label)
+                except Exception as err: print("failure capture unavailable:",type(err).__name__,file=sys.stderr)
+            print("old_v5_archive_step=failed:"+label,flush=True)
+            raise
+        print("old_v5_archive_step=done:"+label,flush=True)
 
 if __name__=="__main__":
     cmd, path=sys.argv[1:]; d=pathlib.Path(path)

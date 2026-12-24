@@ -29,14 +29,14 @@ pub(super) fn export_and_check(out: &Path) -> Result<String, String> {
         }
     }
 
-    if android_document_ime_snapshot::shown()? {
+    if ime_shown()? {
         // Transport may have disconnected. Never send Back to another screen.
         let now = super::tree()?;
         if !has_sample_editor(&now) {
             return Err("Fresh TenRate sample editor missing before IME Back".into());
         }
         key("KEYCODE_BACK")?; // once only; never retry a key on ambiguous transport
-        if android_document_ime_snapshot::shown()? {
+        if ime_shown()? {
             return Err("IME still shown after a single Back; refusing a second Back".into());
         }
     }
@@ -147,3 +147,5 @@ mod ime_target_tests {
         assert!(!has_sample_editor(&node(super::super::APP, "android.widget.EditText", "MMMMMMMM55")));
     }
 }
+
+pub(super) fn ime_shown() -> Result<bool, String> { android_document_ime_snapshot::shown() }

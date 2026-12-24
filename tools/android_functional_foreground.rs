@@ -16,6 +16,7 @@ pub fn await_owner_until(
 ) -> Result<String, String> {
     let mut state = Preflight::default();
     let mut poll = 0usize;
+    let mut missing = 0usize;
     let mut bounded = |args: &[&str]| {
         let left = deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero())
             .ok_or_else(|| format!("{phase}: foreground deadline"))?;
@@ -23,9 +24,22 @@ pub fn await_owner_until(
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
     };
     while std::time::Instant::now() < deadline {
-        let xml = android_fresh_hierarchy::fresh_hierarchy(
-            &mut bounded, "/sdcard/tenrate_functional_foreground.xml", 1)?;
         poll += 1;
+        let xml = match android_fresh_hierarchy::fresh_hierarchy(
+            &mut bounded, "/sdcard/tenrate_functional_foreground.xml", 1) {
+            Ok(xml) => xml,
+            Err(error) if transient_root(&error) && missing < 3 => {
+                // A missing observation cannot count toward clean consecutive owners,
+                // nor establish that a previously seen ANR went away.
+                missing += 1;
+                state.clean = 0;
+                std::fs::write(root.join(format!("{phase}.poll-{poll}.error.txt")), &error)
+                    .map_err(|e| e.to_string())?;
+                sleep(Duration::from_millis(550).min(deadline.saturating_duration_since(std::time::Instant::now())));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let action = state.observe(&xml, owners, required);
         if poll == 1 || !matches!(action, Action::Poll) {
             std::fs::write(root.join(format!("{phase}.poll-{poll}.xml")), &xml)
@@ -87,4 +101,17 @@ fn persistent_popup_is_one_wait_not_a_pass() {
     assert_eq!(s.observe(dialog, &owners, 2), Action::Wait);
     assert_eq!(s.observe(clean, &owners, 2), Action::Poll);
     assert_eq!(s.observe(clean, &owners, 2), Action::Ready);
+}
+
+// ADB includes its invocation before stderr; match the actual bridge diagnostic.
+fn transient_root(error: &str) -> bool {
+    error.lines().any(|line| line.trim_end().ends_with("ERROR: null root node returned by UiTestAutomationBridge."))
+}
+
+#[test]
+fn retry_only_observed_null_root() {
+    assert!(transient_root("Fresh Android accessibility hierarchy unavailable: functional-home: adb cmd (exit status: 1): ERROR: null root node returned by UiTestAutomationBridge.\ncat: no such file"));
+    for e in ["Board ADB deadline", "device disconnected", "Permission Denial", "cat: no such file", "Incomplete Android accessibility hierarchy"] {
+        assert!(!transient_root(e));
+    }
 }

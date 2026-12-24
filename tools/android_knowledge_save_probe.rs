@@ -34,6 +34,7 @@
 mod android_ime_paced_text;
 use android_ime_paced_text::ImeStableText;
 mod android_storage_growth_evidence;
+mod android_storage_edit_receipts;
 mod android_storage_page_report;
 mod android_storage_growth_gate;
 mod android_storage_migration_probe;
@@ -1949,20 +1950,25 @@ fn storage_sample(root: &Path, stage: &str) -> Result<(), String> {
         |script| cmd(&["shell", script]))
 }
 
-fn wait_storage_body(expected: &str, started: std::time::Instant) -> Result<(u128, String), String> {
-    while started.elapsed().as_millis() < EDIT_BUDGET_MS {
-        let xml = dump()?;
-        if append_caret_proven(&xml, expected) &&
-            has_save_state(&xml, "document_save_local_saved") {
-            if let Some(receipt) = storage_receipt(expected)? {
-                let elapsed = started.elapsed().as_millis();
-                if elapsed <= EDIT_BUDGET_MS { return Ok((elapsed, receipt)); }
-                break;
-            }
+fn wait_storage_body(root: &Path, round: usize, expected: &str, started: std::time::Instant,
+                     csv: &mut fs::File, input: Result<String, String>) -> Result<String, String> {
+    let mut trace = android_storage_edit_receipts::Round::default();
+    let result = input.and_then(|_| trace.wait(expected, Duration::from_millis(EDIT_BUDGET_MS as u64),
+        || started.elapsed(), sleep, dump, || storage_receipt(expected)));
+    match result {
+        Ok((elapsed, receipt)) => {
+            trace.record(csv, round, elapsed, expected.len(), "exact_ui_and_sqlite")?;
+            Ok(receipt)
         }
-        sleep(Duration::from_millis(120));
+        Err(error) => {
+            // Record the failed round immediately, before extra diagnostic reads.
+            trace.record(csv, round, started.elapsed(), expected.len(), "failed")?;
+            if let Err(e) = trace.failure(root, round, expected, &error) {
+                eprintln!("Storage failed-round diagnostic unavailable: {e}");
+            }
+            Err(format!("Storage edit round {round}: {error}"))
+        }
     }
-    Err(format!("Fixed-length edit did not achieve exact UI and SQLite receipt within {EDIT_BUDGET_MS}ms"))
 }
 
 fn application_events<'a>(events: &'a str, tag: &str) -> Vec<&'a str> {
@@ -2063,27 +2069,24 @@ fn storage_growth(root: &Path) -> Result<String, String> {
     create_page(root, NESTED_PAGE, || Ok(()))?;
     ensure_append_caret(root, "", "storage_initial")?;
     let mut body = String::from("7391804025006010");
+    use std::io::Write;
+    let mut csv = fs::File::create(root.join("storage_edit_receipts.csv")).map_err(|e| e.to_string())?;
+    writeln!(csv, "{}", android_storage_edit_receipts::HEADER).map_err(|e| e.to_string())?;
     let started = std::time::Instant::now();
-    cmd(&["shell", "input", "text", &body])?;
-    let (_, initial) = wait_storage_body(&body, started)?;
+    let input = cmd(&["shell", "input", "text", &body]);
+    let initial = wait_storage_body(root, 0, &body, started, &mut csv, input)?;
     storage_sample(root, "0000")?;
     let mut original = android_storage_growth_gate::Original::capture(&initial)?;
-    let mut elapsed_csv = String::from("round,elapsed_ms,authored_body_bytes\n");
     for round in 1..=STORAGE_ROUNDS {
         // Only the final digit changes; actual user content does not grow.
         // The cursor was independently confirmed by the previous receipt.
         let digit = if round % 2 == 1 { '1' } else { '0' };
         let started = std::time::Instant::now();
-        cmd(&["shell", &format!("input keyevent KEYCODE_DEL && input text {digit}")])?;
+        let input = cmd(&["shell", &format!("input keyevent KEYCODE_DEL && input text {digit}")]);
         body.pop();
         body.push(digit);
-        let (elapsed, receipt) = wait_storage_body(&body, started)
-            .map_err(|error| format!("Storage edit round {round}: {error}"))?;
+        let receipt = wait_storage_body(root, round, &body, started, &mut csv, input)?;
         original.rotate(&receipt).map_err(|error| format!("Storage history round {round}: {error}"))?;
-        elapsed_csv.push_str(&format!("{round},{elapsed},{}\n", body.len()));
-        if round % 25 == 0 || STORAGE_CHECKPOINTS.contains(&round) {
-            fs::write(root.join("storage_edit_receipts.csv"), &elapsed_csv).map_err(|e| e.to_string())?;
-        }
         if STORAGE_CHECKPOINTS.contains(&round) {
             storage_sample(root, &format!("{round:04}"))?;
         }

@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 import android_stable_v5_ui_fixture as f
 import stable_v5_preflight as diag
+from test_stable_v5_fixture_actions import ViewportTests, RootReadinessTests
 
 XML=b'<hierarchy rotation="0"><node package="com.android.photopicker" resource-id="x:id/icon_thumbnail" class="Image" bounds="[0,1][21,24]" text="secret" content-desc="private"/></hierarchy>'
 def proc(o=b"",e=b"",rc=0):

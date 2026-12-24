@@ -114,6 +114,7 @@ import com.ofairyo.gridtimer.data.snapshotMediaReferences
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import com.ofairyo.gridtimer.diagnostics.collectAnrTrace
+import kotlin.coroutines.startCoroutine
 import org.junit.Assert.*
 import org.junit.Test
 import com.ofairyo.gridtimer.notifications.AlarmDeliveryCompletion
@@ -164,6 +165,58 @@ class NoteDraftJournalWriteReceiptTest {
         } finally {
             target.delete()
         }
+    }
+}
+
+class DocumentGripOwnershipTest {
+    @Test fun detachedHeldGripStopsWithoutDroppingAndReleasesItsItemOnce() {
+        val owner = DocumentGripOwnership()
+        var continuation: kotlin.coroutines.Continuation<Unit>? = null
+        var terminal: Result<Unit>? = null
+        var pins = 0
+        val drops = mutableListOf<Boolean>()
+        val active: suspend () -> Unit = {
+            owner.during {
+                owner.acquire({ true }, { drops += it }, { pins++; { pins-- } })
+                kotlin.coroutines.suspendCoroutine<Unit> { continuation = it }
+            }
+        }
+        active.startCoroutine(object : kotlin.coroutines.Continuation<Unit> {
+            override val context = kotlin.coroutines.EmptyCoroutineContext
+            override fun resumeWith(result: Result<Unit>) { terminal = result }
+        })
+        assertTrue(owner.active)
+        assertEquals(1, pins)
+        val detach = java.util.concurrent.CancellationException("grip detached")
+        requireNotNull(continuation).resumeWith(Result.failure(detach))
+        assertSame(detach, requireNotNull(terminal).exceptionOrNull())
+        assertFalse(owner.active)
+        assertEquals(listOf(false), drops)
+        assertEquals(0, pins)
+        owner.finish(true)
+        assertEquals(listOf(false), drops)
+    }
+
+    @Test fun onlyAcceptedGesturesPinAndAPhysicalDropCommitsOnce() {
+        val owner = DocumentGripOwnership()
+        val drops = mutableListOf<Boolean>()
+        var pins = 0
+        fun start(accept: Boolean) = owner.acquire({ accept }, { drops += it }, { pins++; { pins-- } })
+        start(false)
+        assertFalse(owner.active)
+        assertEquals(0, pins)
+        start(true)
+        start(true)
+        assertTrue(owner.active)
+        assertEquals(1, pins)
+        owner.finish(true)
+        owner.finish(false)
+        assertEquals(listOf(true), drops)
+        assertEquals(0, pins)
+        start(true)
+        owner.finish(false)
+        assertEquals(listOf(true, false), drops)
+        assertEquals(0, pins)
     }
 }
 
@@ -247,6 +300,57 @@ class TenfoldEditingTest {
             keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
         assertNull(edit(TextFieldValue(""), soft = true,
             keyCode = android.view.KeyEvent.KEYCODE_ENTER, value = 0))
+    }
+
+    @Test fun consecutiveVirtualDeleteAndDigitEditTheSameLiveDocumentBeforeRecomposition() {
+        val keyboard = android.view.InputDevice.SOURCE_KEYBOARD
+        val unknown = android.view.InputDevice.SOURCE_UNKNOWN
+        val del = android.view.KeyEvent.KEYCODE_DEL
+        val initial = "7391804025006010"
+        fun apply(field: TextFieldValue, source: Int, key: Int, char: Int) =
+            requireNotNull(directDocumentEdit(field, source, true, false, true, false, key, char))
+        var live = TextFieldValue(initial, TextRange(initial.length))
+        repeat(3000) { index ->
+            val deleteSource = if (index % 2 == 0) keyboard else unknown
+            live = apply(live, deleteSource, del, 0)
+            assertEquals(initial.dropLast(1), live.text)
+            assertEquals(TextRange(15), live.selection)
+            val digit = if (index % 2 == 0) '1' else '0'
+            live = apply(live, keyboard, android.view.KeyEvent.KEYCODE_0 + (digit - '0'), digit.code)
+            assertEquals(initial.dropLast(1) + digit, live.text)
+            assertEquals(TextRange(16), live.selection)
+        }
+        val afterTwo = apply(apply(live, keyboard, del, 0), keyboard, del, 0)
+        assertEquals(initial.dropLast(2), afterTwo.text)
+        assertEquals(TextRange(14), afterTwo.selection)
+    }
+
+    @Test fun virtualDeleteMatchesSelectedRangeOrDefersToPlatformAndBlockHandlers() {
+        val keyboard = android.view.InputDevice.SOURCE_KEYBOARD
+        fun del(field: TextFieldValue, source: Int = keyboard, virtual: Boolean = true,
+            soft: Boolean = false, plain: Boolean = true, shifted: Boolean = false) =
+            directDocumentEdit(field, source, virtual, soft, plain, shifted, android.view.KeyEvent.KEYCODE_DEL, 0)
+        for (selection in listOf(TextRange(1, 3), TextRange(3, 1))) {
+            val field = TextFieldValue("abcd", selection)
+            val reference = androidx.compose.ui.text.input.EditProcessor()
+            reference.reset(field, null)
+            assertEquals(reference.apply(listOf(androidx.compose.ui.text.input.BackspaceCommand())), del(field))
+        }
+        val middle = TextFieldValue("abcd", TextRange(2))
+        assertEquals(TextFieldValue("acd", TextRange(1)), del(middle))
+        assertNull(del(middle, virtual = false))
+        assertNull(del(middle, soft = true))
+        assertNull(del(middle, plain = false))
+        assertNull(del(middle, shifted = true))
+        assertNull(del(middle, source = android.view.InputDevice.SOURCE_DPAD))
+        assertNull(del(middle.copy(composition = TextRange(0, 2))))
+        assertNull(del(middle.copy(selection = TextRange(0))))
+        assertNull(del(TextFieldValue("")))
+        for (cluster in listOf("汉", "👩‍💻", "e\u0301", "1\uFE0F\u20E3", "🇨🇳", "\r\n")) {
+            val text = "a" + cluster + "b"
+            assertNull(del(TextFieldValue(text, TextRange(1 + cluster.length))))
+        }
+        assertNull(del(TextFieldValue("a\u0301b", TextRange(1))))
     }
 
     @Test fun pendingStickyEnterIgnoresOnlyTheSameProcessorResultBeforeProjection() {

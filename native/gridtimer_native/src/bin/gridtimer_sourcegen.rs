@@ -273,6 +273,11 @@ fn run() -> io::Result<()> {
         )?;
         write_source(
             &unit_test_output_root,
+            "com/ofairyo/gridtimer/ui/DocumentCaretOwnershipTest.kt",
+            android_document_caret::SCROLL_TEST_CONTENTS,
+        )?;
+        write_source(
+            &unit_test_output_root,
             android_document_image_insertion::TEST_PATH,
             android_document_image_insertion::TEST_CONTENTS,
         )?;
@@ -1035,6 +1040,15 @@ mod tests {
             let editor = fs::read_to_string(super::source_destination(
                 &root, super::android_document_typing_stability::SCREEN
             ))?;
+            // Derive the number of real rows before the preview/editing branch
+            // from the final production layout, after header consolidation.
+            let prefix = editor.split_once("state = editorListState,").unwrap().1
+                .split_once("item(key = \"markdown-preview\")").unwrap().0;
+            let count = prefix.lines().map(str::trim_start)
+                .filter(|line| line.starts_with("item(") || line.starts_with("item {")).count();
+            assert_eq!(count, 4);
+            assert!(super::android_document_caret::POLICY_CONTENTS.contains(
+                &format!("const val DOCUMENT_EDITOR_PREFIX_ITEMS = {count}\n")));
             assert_eq!(editor.matches("onCompositionCommit: () -> Unit,").count(), 1);
             assert_eq!(editor.matches("onCompositionCommit = {").count(), 1);
             assert!(editor.contains("onCompositionCommit()"));

@@ -17,10 +17,7 @@ list=$(adb devices | awk 'NR>1 && NF{print $1,$2}')
 [[ $list =~ ^(emulator-[0-9]+)\ device$ ]]; export ANDROID_SERIAL=${BASH_REMATCH[1]}
 ad(){ timeout -k 5 45 adb -s "$ANDROID_SERIAL" "$@"; }
 q(){ ad shell "$@" | tr -d '\r'; }
-[[ $(q getprop ro.build.version.sdk) == "$1" ]]
-[[ $(q getprop ro.boot.qemu) == 1 || $(q getprop ro.kernel.qemu) == 1 ]]
-ad root; ad wait-for-device
-[[ $(q id -u) == 0 ]]
+python3 tools/stable_v5_root_ready.py "$1"
 before=$(q cmd package list packages "$pkg")
 [[ -z $before ]]
 # Never install -r, and never clear an existing app, gallery, or emulator for this probe.

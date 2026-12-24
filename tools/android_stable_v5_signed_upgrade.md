@@ -41,3 +41,32 @@ The ordinary fixture now takes at most four fresh dumps per read within 18 secon
 In diagnostic mode, historical and live picker observations produce separate JSON receipts: source SHA, API and pinned old hash; focused package/activity, aggregate XML classes/resource IDs (no node text), exact visible thumbnail count, screenshot dimensions/bytes/SHA-256, and the exact fixture MediaStore row ID, MIME, size and URI byte hash versus the independent source PNG. Missing, ambiguous, stale and unparseable index results are distinct. Capture is sequential (not an atomic snapshot of all four sources). Raw synthetic screenshots and parsed XML stay in private temporary runner storage, are not uploaded, and disappear with the runner. Only the structural JSON is uploaded for three days. If capture fails or times out, missing data is not proof. A successful diagnostic only demonstrates the old fixture worked in this run; actual signed non-clearing installation, baseline and two after-open byte/content comparisons on both APIs remain mandatory.
 
 The post-upgrade UI check does not equate a resumed Activity or a first draw with restoration: the candidate renders an intentionally inert startup shell before asynchronous workspace recovery. At most one tap per launch is allowed, confined to Notes on the verified five-item dock; no action on a note or its contents is performed. Two independent cold launches must each show the live title on the active notes page within 60 seconds of hierarchy observation. This supplements, and never replaces, the frozen DB/history/media checks. Host replays are not an Android upgrade pass.
+
+### Diagnose the old UI without weakening upgrade acceptance
+
+In the official v3.0.2.14 source (1d218a4), StickyNoteCollectionContent puts
+notes below headers in a LazyColumn. NoteMoreActionsDialog puts Delete note
+after eight options in another LazyColumn. The old driver cannot infer that a
+row is missing from storage because it is absent from the visible hierarchy.
+For either of these two exact actions, the fixture can make up to two swipes
+within an identified old-app list. It taps only a visible exact title/action
+whose clickable bounds contain the tap, within the existing 30-second budget.
+The historical editor must expose the exact synthetic title as an editable field.
+The destructive trash check is still confined to one synthetic archive row.
+Neither fixture navigation nor a passed host replay is an upgrade result.
+
+On a root connection closing at AVD startup, the driver rechecks the selected
+serial, API, emulator property, boot UUID and uid before proceeding, within 35
+seconds. It never resets the emulator, globally reconnects adb, clears data,
+or treats a lost root acknowledgement as success. Only the initial fixture
+preparation is retried; the real install -r and two cold launches are unchanged.
+
+The old UI records every archive action by a fixed label. On first failure
+only, both entry points attempt a fresh screenshot, focused window, and fresh
+hierarchy, without tapping or retrying the failed input. The raw files stay in
+the private runner directory. The public diagnostic output contains only the
+validated screenshot digest/size, focused component, counted roles/IDs and
+allowlisted fixture markers; no note text or arbitrary image descriptions.
+The separate old-only probe still cannot pass the scored gate. The stable
+upgrade checks two PNG generations and real DB contents. Word attachment
+migration coverage belongs to its separately scored fixtures.

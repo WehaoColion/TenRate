@@ -42,6 +42,8 @@ pub mod android_history_chunks;
 pub mod android_history_sqlite;
 pub mod android_snapshot_verifier;
 pub mod app_data;
+mod timer_readout;
+use timer_readout::{format_compact_timer_duration, format_long_duration, ClockBuffer};
 #[cfg(not(target_os = "android"))]
 pub mod desktop_agent;
 #[cfg(not(target_os = "android"))]
@@ -6838,7 +6840,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
     _class: JClass,
     duration_millis: jlong,
 ) -> jstring {
-    new_java_string(&mut env, &format_long_duration(duration_millis))
+    new_java_string(&mut env, format_long_duration(duration_millis, &mut ClockBuffer::default()))
 }
 
 #[no_mangle]
@@ -6847,7 +6849,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
     _class: JClass,
     duration_millis: jlong,
 ) -> jstring {
-    new_java_string(&mut env, &format_compact_timer_duration(duration_millis))
+    new_java_string(&mut env, format_compact_timer_duration(duration_millis, &mut ClockBuffer::default()))
 }
 
 #[no_mangle]
@@ -8368,34 +8370,6 @@ fn format_notification_duration(duration_millis: i64) -> String {
 
     if hours > 0 {
         format!("{hours:02}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes:02}:{seconds:02}")
-    }
-}
-
-fn format_long_duration(duration_millis: i64) -> String {
-    let total_seconds = (duration_millis / 1_000).max(0);
-    let hours = total_seconds / 3_600;
-    let minutes = (total_seconds % 3_600) / 60;
-    let seconds = total_seconds % 60;
-
-    if hours >= 100 {
-        format!("{hours}h {minutes:02}m")
-    } else {
-        format!("{hours:02}:{minutes:02}:{seconds:02}")
-    }
-}
-
-fn format_compact_timer_duration(duration_millis: i64) -> String {
-    let total_seconds = (duration_millis / 1_000).max(0);
-    let hours = total_seconds / 3_600;
-    let minutes = (total_seconds % 3_600) / 60;
-    let seconds = total_seconds % 60;
-
-    if hours >= 100 {
-        format!("{}天", hours / 24)
-    } else if hours > 0 {
-        format!("{hours:02}:{minutes:02}")
     } else {
         format!("{minutes:02}:{seconds:02}")
     }
@@ -10978,16 +10952,17 @@ mod tests {
 
     #[test]
     fn ui_duration_formatters_match_kotlin_outputs() {
-        assert_eq!("01:01:01", format_long_duration(3_661_000));
+        let mut buf = super::ClockBuffer::default();
+        assert_eq!("01:01:01", format_long_duration(3_661_000, &mut buf));
         assert_eq!(
             "123h 45m",
-            format_long_duration((123 * 3_600 + 45 * 60) * 1_000)
+            format_long_duration((123 * 3_600 + 45 * 60) * 1_000, &mut buf)
         );
         assert_eq!(
             "03:43",
-            format_compact_timer_duration((3 * 60 + 43) * 1_000)
+            format_compact_timer_duration((3 * 60 + 43) * 1_000, &mut buf)
         );
-        assert_eq!("4天", format_compact_timer_duration(100 * 3_600 * 1_000));
+        assert_eq!("4天", format_compact_timer_duration(100 * 3_600 * 1_000, &mut buf));
         assert_eq!("1小时 30分", format_compact_duration_label(90 * 60 * 1_000));
         assert_eq!(
             "今日 30分 · 占 25%",

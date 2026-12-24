@@ -56,6 +56,21 @@ fn framed(bytes: &[u8]) -> bool {
     true
 }
 
+// ADB's host stdin is closed. Generate the config in the guest shell and feed
+// Perfetto a pipe, as in the working timer capture on the same API 35/36 jobs.
+// Avoid a here-document (both .134 jobs received zero bytes). Quote literal
+// data so that future pbtxt comments/strings cannot become shell commands.
+fn start_command(boot: &str, path: &str, config: &str) -> String {
+    let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+    let boot = quote(boot);
+    let path = quote(path);
+    let config = quote(config);
+    format!(
+        "test \"$(cat /proc/sys/kernel/random/boot_id)\" = {boot} && test ! -e {path} && \
+         printf '%s' {config} | perfetto --background-wait --txt -c - -o {path}"
+    )
+}
+
 pub(super) fn collect(
     device: &Device<'_>,
     hosted: &Hosted,
@@ -83,7 +98,7 @@ pub(super) fn collect(
         return Err("Invalid trace target".into());
     }
     let now = Instant::now();
-    let start_cmd=format!("test \"$(cat /proc/sys/kernel/random/boot_id)\" = {boot} && test ! -e {path} && perfetto --background-wait --txt -c - -o {path} <<'TENRATE_TRACE_CONFIG'\n{CONFIG}TENRATE_TRACE_CONFIG");
+    let start_cmd = start_command(boot, &path, CONFIG);
     let pid = device
         .shell(&[&start_cmd])?
         .trim()
@@ -151,6 +166,41 @@ pub(super) fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn guest_receives_exact_config_with_closed_adb_stdin_and_keeps_guards() {
+        use std::process::{Command, Stdio};
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+        let boot = boot.trim();
+        assert!(valid_boot(boot));
+        // This child stands in for the guest-side consumer; it cannot get bytes
+        // from the host's stdin. No emulator or trace is required for this test.
+        let run = |id: &str, path: &str, data: &str, consumer: &str| {
+            let cmd = format!(
+                "perfetto() {{ {consumer}; }}; {}",
+                start_command(id, path, data)
+            );
+            Command::new("sh")
+                .args(["-c", &cmd])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+        };
+        let path = "/dev/null/tenrate-trace"; // cannot already exist
+        let consumer = "test \"$#\" = 6 && test \"$1,$2,$3,$4,$5,$6\" = \
+            '--background-wait,--txt,-c,-,-o,/dev/null/tenrate-trace' && cat";
+        for data in [CONFIG, "# Bob's literal $ \\n $(printf BAD) %s\nend\n"] {
+            let o = run(boot, path, data, consumer);
+            assert!(o.status.success());
+            assert_eq!(o.stdout, data.as_bytes());
+        }
+        for (id, path) in [("wrong-boot", path), (boot, "/dev/null")] {
+            let o = run(id, path, CONFIG, "echo SHOULD_NOT_RUN");
+            assert!(!o.status.success());
+            assert!(o.stdout.is_empty());
+        }
+        assert_eq!(run(boot, path, CONFIG, "return 17").status.code(), Some(17));
+    }
     #[test]
     fn centisecond_bounds_are_checked() {
         assert_eq!(uptime_ns("123.45 60.00"), Some(123450000000));
