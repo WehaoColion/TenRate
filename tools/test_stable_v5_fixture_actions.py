@@ -116,6 +116,22 @@ class RootReadinessTests(unittest.TestCase):
     def test_closed_before_root_takes_effect_retries_same_boot(self):
         self.run_steps([(1,"adb: unable to connect for root: closed"),(0,"restarting adbd as root")],("2000","2000","0"))
         self.assertEqual(self.calls.count(("root",)),2)
+    def test_success_exit_without_expected_ack_requires_same_boot_real_root(self):
+        for ack in ("", "restarting adbd as root\nadb: waiting for device to reconnect",
+                    "unknown build response"):
+            with self.subTest(ack=ack):
+                self.run_steps([(0,ack)],("2000","2000","0"))
+                self.assertEqual(self.calls.count(("root",)),1)
+                self.assertEqual(self.calls[-1],("shell","id","-u"))
+        with self.assertRaisesRegex(ValueError,"identity changed"):
+            self.run_steps([(0,"")],boots=(BOOT,"b"+BOOT[1:]))
+        with self.assertRaisesRegex(RuntimeError,"deadline exceeded"):
+            self.run_steps([(0,"")],())
+        self.assertEqual(self.calls.count(("root",)),1)
+    def test_root_restart_plain_offline_then_recheck_uid(self):
+        for msg in ("adb: device offline","adb: unable to connect for root: device offline"):
+            self.run_steps([(1,msg)])
+            self.assertEqual(self.calls.count(("root",)),1)
     def test_unchanged_shell_capped_at_three_root_requests(self):
         with self.assertRaisesRegex(RuntimeError,"did not switch"):self.run_steps([(1,"error: closed")]*3,())
         self.assertEqual(self.calls.count(("root",)),3)

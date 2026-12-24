@@ -22,6 +22,7 @@ on:
       - 'app/**'
       - 'tools/android*'
       - 'tools/install_android_storage_test_image.sh'
+      - 'tools/test_android_publish_steps.py'
       - 'documents/releases/README.md'
       - 'documents/releases/android/**'
       - 'gradle/**'

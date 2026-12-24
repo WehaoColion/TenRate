@@ -33905,6 +33905,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.onFocusChanged
@@ -35528,6 +35530,9 @@ private fun TimerHomeScreen(
     var autoScrollStepPx by remember { mutableStateOf(0f) }
     val reorderStartHaptic = rememberHapticPerformer(HapticFeedbackConstants.LONG_PRESS)
     val gridState = rememberLazyGridState()
+    // A board-owned LRU shares paragraph layouts across repeated tile readouts.
+    // rememberTextMeasurer follows the current font resolver, density and direction.
+    val tileTextMeasurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 16)
     val coroutineScope = rememberCoroutineScope()
     val autoScrollEdgePx = with(LocalDensity.current) { 104.dp.toPx() }
     val minimumSlotHysteresisPx = with(LocalDensity.current) { 12.dp.toPx() }
@@ -35790,6 +35795,7 @@ private fun TimerHomeScreen(
                 TimerTile(
                     modifier = Modifier.animateItemPlacement(animationSpec = timerTilePlacementAnimation),
                     slot = slot,
+                    textMeasurer = tileTextMeasurer,
                     clock = boardClock,
                     summaryNow = summaryNow,
                     displayIndex = index + 1,
@@ -35857,6 +35863,7 @@ private fun TimerHomeScreen(
                         translationY = draggedOverlayTopLeft.y
                     },
                 slot = draggedSlot,
+                textMeasurer = tileTextMeasurer,
                 clock = boardClock,
                 summaryNow = summaryNow,
                 displayIndex = draggedDisplayIndex,
@@ -37629,6 +37636,7 @@ internal fun BalancedIcon(
     contentDescription: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val opticalScale = opticalIconScale(imageVector)
     Box(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center
@@ -37637,13 +37645,20 @@ internal fun BalancedIcon(
             imageVector = imageVector,
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier
-                .fillMaxSize(0.88f)
-                .graphicsLayer {
-                    val scale = opticalIconScale(imageVector)
-                    scaleX = scale
-                    scaleY = scale
+            modifier = Modifier.fillMaxSize(0.88f).then(
+                when {
+                    opticalScale == 1f -> Modifier
+                    // A labeled icon's transformed semantics bounds are public.
+                    contentDescription != null -> Modifier.graphicsLayer {
+                        scaleX = opticalScale
+                        scaleY = opticalScale
+                    }
+                    else -> Modifier.drawWithContent {
+                        // Decorative artwork only. The surrounding control owns input.
+                        scale(opticalScale, pivot = center) { this@drawWithContent.drawContent() }
+                    }
                 }
+            )
         )
     }
 }
@@ -37766,6 +37781,7 @@ private fun SummaryCard(
 @Composable
 private fun TimerTile(
     modifier: Modifier = Modifier,
+    textMeasurer: androidx.compose.ui.text.TextMeasurer,
     slot: TimerSlot,
     clock: State<Long>,
     summaryNow: Long,
@@ -38043,6 +38059,7 @@ private fun TimerTile(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 TimerTileBodyText(
+                                    textMeasurer = textMeasurer,
                                     title = timerDialTitle,
                                     categoryLabel = category?.name ?: "未分类",
                                     categoryAccent = if (isRunning) {
@@ -38075,6 +38092,7 @@ private fun TimerTile(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     TimerTileBodyText(
+                                        textMeasurer = textMeasurer,
                                         title = timerDialTitle,
                                         categoryLabel = category?.name ?: "未分类",
                                         categoryAccent = if (isRunning) {
@@ -38135,6 +38153,7 @@ private fun TimerTile(
 
 @Composable
 private fun TimerTileBodyText(
+    textMeasurer: androidx.compose.ui.text.TextMeasurer,
     title: String,
     categoryLabel: String,
     categoryAccent: Color,
@@ -38151,6 +38170,7 @@ private fun TimerTileBodyText(
     )
     TimerReadout(
         elapsedMillis, compact = true,
+        measurer = textMeasurer,
         style = MaterialTheme.typography.titleLarge.copy(
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.4.sp

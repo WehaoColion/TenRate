@@ -11,6 +11,7 @@ on:
       - 'native/gridtimer_native/**'
       - 'tools/android*'
       - 'tools/install_android_storage_test_image.sh'
+      - 'tools/test_android_publish_steps.py'
       - 'documents/releases/README.md'
       - 'documents/releases/android/**'
       - 'gradle/**'
@@ -46,6 +47,9 @@ jobs:
           ./android_document_typing_probe_tests
           rustc +stable --edition=2021 -D warnings --test tools/android_directory_buffer_experiment.rs -o android_directory_buffer_tests
           ./android_directory_buffer_tests
+
+      - name: Replay official release guards offline
+        run: python3 -B -m unittest discover -s tools -p test_android_publish_steps.py -v
 
   history-readback-probe:
     name: Build the read-only Android SQLite history verifier

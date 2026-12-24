@@ -6,7 +6,8 @@ import subprocess
 import sys
 import time
 
-CLOSED = {"adb: unable to connect for root: closed", "adb: error: closed",
+CLOSED = {"adb: device offline", "adb: unable to connect for root: device offline",
+          "adb: unable to connect for root: closed", "adb: error: closed",
           "adb: error: device offline", "error: closed", "error: device offline"}
 
 def establish(api, serial, run, now=time.monotonic, sleep=time.sleep):
@@ -24,6 +25,7 @@ def establish(api, serial, run, now=time.monotonic, sleep=time.sleep):
         return s
     boot=None
     requests=0
+    unconfirmed=False
     while now()<deadline:
         try:
             # Also check the current UID after a lost root acknowledgement, before retrying root.
@@ -39,11 +41,24 @@ def establish(api, serial, run, now=time.monotonic, sleep=time.sleep):
             uid=call("shell","id","-u")
             if uid=="0" and now()<deadline: return
             if uid!="2000": raise ValueError("unexpected shell UID")
+            if unconfirmed:
+                # Unknown zero-exit reply never authorizes another root request.
+                # Only a fresh same-boot UID=0 can confirm a lost acknowledgement.
+                sleep(min(1,max(0,deadline-now())))
+                continue
             if requests>=3: raise RuntimeError("old AVD did not switch to root")
             requests+=1
             ack=call("root")
             if ack not in ("restarting adbd as root","adbd is already running as root"):
-                raise RuntimeError("unexpected root acknowledgement")
+                if any(x in ack.lower() for x in ("unauthorized", "not allowed", "permission denied",
+                                                   "cannot run as root", "authentication", "more than one")):
+                    raise RuntimeError("ADB explicitly refused the root request")
+                # Some platform-tools builds lose or append text to a successful
+                # response during the daemon restart. stdout/rc do not prove root.
+                # Do not echo arbitrary transport text and never issue root again
+                # on this path. Recheck only pinned API, qemu, boot ID, real UID.
+                unconfirmed=True
+                print("old_v7_root_ack=unconfirmed awaiting_same_boot_uid=true", flush=True)
         except (ConnectionError,subprocess.TimeoutExpired):
             pass
         sleep(min(1,max(0,deadline-now())))

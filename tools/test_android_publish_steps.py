@@ -22,7 +22,8 @@ def definitions():
     source = (ROOT / '.github/workflows/publish-apk.yml').read_text()
     code = textwrap.dedent(source.split("python3 - <<'PY'\n", 1)[1].rsplit('\n          PY', 1)[0])
     names = {'require_jobs', 'android_scoring_steps', 'windows_scoring_steps', 'verify_apk_identity',
-             'release_target', 'check_release', 'checked_assets', 'find_release'}
+             'release_target', 'check_release', 'checked_assets', 'find_release', 'acceptable',
+             'gate_pair', 'pin', 'origin_matches', 'require_current_pair'}
     module = ast.parse(code)
     module.body = [obj for obj in module.body if isinstance(obj, ast.FunctionDef) and obj.name in names]
     ns = {}
@@ -52,7 +53,7 @@ class PublishStepTests(unittest.TestCase):
 
     def test_android_names(self):
         self.assertEqual(len(self.required), 20)
-        self.assertEqual(sum(map(len, self.required.values())), 30)
+        self.assertEqual(sum(map(len, self.required.values())), 31)
         self.check(self.required, self.fixture(self.required))
 
     def test_both_upgrade_lanes_mandatory_on_exact_build_and_attempt(self):
@@ -123,6 +124,108 @@ class PublishStepTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.check(self.required, page)
 
+
+
+class PublishGatePairTests(unittest.TestCase):
+    android = 'android-release.yml'
+    windows = 'windows-parity.yml'
+
+    def setUp(self):
+        self.ns = definitions()
+        self.repo = 'fixture/TenRate'
+        self.commit = SHA
+        self.pages = {}
+        for path, run_id in [(self.android, 21), (self.windows, 35)]:
+            entry = dict(id=run_id, run_attempt=1, head_sha=SHA, head_branch='main',
+                         head_repository={'full_name': self.repo}, status='completed', conclusion='success',
+                         event='push', path='.github/workflows/' + path)
+            self.pages[path] = dict(total_count=1, workflow_runs=[entry])
+        def api(route):
+            if route == 'git/ref/heads/main':
+                return {'object': {'sha': self.commit}}
+            for path, page in self.pages.items():
+                if route == f'actions/workflows/{path}/runs?head_sha={SHA}&branch=main&per_page=100':
+                    return deepcopy(page)
+            self.fail('Unexpected gate route: ' + route)
+        self.ns.update(api=api, repo=self.repo)
+
+    def pair(self, waiting=False):
+        return self.ns['gate_pair'](SHA, waiting=waiting)
+
+    def row(self, path):
+        return self.pages[path]['workflow_runs'][0]
+
+    def test_either_completion_order_and_manual_exact_run(self):
+        for path in [self.android, self.windows]:
+            peer = self.windows if path == self.android else self.android
+            page = self.pages[peer]
+            row = self.row(peer)
+            for status in ['queued', 'in_progress', 'waiting', 'pending', 'requested']:
+                with self.subTest(peer=peer, status=status):
+                    row.update(status=status, conclusion=None)
+                    self.assertIsNone(self.pair(waiting=True))
+                    with self.assertRaises(SystemExit): self.pair()
+            page.update(total_count=0, workflow_runs=[])
+            self.assertIsNone(self.pair(waiting=True))
+            page.update(total_count=1, workflow_runs=[row])
+            row.update(status='completed', conclusion='success')
+            pair = self.pair()
+            e = dict(GITHUB_EVENT_NAME='workflow_run', ORIGIN_ID=str(self.row(path)['id']),
+                     ORIGIN_PATH='.github/workflows/' + path, ORIGIN_SHA=SHA, ORIGIN_ATTEMPT='1')
+            self.assertTrue(self.ns['origin_matches'](pair, SHA, e))
+            for change in [dict(ORIGIN_ID='9'), dict(ORIGIN_PATH='other/workflow.yml'),
+                           dict(ORIGIN_SHA='b'*40), dict(ORIGIN_ATTEMPT='2'), dict(GITHUB_EVENT_NAME='push')]:
+                with self.subTest(path=path, change=change):
+                    self.assertFalse(self.ns['origin_matches'](pair, SHA, dict(e, **change)))
+        env = {'GITHUB_EVENT_NAME': 'workflow_dispatch', 'APK_RUN_ID': '21'}
+        self.assertTrue(self.ns['origin_matches'](self.pair(), SHA, env))
+        for value in ['', '22', '21x', '+21', '0021']:
+            self.assertFalse(self.ns['origin_matches'](self.pair(), SHA, dict(env, APK_RUN_ID=value)))
+
+    def test_latest_run_including_new_failed_run_cannot_be_downgraded_to_green(self):
+        for path in [self.android, self.windows]:
+            page = self.pages[path]
+            row = self.row(path)
+            for change in [dict(conclusion='failure'), dict(conclusion='cancelled'), dict(conclusion='skipped'),
+                           dict(status='in_progress'), dict(path='.github/workflows/other.yml'),
+                           dict(head_sha='b'*40), dict(head_branch='other'), dict(head_repository=None),
+                           dict(run_attempt=0), dict(run_attempt=True)]:
+                with self.subTest(path=path, change=change):
+                    page.update(total_count=2, workflow_runs=[row, dict(row, id=80, **change)])
+                    with self.assertRaises(SystemExit): self.pair()
+            page.update(total_count=1, workflow_runs=[row])
+            page['total_count'] = 101
+            with self.assertRaises(SystemExit): self.pair(waiting=True)
+            page['total_count'] = 1
+
+    def test_final_recheck_detects_new_runs_reruns_and_main_switch(self):
+        pinned = self.ns['pin'](self.pair())
+        check = lambda: self.ns['require_current_pair'](SHA, pinned)
+        check()
+        for path in [self.android, self.windows]:
+            row = self.row(path)
+            for field, value in [('run_attempt', 2), ('id', 99), ('conclusion', 'failure'), ('status', 'in_progress')]:
+                with self.subTest(path=path, field=field):
+                    old = row[field]
+                    row[field] = value
+                    with self.assertRaises(SystemExit): check()
+                    row[field] = old
+        self.commit = 'b'*40
+        with self.assertRaises(SystemExit): check()
+
+    def test_guards_run_before_signing_and_on_both_main_workflows(self):
+        publisher = (ROOT / '.github/workflows/publish-apk.yml').read_text()
+        self.assertIn('workflows: [Android signed APK, Windows parity checks]', publisher)
+        self.assertIn('branches: [main]', publisher)
+        android = (ROOT / '.github/workflows/android-release.yml').read_text()
+        windows = (ROOT / '.github/workflows/windows-parity.yml').read_text()
+        for workflow in [android, windows]:
+            self.assertIn("- 'tools/test_android_publish_steps.py'", workflow)
+        contract = android.split('  repository-contract:\n', 1)[1].split('  history-readback-probe:\n', 1)[0]
+        self.assertIn('      - name: Replay official release guards offline', contract)
+        self.assertIn('python3 -B -m unittest discover -s tools -p test_android_publish_steps.py -v', contract)
+        self.assertIn('Replay official release guards offline',
+                      self.ns['android_scoring_steps']()['Android repository contract and historical error replay'])
 
 
 class PublishAssetTests(unittest.TestCase):
@@ -220,7 +323,7 @@ echo "Pkg.Revision=$ver" > "$d/source.properties"
         code = textwrap.dedent(src.split("python3 - <<'PY'\n",1)[1].rsplit('\n          PY',1)[0])
         code = code[code.index('has_tag = release_target(tag, commit)'):code.index('with open(os.environ')]
         for mode in ('new','partial','published','extra','corrupt','duplicate','missing-digest','missing-after-upload',
-                     'orphan-draft','ambiguous-drafts','wrong-draft-sha','public-incomplete','partial-state','main-advanced','wrong-tag'):
+                     'orphan-draft','ambiguous-drafts','wrong-draft-sha','public-incomplete','partial-state','main-advanced','android-rerun','windows-rerun','wrong-tag'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 apk = Path(directory) / 'tenfold_v3.0.3.133.apk'
                 checksum = Path(str(apk) + '.sha256')
@@ -283,7 +386,15 @@ echo "Pkg.Revision=$ver" > "$d/source.properties"
                     if route == 'git/ref/heads/main': return {'object':{'sha':'b'*40 if mode == 'main-advanced' else SHA}}
                     self.fail(f'Unexpected route: {route}')
                 ns = definitions()
-                ns.update(gh=gh, api=api, repo=repo, tag=self.tag, commit=SHA, apk=apk,
+                pinned = {'android-release.yml': (1, 1, SHA), 'windows-parity.yml': (2, 1, SHA)}
+                def read_pair(commit):
+                    self.assertEqual(commit, SHA)
+                    return {path: {'id': run_id, 'run_attempt': attempt + int(
+                            (mode == 'android-rerun' and path == 'android-release.yml') or
+                            (mode == 'windows-rerun' and path == 'windows-parity.yml')), 'head_sha': sha}
+                            for path, (run_id, attempt, sha) in pinned.items()}
+                ns.update(gh=gh, api=api, repo=repo, tag=self.tag, commit=SHA, apk=apk, pinned=pinned,
+                          gate_pair=read_pair,
                           checksum=checksum, digest=hashlib.sha256(apk.read_bytes()).hexdigest(),
                           version='3.0.3.133', run={'html_url':'fixture'}, hashlib=hashlib, json=json)
                 if mode in ('new','partial','published','orphan-draft'):
@@ -299,7 +410,7 @@ echo "Pkg.Revision=$ver" > "$d/source.properties"
                     with self.assertRaises(SystemExit):
                         exec(code,ns)
                     self.assertNotIn('PATCH',writes)
-                    if mode not in ('missing-after-upload','main-advanced'): self.assertEqual(writes,[])
+                    if mode not in ('missing-after-upload','main-advanced','android-rerun','windows-rerun'): self.assertEqual(writes,[])
 
 
 if __name__ == '__main__':
