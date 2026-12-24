@@ -333,17 +333,44 @@ internal fun directDocumentEdit(
     if (soft || live.composition != null) return null
     val keyboard = android.view.InputDevice.SOURCE_KEYBOARD
     val fromKeyboard = (source and keyboard) == keyboard
+    // A plain virtual Backspace and printable keys may arrive in one burst,
+    // before the Compose projection updates. Take exactly one edit from the
+    // live field; routing DEL through the IME but the next digit here could
+    // append to the old suffix. Nontrivial graphemes, composition, modifiers,
+    // physical keyboard deletion and the block-start merge keep their owners.
+    if (keyCode == android.view.KeyEvent.KEYCODE_DEL) {
+        if (!virtual || !plain || shifted ||
+            !(fromKeyboard || source == android.view.InputDevice.SOURCE_UNKNOWN)) return null
+        val end = live.selection.max
+        val start = if (live.selection.collapsed) end - 1 else live.selection.min
+        if (start < 0) return null
+        // Require an unambiguous printable ASCII boundary on each side. In
+        // particular never split an emoji, combining mark, keycap or CRLF.
+        fun simpleBoundary(index: Int) =
+            (index == 0 || live.text[index - 1] in ' '..'~') &&
+                (index == live.text.length || live.text[index] in ' '..'~')
+        if (!simpleBoundary(start) || !simpleBoundary(end)) return null
+        return live.copy(
+            annotatedString = live.annotatedString.subSequence(0, start) +
+                live.annotatedString.subSequence(end, live.text.length),
+            selection = TextRange(start)
+        )
+    }
     val number = plain && value in '0'.code..'9'.code &&
         keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9
+    val enter = plain && keyCode == android.view.KeyEvent.KEYCODE_ENTER
     // Android can deliver a coherent numeric key event with no declared source.
     // Limit this case to the virtual device and an exact key/character pair.
     val unclassifiedDigit = source == android.view.InputDevice.SOURCE_UNKNOWN &&
         virtual && number && keyCode - android.view.KeyEvent.KEYCODE_0 == value - '0'.code
+    val unclassifiedEnter = source == android.view.InputDevice.SOURCE_UNKNOWN && virtual && enter
     val directText = virtual && (plain || shifted) && value in ' '.code..'~'.code
-    if (!unclassifiedDigit && !(fromKeyboard && (directText || number))) return null
+    if (!unclassifiedDigit && !unclassifiedEnter &&
+        !(fromKeyboard && (directText || number || enter))) return null
     val from = live.selection.min
-    val next = live.text.replaceRange(from, live.selection.max, value.toChar().toString())
-    return TextFieldValue(next, TextRange(from + 1))
+    val inserted = if (enter) "\n" else value.toChar().toString()
+    val next = live.text.replaceRange(from, live.selection.max, inserted)
+    return TextFieldValue(next, TextRange(from + inserted.length))
 }
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)

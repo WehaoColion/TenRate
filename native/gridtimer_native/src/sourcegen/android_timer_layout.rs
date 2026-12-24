@@ -31,10 +31,92 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         return Ok(base.to_owned());
     }
     let mut source = base.to_owned();
+    // Foundation's lambda offset uses placeRelativeWithLayer even at (0, 0).
+    // Retain the layout node and animation; only a displaced tile needs that
+    // extra layer. Read the animated pixel value in placement, not composition.
+    replace(
+        &mut source,
+        "import androidx.compose.ui.unit.IntOffset\n",
+        "import androidx.compose.ui.layout.layout\nimport androidx.compose.ui.unit.IntOffset\n",
+    )?;
+    section(
+        &mut source,
+        "private fun TimerTile(\n",
+        "private fun TimerTileBodyText(\n",
+        |tile| {
+            replace(tile,
+                r####"                                testTag = "slot_quick_actions_${slot.id}","####,
+                r####"                                testTag = "slot_quick_actions_${slot.id}",
+                                releaseIdleLiftLayer = true,"####,
+            )?;
+            replace(
+                tile,
+                "    val animatedPreviewOffset by animateIntOffsetAsState(",
+                "    val animatedPreviewOffset = animateIntOffsetAsState(",
+            )?;
+            replace(
+                tile,
+                "    val positionedModifier = modifier.offset { animatedPreviewOffset }",
+                r#"    val previewPlacement = remember(animatedPreviewOffset) {
+        Modifier.layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            layout(placeable.width, placeable.height) {
+                // The target may already be zero while a tile is springing back.
+                val px = animatedPreviewOffset.value
+                if (px == IntOffset.Zero) {
+                    placeable.placeRelative(0, 0)
+                } else {
+                    placeable.placeRelativeWithLayer(px.x, px.y)
+                }
+            }
+        }
+    }
+    val positionedModifier = modifier.then(previewPlacement)"#,
+            )
+        },
+    )?;
+    section(
+        &mut source,
+        "private fun ChromeIconButton(\n",
+        "private fun SlotBadge(",
+        |button| {
+            replace(button,
+                r####"    testTag: String? = null,"####,
+                r####"    testTag: String? = null,
+    releaseIdleLiftLayer: Boolean = false,"####,
+            )?;
+            replace(button,
+                r####"    val lift by animateFloatAsState("####,
+                r####"    val lift = animateFloatAsState("####,
+            )?;
+            replace(button,
+                r####"            .graphicsLayer { translationY = lift }"####,
+                r####"            .then(if (!releaseIdleLiftLayer) Modifier.graphicsLayer { translationY = lift.value }
+                else remember(lift) {
+                    // The same layout and click nodes survive press, cancel and rebound.
+                    // Only crossing zero invalidates placement; motion updates the layer.
+                    val moving = androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+                        lift.value != 0f
+                    }
+                    Modifier.layout { measurable, constraints ->
+                        val child = measurable.measure(constraints)
+                        layout(child.width, child.height) {
+                            if (moving.value) child.placeWithLayer(0, 0) { translationY = lift.value }
+                            else child.place(0, 0)
+                        }
+                    }
+                })"####,
+            )
+        },
+    )?;
     replace(
         &mut source,
         "modifier = Modifier.animateItemPlacement(animationSpec = timerTilePlacementAnimation),",
-        "// Placement motion belongs to an explicit reorder, not a timer state update.\n                    modifier = if (dragSession != null || pendingCommittedSlotOrder != null) {\n                        Modifier.animateItemPlacement(animationSpec = timerTilePlacementAnimation)\n                    } else {\n                        Modifier\n                    },",
+        "// Placement motion belongs to an explicit reorder, not a timer state update.\n                    modifier = if (dragSession != null || pendingCommittedSlotOrder != null) {\n                        Modifier.animateItem(
+                            fadeInSpec = null,
+                            placementSpec = timerTilePlacementAnimation,
+                            fadeOutSpec = null
+                        )\n                    } else {\n                        Modifier\n                    },",
     )?;
     section(
         &mut source,
@@ -114,5 +196,118 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             "                fontWeight = FontWeight.Medium,\n                fontFeatureSettings = \"tnum\"\n")
         },
     )?;
+    // Header action badges require translation only while pressed or rebounding.
+    // Keep their layout and input nodes mounted, dropping the identity layer at rest.
+    section(
+        &mut source,
+        "internal fun MiniChromeIconBadge(\n",
+        "internal fun shouldDismissTimerDetailDrag(\n",
+        |badge| {
+            replace(badge,
+                "    val lift by animateFloatAsState(",
+                "    val lift = animateFloatAsState(",
+            )?;
+            replace(badge,
+                "            .graphicsLayer { translationY = lift }",
+                r#"            .then(if (testTag != "home_header_history" && testTag != "home_header_theme")
+                Modifier.graphicsLayer { translationY = lift.value }
+                else remember(lift) {
+                    val moving = androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+                        lift.value != 0f
+                    }
+                    Modifier.layout { measurable, constraints ->
+                        val child = measurable.measure(constraints)
+                        layout(child.width, child.height) {
+                            if (moving.value) child.placeWithLayer(0, 0) { translationY = lift.value }
+                            else child.place(0, 0)
+                        }
+                    }
+                })"#,
+            )
+        },
+    )?;
     Ok(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_header_actions_preserve_press_rebound_and_input() {
+        let input = crate::android_timer_latency::tests::rendered(SCREEN);
+        let output = render(SCREEN, &input).unwrap();
+        let badge = output.split_once("internal fun MiniChromeIconBadge(\n").unwrap().1
+            .split_once("internal fun shouldDismissTimerDetailDrag(\n").unwrap().0;
+        for required in [
+            "val lift = animateFloatAsState(",
+            "targetValue = if (pressed) 1.5f else 0f",
+            "animationSpec = componentPressSpring",
+            "if (testTag != \"home_header_history\" && testTag != \"home_header_theme\")",
+            "val child = measurable.measure(constraints)",
+            "layout(child.width, child.height)",
+            "if (moving.value) child.placeWithLayer(0, 0) { translationY = lift.value }",
+            "else child.place(0, 0)",
+        ] { assert!(badge.contains(required), "{required}"); }
+        assert_eq!(badge.matches(".clickable(").count(), 1);
+    }
+
+    #[test]
+    fn idle_lift_elision_is_only_for_board_quick_actions() {
+        let input = crate::android_timer_latency::tests::rendered(SCREEN);
+        let output = render(SCREEN, &input).unwrap();
+        let tile = output.split_once("private fun TimerTile(").unwrap().1
+            .split_once("private fun TimerTileBodyText(").unwrap().0;
+        assert_eq!(output.matches("releaseIdleLiftLayer = true").count(), 1);
+        assert!(tile.contains("testTag = \"slot_quick_actions_${slot.id}\",\n                                releaseIdleLiftLayer = true,"));
+        let button = output.split_once("private fun ChromeIconButton(").unwrap().1
+            .split_once("private fun SlotBadge(").unwrap().0;
+        for anchor in [
+            "releaseIdleLiftLayer: Boolean = false",
+            "val lift = animateFloatAsState(", "targetValue = if (pressed) 2f else 0f",
+            "animationSpec = componentPressSpring", ".size(44.dp)",
+            "if (!releaseIdleLiftLayer) Modifier.graphicsLayer { translationY = lift.value }",
+            "else remember(lift)", "lift.value != 0f", "if (moving.value) child.placeWithLayer(0, 0) { translationY = lift.value }",
+            "else child.place(0, 0)", "shadowElevation = shadow",
+        ] { assert!(button.contains(anchor), "{anchor}"); }
+        assert_eq!(button.matches(".clickable(").count(), 1);
+        assert!(button.find("else child.place(0, 0)").unwrap() < button.find(".clickable(").unwrap());
+    }
+
+    #[test]
+    fn tile_preview_keeps_relative_placement_but_skips_the_idle_layer() {
+        let input = crate::android_timer_latency::tests::rendered(SCREEN);
+        let output = render(SCREEN, &input).unwrap();
+        assert_eq!(output.matches("import androidx.compose.ui.layout.layout\n").count(), 1);
+        let tile = output.split_once("private fun TimerTile(").unwrap().1
+            .split_once("private fun TimerTileBodyText(").unwrap().0;
+        assert!(!tile.contains("modifier.offset {"));
+        assert_eq!(tile.matches("animatedPreviewOffset.value").count(), 1);
+        for required in [
+            "IntOffset(previewOffset.x.roundToInt(), previewOffset.y.roundToInt())",
+            "val animatedPreviewOffset = animateIntOffsetAsState(",
+            "targetValue = previewOffsetTarget",
+            "animationSpec = placementAnimationSpec",
+            "val previewPlacement = remember(animatedPreviewOffset)",
+            "val placeable = measurable.measure(constraints)",
+            "layout(placeable.width, placeable.height) {",
+            "val positionedModifier = modifier.then(previewPlacement)",
+            "positionedModifier.then(interactiveSurfaceModifier)",
+            "Box(modifier = positionedModifier)",
+        ] {
+            assert!(tile.contains(required), "{required}");
+        }
+        let placement = tile.split_once("layout(placeable.width, placeable.height) {").unwrap().1
+            .split_once("val positionedModifier").unwrap().0;
+        let steps: Vec<_> = placement.lines().map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//")).take(6).collect();
+        assert_eq!(steps, [
+            "val px = animatedPreviewOffset.value",
+            "if (px == IntOffset.Zero) {",
+            "placeable.placeRelative(0, 0)",
+            "} else {",
+            "placeable.placeRelativeWithLayer(px.x, px.y)",
+            "}",
+        ]);
+    }
 }

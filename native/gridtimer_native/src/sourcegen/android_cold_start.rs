@@ -3,6 +3,36 @@
 const REPOSITORY: &str = "com/ofairyo/gridtimer/data/TimerRepository.kt";
 const ACTIVITY: &str = "com/ofairyo/gridtimer/MainActivity.kt";
 
+// AppCompat 1.7's first migration can run during attachBaseContext, before
+// onCreate registers an active delegate. Its delegate-based locale read then
+// looks empty even when Settings has already selected an app language. Honor
+// that explicit framework choice using the same one-time marker as AppCompat.
+// Leave empty framework state to normal legacy migration and follow-system.
+const LOCALE_HANDOFF: &str = r#"    override fun attachBaseContext(newBase: Context) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                val marker = android.content.ComponentName(
+                    newBase, androidx.appcompat.app.AppLocalesMetadataHolderService::class.java
+                )
+                val pm = newBase.packageManager
+                if (pm.getComponentEnabledSetting(marker) == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT &&
+                    !androidx.core.app.LocaleManagerCompat.getApplicationLocales(newBase).isEmpty
+                ) {
+                    pm.setComponentEnabledSetting(
+                        marker,
+                        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        android.content.pm.PackageManager.DONT_KILL_APP
+                    )
+                }
+            } catch (failure: RuntimeException) {
+                android.util.Log.w("GridTimer", "App locale migration check unavailable", failure)
+            }
+        }
+        super.attachBaseContext(newBase)
+    }
+
+"#;
+
 pub fn render(path: &str, source: &str) -> Result<String, String> {
     let (old, new) = match path {
         REPOSITORY => (
@@ -26,15 +56,24 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
     let mut source = source.to_owned();
     if path == ACTIVITY {
         let anchor = "    override fun onCreate(savedInstanceState: Bundle?)";
-        if source.matches(anchor).count() != 1 || source.contains("override fun onUserInteraction(") {
+        if source.matches(anchor).count() != 1
+            || source.contains("override fun onUserInteraction(")
+            || source.contains("override fun attachBaseContext(")
+        {
             return Err("activity maintenance interaction anchor changed".into());
         }
-        source = source.replacen(anchor, &format!(r#"    override fun onUserInteraction() {{
+        source = source.replacen(
+            anchor,
+            &format!(
+                r#"{LOCALE_HANDOFF}    override fun onUserInteraction() {{
         super.onUserInteraction()
         GridTimerApplication.timerRepository(this).recordNoteMaintenanceInteraction()
     }}
 
-{anchor}"#), 1);
+{anchor}"#
+            ),
+            1,
+        );
     }
     if source.matches(old).count() != 1 {
         return Err(format!("cold startup anchor is not unique: {path}"));
@@ -75,6 +114,58 @@ mod tests {
             .contains("private val stateDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED)"));
         assert!(repository.contains("CoroutineScope(SupervisorJob() + Dispatchers.IO)"));
         assert!(repository.contains("initializationJob.join()"));
+    }
+
+    #[test]
+    fn explicit_platform_locale_wins_before_the_first_appcompat_delegate_exists() {
+        let activity = rendered(ACTIVITY);
+        let (guard, _) = activity
+            .split_once("super.attachBaseContext(newBase)")
+            .expect("guard must precede AppCompat attachment");
+        assert_eq!(
+            activity.matches("override fun attachBaseContext(").count(),
+            1
+        );
+        assert_eq!(activity.matches("super.attachBaseContext(").count(), 1);
+        let mut remaining = guard;
+        for required in [
+            "override fun attachBaseContext(newBase: Context)",
+            "if (android.os.Build.VERSION.SDK_INT >= 33)",
+            "androidx.appcompat.app.AppLocalesMetadataHolderService::class.java",
+            "pm.getComponentEnabledSetting(marker) == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT &&",
+            "!androidx.core.app.LocaleManagerCompat.getApplicationLocales(newBase).isEmpty",
+            "pm.setComponentEnabledSetting(",
+            "android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,",
+            "android.content.pm.PackageManager.DONT_KILL_APP",
+        ] {
+            remaining = remaining.split_once(required).expect(required).1;
+        }
+        // Never write a locale list, infer one from system resources, or
+        // preempt the migration of a saved language on a device upgrade.
+        assert!(!guard.contains("setApplicationLocales("));
+        assert!(!guard.contains("AppCompatDelegate.getApplicationLocales("));
+        assert_eq!(guard.matches("setComponentEnabledSetting(").count(), 1);
+        let manifest = super::super::android_sources::SOURCES
+            .iter()
+            .find(|source| source.path == "AndroidManifest.xml")
+            .unwrap()
+            .contents;
+        let service = manifest
+            .split_once("androidx.appcompat.app.AppLocalesMetadataHolderService")
+            .unwrap()
+            .1
+            .split_once("</service>")
+            .unwrap()
+            .0;
+        for attribute in [
+            r#"android:enabled="false""#,
+            r#"android:exported="false""#,
+            r#"android:name="autoStoreLocales""#,
+            r#"android:value="true""#,
+        ] {
+            assert!(service.contains(attribute));
+        }
+        assert!(render(ACTIVITY, &activity).is_err());
     }
 
     #[test]

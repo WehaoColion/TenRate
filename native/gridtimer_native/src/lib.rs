@@ -21,7 +21,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod ai_client;
 mod android_ai_images;
+#[cfg(unix)]
+mod android_temp_cache;
 mod android_game_bell;
+mod android_sticky_input;
 mod android_agent_progress;
 #[cfg(any(target_os = "android", test))]
 mod android_agent_registry;
@@ -39,6 +42,8 @@ pub mod android_history_chunks;
 pub mod android_history_sqlite;
 pub mod android_snapshot_verifier;
 pub mod app_data;
+mod timer_readout;
+use timer_readout::{format_compact_timer_duration, format_long_duration, ClockBuffer};
 #[cfg(not(target_os = "android"))]
 pub mod desktop_agent;
 #[cfg(not(target_os = "android"))]
@@ -4377,15 +4382,19 @@ fn string_array_from_slice(env: &mut JNIEnv, values: &[&str]) -> jobjectArray {
     result.into_raw()
 }
 
+fn string_array_value(env: &mut JNIEnv, values: &JObjectArray, index: i32) -> Option<String> {
+    let raw_value = env.get_object_array_element(values, index).ok()?;
+    let java_string = JString::from(raw_value);
+    let value: String = env.get_string(&java_string).ok()?.into();
+    env.delete_local_ref(java_string).ok()?;
+    Some(value)
+}
+
 fn string_array_values(env: &mut JNIEnv, values: &JObjectArray) -> Option<Vec<String>> {
     let value_count = env.get_array_length(values).ok()? as usize;
     let mut result = Vec::with_capacity(value_count);
     for index in 0..value_count {
-        let raw_value = env.get_object_array_element(values, index as i32).ok()?;
-        let java_string = JString::from(raw_value);
-        let value: String = env.get_string(&java_string).ok()?.into();
-        env.delete_local_ref(java_string).ok()?;
-        result.push(value);
+        result.push(string_array_value(env, values, index as i32)?);
     }
     Some(result)
 }
@@ -6831,7 +6840,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
     _class: JClass,
     duration_millis: jlong,
 ) -> jstring {
-    new_java_string(&mut env, &format_long_duration(duration_millis))
+    new_java_string(&mut env, format_long_duration(duration_millis, &mut ClockBuffer::default()))
 }
 
 #[no_mangle]
@@ -6840,7 +6849,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
     _class: JClass,
     duration_millis: jlong,
 ) -> jstring {
-    new_java_string(&mut env, &format_compact_timer_duration(duration_millis))
+    new_java_string(&mut env, format_compact_timer_duration(duration_millis, &mut ClockBuffer::default()))
 }
 
 #[no_mangle]
@@ -7953,7 +7962,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
     let Some(updated_values) = long_array_values(&env, &updated_at_epoch_millis) else {
         return int_array_from_slice(env, &[]);
     };
-    let Some(title_values) = string_array_values(&mut env, &titles) else {
+    let Ok(title_count) = env.get_array_length(&titles) else {
         return int_array_from_slice(env, &[]);
     };
     let Some(indices) = sort_note_indices(
@@ -7961,7 +7970,8 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
         &pinned_values,
         &created_values,
         &updated_values,
-        &title_values,
+        title_count as usize,
+        |i| string_array_value(&mut env, &titles, i),
     ) else {
         return int_array_from_slice(env, &[]);
     };
@@ -8365,34 +8375,6 @@ fn format_notification_duration(duration_millis: i64) -> String {
     }
 }
 
-fn format_long_duration(duration_millis: i64) -> String {
-    let total_seconds = (duration_millis / 1_000).max(0);
-    let hours = total_seconds / 3_600;
-    let minutes = (total_seconds % 3_600) / 60;
-    let seconds = total_seconds % 60;
-
-    if hours >= 100 {
-        format!("{hours}h {minutes:02}m")
-    } else {
-        format!("{hours:02}:{minutes:02}:{seconds:02}")
-    }
-}
-
-fn format_compact_timer_duration(duration_millis: i64) -> String {
-    let total_seconds = (duration_millis / 1_000).max(0);
-    let hours = total_seconds / 3_600;
-    let minutes = (total_seconds % 3_600) / 60;
-    let seconds = total_seconds % 60;
-
-    if hours >= 100 {
-        format!("{}天", hours / 24)
-    } else if hours > 0 {
-        format!("{hours:02}:{minutes:02}")
-    } else {
-        format!("{minutes:02}:{seconds:02}")
-    }
-}
-
 fn format_compact_duration_label(duration_millis: i64) -> String {
     let total_minutes = duration_millis / 60_000;
     let hours = total_minutes / 60;
@@ -8703,55 +8685,66 @@ fn sort_note_indices(
     pinned_flags: &[jboolean],
     created_at_epoch_millis: &[i64],
     updated_at_epoch_millis: &[i64],
-    titles: &[String],
+    title_count: usize,
+    mut read_title: impl FnMut(i32) -> Option<String>,
 ) -> Option<Vec<i32>> {
+    use std::cmp::Reverse;
+
     let count = pinned_flags.len();
     if created_at_epoch_millis.len() != count
         || updated_at_epoch_millis.len() != count
-        || titles.len() != count
+        || title_count != count
     {
         return None;
     }
 
-    let mut indices: Vec<usize> = (0..count).collect();
-    indices.sort_by(|left, right| {
-        let left_pinned = pinned_flags[*left] == JNI_TRUE;
-        let right_pinned = pinned_flags[*right] == JNI_TRUE;
-        right_pinned.cmp(&left_pinned).then_with(|| {
-            compare_note_sort_fields(
-                sort_mode_code,
-                *left,
-                *right,
-                created_at_epoch_millis,
-                updated_at_epoch_millis,
-                titles,
-            )
-        })
-    });
-    Some(indices.into_iter().map(|index| index as i32).collect())
-}
+    // Keep the JNI output indices throughout. All modes are stable and put pins first.
+    let mut indices: Vec<_> = (0..i32::try_from(count).ok()?).collect();
+    let unpinned = |i: i32| pinned_flags[i as usize] != JNI_TRUE;
+    let created = |i: i32| created_at_epoch_millis[i as usize];
+    let updated = |i: i32| updated_at_epoch_millis[i as usize];
+    let mut title_key = |i| {
+        let mut title = read_title(i)?;
+        if title.is_ascii() {
+            title.make_ascii_lowercase();
+            Some(title)
+        } else {
+            Some(title.to_lowercase())
+        }
+    };
 
-fn compare_note_sort_fields(
-    sort_mode_code: i32,
-    left: usize,
-    right: usize,
-    created_at_epoch_millis: &[i64],
-    updated_at_epoch_millis: &[i64],
-    titles: &[String],
-) -> Ordering {
     match sort_mode_code {
-        1 => created_at_epoch_millis[right]
-            .cmp(&created_at_epoch_millis[left])
-            .then_with(|| updated_at_epoch_millis[right].cmp(&updated_at_epoch_millis[left])),
-        2 => created_at_epoch_millis[left]
-            .cmp(&created_at_epoch_millis[right])
-            .then_with(|| compare_case_insensitive(&titles[left], &titles[right])),
-        3 => compare_case_insensitive(&titles[left], &titles[right])
-            .then_with(|| updated_at_epoch_millis[left].cmp(&updated_at_epoch_millis[right])),
-        _ => updated_at_epoch_millis[right]
-            .cmp(&updated_at_epoch_millis[left])
-            .then_with(|| created_at_epoch_millis[right].cmp(&created_at_epoch_millis[left])),
+        1 => indices.sort_by_key(|&i| (unpinned(i), Reverse(created(i)), Reverse(updated(i)))),
+        2 => {
+            // Only equal creation times within the same pin group need a JNI title read.
+            let primary = |&i: &i32| (unpinned(i), created(i));
+            indices.sort_by_key(primary);
+            let mut keys = Vec::new();
+            for tied in indices.chunk_by_mut(|a, b| primary(a) == primary(b)) {
+                if tied.len() < 2 {
+                    continue;
+                }
+                keys.reserve(tied.len());
+                for &i in tied.iter() {
+                    keys.push((title_key(i)?, i));
+                }
+                // Original index breaks folded-title ties without changing input order.
+                keys.sort_unstable();
+                for (index, (_, i)) in tied.iter_mut().zip(keys.drain(..)) {
+                    *index = i;
+                }
+            }
+        }
+        3 => {
+            let mut keys = Vec::with_capacity(count);
+            for &i in &indices {
+                keys.push(title_key(i)?);
+            }
+            indices.sort_by_key(|&i| (unpinned(i), &keys[i as usize], updated(i)));
+        }
+        _ => indices.sort_by_key(|&i| (unpinned(i), Reverse(updated(i)), Reverse(created(i)))),
     }
+    Some(indices)
 }
 
 fn sort_trashed_note_indices(
@@ -8768,10 +8761,6 @@ fn sort_trashed_note_indices(
             .then_with(|| updated_at_epoch_millis[*right].cmp(&updated_at_epoch_millis[*left]))
     });
     Some(indices.into_iter().map(|index| index as i32).collect())
-}
-
-fn compare_case_insensitive(left: &str, right: &str) -> Ordering {
-    left.to_lowercase().cmp(&right.to_lowercase())
 }
 
 fn format_ratio_percent(value: f32) -> String {
@@ -10963,16 +10952,17 @@ mod tests {
 
     #[test]
     fn ui_duration_formatters_match_kotlin_outputs() {
-        assert_eq!("01:01:01", format_long_duration(3_661_000));
+        let mut buf = super::ClockBuffer::default();
+        assert_eq!("01:01:01", format_long_duration(3_661_000, &mut buf));
         assert_eq!(
             "123h 45m",
-            format_long_duration((123 * 3_600 + 45 * 60) * 1_000)
+            format_long_duration((123 * 3_600 + 45 * 60) * 1_000, &mut buf)
         );
         assert_eq!(
             "03:43",
-            format_compact_timer_duration((3 * 60 + 43) * 1_000)
+            format_compact_timer_duration((3 * 60 + 43) * 1_000, &mut buf)
         );
-        assert_eq!("4天", format_compact_timer_duration(100 * 3_600 * 1_000));
+        assert_eq!("4天", format_compact_timer_duration(100 * 3_600 * 1_000, &mut buf));
         assert_eq!("1小时 30分", format_compact_duration_label(90 * 60 * 1_000));
         assert_eq!(
             "今日 30分 · 占 25%",
@@ -11879,29 +11869,65 @@ mod tests {
         let pinned = [JNI_FALSE, JNI_TRUE, JNI_FALSE, JNI_FALSE];
         let created = [30, 10, 20, 40];
         let updated = [60, 50, 70, 10];
-        let titles = vec![
-            "zeta".to_string(),
-            "Pinned".to_string(),
-            "alpha".to_string(),
-            "beta".to_string(),
-        ];
+        let titles = ["zeta", "Pinned", "alpha", "beta"];
 
-        assert_eq!(
-            Some(vec![1, 2, 0, 3]),
-            sort_note_indices(0, &pinned, &created, &updated, &titles)
-        );
-        assert_eq!(
-            Some(vec![1, 2, 0, 3]),
-            sort_note_indices(2, &pinned, &created, &updated, &titles)
-        );
-        assert_eq!(
-            Some(vec![1, 2, 3, 0]),
-            sort_note_indices(3, &pinned, &created, &updated, &titles)
-        );
-        assert_eq!(
-            None,
-            sort_note_indices(0, &pinned, &created[..3], &updated, &titles)
-        );
+        let sort = |mode, dates: &[i64]| {
+            sort_note_indices(mode, &pinned, dates, &updated, titles.len(), |i| {
+                Some(titles[i as usize].to_owned())
+            })
+        };
+
+        assert_eq!(Some(vec![1, 2, 0, 3]), sort(0, &created));
+        assert_eq!(Some(vec![1, 2, 0, 3]), sort(2, &created));
+        assert_eq!(Some(vec![1, 2, 3, 0]), sort(3, &created));
+        assert_eq!(None, sort(0, &created[..3]));
+    }
+
+    #[test]
+    fn note_sort_reads_each_required_title_once_and_preserves_unicode_ties() {
+        let pinned = [0, 0, 0, 1, 0, 0, 0, 0];
+        let created = [30, 30, 30, 30, 40, 50, 60, 60];
+        let updated = [50, 10, 50, 0, 99, 99, 4, 4];
+        let titles = ["İ", "i\u{307}", "A", "zzz", "猫", "B", "ΟΣ", "ος"];
+        for (mode, expected, reads) in [
+            (0, [3, 5, 4, 0, 2, 1, 6, 7], [0; 8]),
+            (1, [3, 6, 7, 5, 4, 0, 2, 1], [0; 8]),
+            (2, [3, 2, 0, 1, 4, 5, 6, 7], [1, 1, 1, 0, 0, 0, 1, 1]),
+            (3, [3, 2, 5, 1, 0, 6, 7, 4], [1; 8]),
+            (-1, [3, 5, 4, 0, 2, 1, 6, 7], [0; 8]),
+        ] {
+            let mut actual_reads = [0; 8];
+            let indices = sort_note_indices(mode, &pinned, &created, &updated, titles.len(), |i| {
+                actual_reads[i as usize] += 1;
+                Some(titles[i as usize].to_owned())
+            });
+            assert_eq!(indices.unwrap(), expected, "mode {mode}");
+            assert_eq!(actual_reads, reads, "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn note_sort_rejects_malformed_columns_and_failed_title_reads() {
+        for mode in 0..=3 {
+            assert_eq!(
+                sort_note_indices(mode, &[0], &[1], &[2], 0, |_| unreachable!()),
+                None
+            );
+            assert_eq!(
+                sort_note_indices(mode, &[0], &[1], &[], 1, |_| unreachable!()),
+                None
+            );
+            assert_eq!(
+                sort_note_indices(mode, &[], &[], &[], 0, |_| unreachable!()),
+                Some(vec![])
+            );
+        }
+        for mode in [2, 3] {
+            assert_eq!(
+                sort_note_indices(mode, &[0, 0], &[1, 1], &[2, 2], 2, |_| None),
+                None
+            );
+        }
     }
 
     #[test]

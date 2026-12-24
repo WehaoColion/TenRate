@@ -56,6 +56,27 @@ fn build(sample: &Path, manifest: &Path, rows: u32) -> Result<(), Box<dyn Error>
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(feature = "device-readback")]
+    if let [mode, old_db, new_db, live, history, stage] = args.as_slice() {
+        if mode == "--compare-official-stable-v5" {
+            return migration_fixture::stable_v5_witness::compare(
+                Path::new(old_db), Path::new(new_db),
+                live.to_str().ok_or("Invalid live digest")?,
+                history.to_str().ok_or("Invalid history digest")?,
+                stage.to_str().ok_or("Invalid stable checkpoint")?,
+            );
+        }
+    }
+    #[cfg(feature = "device-readback")]
+    if let [mode, database] = args.as_slice() {
+        if mode == "--growth-pages" {
+            print!("{}", migration_fixture::growth_pages::report(Path::new(database))?);
+            return Ok(());
+        }
+        if mode == "--growth-initial" || mode == "--verify-growth" {
+            return migration_fixture::growth_readback::run(Path::new(database), mode == "--verify-growth");
+        }
+    }
     #[cfg(all(target_os = "android", feature = "device-readback"))]
     if let [mode, size] = args.as_slice() {
         if mode == "--reserve-migration-space" {
@@ -64,6 +85,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     #[cfg(feature = "device-readback")]
     if let [mode, database, manifest, rows] = args.as_slice() {
+        if mode == "--compare-frozen-v11" {
+            return migration_fixture::legacy_witness::compare(Path::new(database), Path::new(manifest), rows.to_str().ok_or("Missing exclusive media digest")?);
+        }
         if mode == "--seed-migration" {
             return migration_fixture::seed(Path::new(database), Path::new(manifest), rows.to_str().ok_or("Invalid original digest")?);
         }

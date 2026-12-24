@@ -696,3 +696,227 @@ fn rust_create_delta_rejects_invalid_or_dangling_parent_without_partial_projecti
         &dangling, "create_page", "future", "", "补建", 1003
     ).is_some());
 }
+
+fn set_typed_cycle_edge(raw: &mut Value, source: &str, parent: &str) {
+    raw["notes"].as_array_mut().unwrap().iter_mut()
+        .find(|n| n["id"] == source).unwrap()["document"]["knowledge"]["parentId"] = json!(parent);
+}
+
+fn cyclic_root_fixture() -> Value {
+    let raw = create_note_folder_app_data_json(&state(), "legacy-home", "旧目录", 1001).unwrap();
+    let raw = action(&raw, "create_page", "a", "legacy-home", "甲", 1002);
+    let raw = action(&raw, "create_page", "b", "a", "乙", 1003);
+    let raw = action(&raw, "create_page", "leaf", "b", "子页", 1004);
+    let raw = action(&raw, "create_page", "unrelated", "", "不动", 1005);
+    let mut source = note(&raw, "a");
+    source["content"] = json!("第一版 👀");
+    source["document"]["knowledge"]["order"] = json!(23);
+    source["document"]["blocks"] = json!([{"id":"text","type":"TEXT","text":"第一版 👀"}]);
+    source["attachments"] = json!([{
+        "id":"fixture-image", "kind":"IMAGE", "mimeType":"image/png", "displayName":"fixture.png",
+        "sha256":"12457e793b313b4283017da4e1fc5965abffd4e0eb9190219635174d4a3aa810",
+        "width":32, "height":16
+    }]);
+    let raw = upsert_note_app_data_json(&raw, &source.to_string(), 1006).unwrap();
+    let mut source = note(&raw, "a");
+    let latest = source["latestVersionId"].as_str().unwrap().to_owned();
+    source["content"] = json!("第二版 🍃");
+    source["document"]["blocks"][0]["text"] = json!("第二版 🍃");
+    let raw = create_note_version_app_data_json(
+        &raw, &source.to_string(), "", &latest, "cycle-test-current", 1007).unwrap();
+    let mut raw: Value = serde_json::from_str(&raw).unwrap();
+    set_typed_cycle_edge(&mut raw, "a", "b");
+    raw
+}
+
+#[test]
+fn knowledge_hierarchy_explicit_root_repair_detaches_only_the_selected_cycle_edge() {
+    let broken = cyclic_root_fixture();
+    let raw = broken.to_string();
+    assert!(sanitize_app_data_json(&raw, 1010).is_none());
+    let before = note(&raw, "a");
+    let repaired = action(&raw, "move", "a", "", "", 1010);
+    assert_eq!(sanitize_app_data_json(&repaired, 1011).as_deref(), Some(repaired.as_str()));
+    let after = note(&repaired, "a");
+    assert!(after["document"]["knowledge"]["parentId"].is_null());
+    assert!(after["folderId"].is_null());
+    assert_eq!(after["document"]["knowledge"]["order"], before["document"]["knowledge"]["order"]);
+    assert_eq!(after["document"]["blocks"], before["document"]["blocks"]);
+    assert_eq!(after["content"], before["content"]);
+    assert_eq!(after["attachments"], before["attachments"]);
+    assert_eq!(after["latestVersionId"], before["latestVersionId"]);
+    let versions = before["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0], after["versions"][0]);
+    assert_eq!(versions[1]["id"], after["versions"][1]["id"]);
+    assert_eq!(versions[1]["content"], after["versions"][1]["content"]);
+    let history = after["revisions"].as_array().unwrap().iter()
+        .find(|snapshot| snapshot["label"] == "层级移动前").unwrap();
+    assert_eq!(history["document"]["knowledge"]["parentId"], "b");
+    assert_eq!(history["folderId"], "legacy-home");
+    assert_eq!(history["document"]["blocks"], before["document"]["blocks"]);
+    assert_eq!(history["attachments"], before["attachments"]);
+    assert_eq!(note(&repaired, "b")["document"]["knowledge"]["parentId"], "a");
+    assert_eq!(note(&repaired, "leaf")["document"]["knowledge"]["parentId"], "b");
+    assert!(note(&repaired, "b")["folderId"].is_null());
+    assert!(note(&repaired, "leaf")["folderId"].is_null());
+    assert_eq!(note(&raw, "unrelated"), note(&repaired, "unrelated"));
+    assert_eq!(
+        broken["noteFolders"], serde_json::from_str::<Value>(&repaired).unwrap()["noteFolders"]
+    );
+}
+
+#[test]
+fn knowledge_hierarchy_explicit_root_repair_never_bypasses_other_integrity_or_permissions() {
+    let broken = cyclic_root_fixture();
+    let raw = broken.to_string();
+    let move_to = |payload: &Value, source: &str, target: &str| {
+        knowledge_container_action_app_data_json(&payload.to_string(), "move", source, target, "", 1010)
+    };
+    // Following the path into a cycle does not make the leaf a member.
+    for (source, destination) in [
+        ("leaf", ""), ("unrelated", ""), ("unknown", ""), ("a", "unrelated"), ("a", "b"), ("a", "a")
+    ] {
+        assert!(move_to(&broken, source, destination).is_none(), "unexpected repair for {source} -> {destination}");
+    }
+    assert!(knowledge_container_action_app_data_json(&raw, "rename", "a", "", "不得改名", 1010).is_none());
+    let mut foreign_cycle = broken.clone();
+    set_typed_cycle_edge(&mut foreign_cycle, "unrelated", "unrelated");
+    assert!(move_to(&foreign_cycle, "a", "").is_none());
+    let mut unknown_field = broken.clone();
+    unknown_field["newVersionData"] = json!({"mustRemainRecoverable": true});
+    assert!(move_to(&unknown_field, "a", "").is_none());
+    let mut future = broken.clone();
+    future["schemaVersion"] = json!(APP_DATA_SCHEMA_VERSION + 1);
+    assert!(move_to(&future, "a", "").is_none());
+    for id in ["a", "b"] {
+        let mut locked = broken.clone();
+        locked["notes"].as_array_mut().unwrap().iter_mut().find(|n| n["id"] == id).unwrap()
+            ["document"]["knowledge"]["locked"] = json!(true);
+        assert!(move_to(&locked, "a", "").is_none());
+    }
+    let mut ambiguous = broken.clone();
+    ambiguous["notes"].as_array_mut().unwrap().push(note(&raw, "a"));
+    // Ordinary sanitization may resolve an identical duplicate before seeing
+    // the cycle. The special repair path must never choose one raw identity.
+    assert!(knowledge_repair_selected_cycle_root(&ambiguous.to_string(), "a", 1010).is_none());
+    let mut colliding = broken.clone();
+    colliding["noteFolders"].as_array_mut().unwrap().push(json!({"id":"a","name":"旧冲突项"}));
+    assert!(move_to(&colliding, "a", "").is_none());
+    let mut corrupt_history = broken.clone();
+    corrupt_history["notes"].as_array_mut().unwrap().iter_mut().find(|n| n["id"] == "unrelated").unwrap()
+        ["versions"][0]["document"]["knowledge"] = json!({"version": 999});
+    assert!(move_to(&corrupt_history, "a", "").is_none());
+}
+
+#[test]
+fn knowledge_hierarchy_trash_with_zero_whole_finance_reparents_and_keeps_receipts() {
+    let raw = action(&state(), "create_page", "outer", "", "外层", 1001);
+    let raw = action(&raw, "create_page", "parent", "outer", "父页", 1002);
+    let raw = action(&raw, "create_page", "child", "parent", "子页", 1003);
+    let raw = action(&raw, "create_page", "leaf", "child", "末页", 1004);
+    let mut data: Value = serde_json::from_str(&raw).unwrap();
+    data["financeProfile"] = json!({
+        "cashReserve": 0, "legacyAmountMinor": {"cashReserve": 5},
+        "dailyLedgers": {"2026-12-14": {
+            "incomes": [{"id":"row", "name":"收入", "amount":0, "amountMinor":34}]
+        }}
+    });
+    let before = sanitize_app_data_json(&data.to_string(), 1005).unwrap();
+    let saved = delete_note_app_data_json(&before, "parent", 1006).unwrap();
+    let reopened = sanitize_app_data_json(&saved, 1007).unwrap();
+    assert_eq!(saved, reopened);
+    assert_eq!(note(&reopened, "parent")["deletedAtEpochMillis"], 1006);
+    assert_eq!(note(&reopened, "child")["document"]["knowledge"]["parentId"], "outer");
+    assert_eq!(note(&reopened, "leaf"), note(&before, "leaf"));
+    assert!(note(&reopened, "child")["revisions"].as_array().unwrap().iter().any(|r|
+        r["label"] == "父级删除前" && r["document"]["knowledge"]["parentId"] == "parent"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&reopened).unwrap()["financeProfile"],
+        serde_json::from_str::<Value>(&before).unwrap()["financeProfile"]
+    );
+    let row = &mut data["financeProfile"]["dailyLedgers"]["2026-12-14"]["incomes"][0];
+    row.as_object_mut().unwrap().remove("amount");
+    assert!(delete_note_app_data_json(&data.to_string(), "parent", 1006).is_none());
+    data["financeProfile"]["dailyLedgers"]["2026-12-14"]["incomes"][0]["amount"] = json!(1);
+    assert!(delete_note_app_data_json(&data.to_string(), "parent", 1006).is_none());
+}
+
+#[cfg(not(target_os = "android"))]
+#[path = "../../../tools/android_knowledge_move_sql.rs"]
+mod move_sql;
+
+#[cfg(not(target_os = "android"))]
+#[test]
+fn knowledge_hierarchy_move_replays_exact_android_receipts_with_tied_revisions() {
+    use move_sql::*;
+    use rusqlite::{Connection, OptionalExtension};
+
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE current_snapshot(workspace_key TEXT PRIMARY KEY, app_data_json TEXT)").unwrap();
+    let query = |raw: &str, sql: String| -> Option<String> {
+        db.execute("REPLACE INTO current_snapshot VALUES ('guest', ?1)", [raw]).unwrap();
+        db.query_row(&sql, [], |row| row.get(0)).optional().unwrap()
+    };
+    let raw = action(&state(), "create_folder", "root", "", SYSTEM, 1001);
+    let raw = action(&raw, "create_page", "target", "root", AI, 1002);
+    let raw = action(&raw, "create_folder", "folder", "root", MOVED, 1003);
+    let raw = action(&raw, "create_page", "child", "folder", CHILD, 1004);
+    let mut child = note(&raw, "child");
+    child["content"] = json!(CHILD_BODY);
+    child["document"]["blocks"] = json!([{"id":"text","type":"TEXT","text":CHILD_BODY}]);
+    let raw = upsert_note_app_data_json(&raw, &child.to_string(), 1005).unwrap();
+    let mut data: Value = serde_json::from_str(&raw).unwrap();
+    data["financeProfile"] = json!({"dailyLedgers":{"2026-12-15":{"expenses":[
+        {"id":"cent","name":CENT_ENTRY,"amount":0,"amountMinor":1,"updatedAtEpochMillis":1006}
+    ]}}});
+    let before = sanitize_app_data_json(&data.to_string(), 1006).unwrap();
+    let tree = query(&before, receipt(false)).unwrap();
+    let cent = query(&before, cent_entry_receipt()).unwrap();
+    assert_eq!(query(&before, receipt(true)), None);
+    let moved = action(&before, "move", "folder", "target", "", 1007);
+    for saved in [&moved, &sanitize_app_data_json(&moved, 1008).unwrap()] {
+        assert_eq!(query(saved, receipt(true)).as_ref(), Some(&tree));
+        assert_eq!(query(saved, cent_entry_receipt()).as_ref(), Some(&cent));
+        assert_eq!(query(saved, receipt(false)), None);
+    }
+
+    // Keep the concrete serializer for the order-only replay: Value would
+    // also sort block object keys and change the byte-exact body receipt.
+    let mut reordered: AppData = serde_json::from_str(&moved).unwrap();
+    let folder = reordered.notes.iter().position(|n| n.id == "folder").unwrap();
+    let revisions = &mut reordered.notes[folder].revisions;
+    assert_eq!(revisions.len(), 2);
+    revisions.sort_by_key(|revision| revision.label.is_empty());
+    assert_eq!(revisions[0].label, "层级移动前");
+    assert!(revisions[1].label.is_empty());
+    assert_eq!(revisions[0].captured_at_epoch_millis, revisions[1].captured_at_epoch_millis);
+    let ordered = serde_json::to_string(&reordered).unwrap();
+    assert_eq!(query(&ordered, receipt(true)).as_ref(), Some(&tree));
+    reordered.notes[folder].revisions.reverse();
+    assert_eq!(query(&serde_json::to_string(&reordered).unwrap(), receipt(true)).as_ref(), Some(&tree));
+
+    let mut data: Value = serde_json::from_str(&ordered).unwrap();
+    assert!(query(&data.to_string(), receipt(true)).is_some());
+    let reject = |change: fn(&mut Vec<Value>)| {
+        let mut bad = data.clone();
+        change(bad["notes"][folder]["revisions"].as_array_mut().unwrap());
+        assert_eq!(query(&bad.to_string(), receipt(true)), None);
+    };
+    reject(|r| { r.remove(0); });
+    reject(|r| r.push(r[0].clone()));
+    reject(|r| r[1]["label"] = json!("层级移动前"));
+    reject(|r| r[1]["id"] = r[0]["id"].clone());
+    reject(|r| r[0]["id"] = json!("hierarchy-someone-else-1007"));
+    reject(|r| r[0]["document"]["knowledge"]["parentId"] = json!("target"));
+    reject(|r| r[0]["document"]["knowledge"]["properties"] = json!({}));
+    reject(|r| r[0]["title"] = json!("wrong"));
+    reject(|r| r[0]["document"]["blocks"] = json!([{"text":"changed"}]));
+    reject(|r| r[0]["attachments"] = json!([{"id":"new"}]));
+    reject(|r| r[0]["attachmentIds"] = json!(["new"]));
+    reject(|r| r[0]["attachmentIds"] = json!("[]"));
+    reject(|r| r[0]["attachments"] = json!("[]"));
+    assert!(query(&data.to_string(), cent_entry_receipt()).is_some());
+    data["financeProfile"]["dailyLedgers"]["2026-12-15"]["expenses"][0]["amountMinor"] = json!(2);
+    assert_eq!(query(&data.to_string(), cent_entry_receipt()), None);
+}

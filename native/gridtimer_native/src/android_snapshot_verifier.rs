@@ -1,3 +1,4 @@
+// Retain legacy payload copies only when this worker observes actual repetition.
 // v3.0.2.106 - Reuse authenticated legacy payload digests only after exact bounded byte equality.
 // v3.0.2.87 - Reject malformed nonlegacy envelopes before reading large snapshot payloads.
 // v3.0.2.67 - Reject impossible payload digest metadata before hashing any snapshot bytes.
@@ -55,19 +56,41 @@ pub fn verify_snapshot(
     envelope: &str,
     supported: i32,
 ) -> bool {
+    check_snapshot(raw, prefix, expected, envelope, supported).is_some()
+}
+
+/// Bound to this exact immutable payload. Only the full verifier can issue it.
+pub(super) struct VerifiedSnapshot<'a> {
+    raw: &'a [u8],
+    digest: [u8; 32],
+}
+
+impl<'a> VerifiedSnapshot<'a> {
+    pub(super) fn into_parts(self) -> (&'a [u8], [u8; 32]) {
+        (self.raw, self.digest)
+    }
+}
+
+pub(super) fn check_snapshot<'a>(
+    raw: &'a [u8],
+    prefix: &str,
+    expected: &str,
+    envelope: &str,
+    supported: i32,
+) -> Option<VerifiedSnapshot<'a>> {
     let Some(table) = snapshot_table(prefix, supported) else {
-        return false;
+        return None;
     };
     // The SQL guard treats a missing digest as a known failed proof, not
     // permission to accept a row. Reject malformed metadata before scanning raw.
     if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
+        return None;
     }
     // Reject malformed nonlegacy envelope metadata before hashing a large
     // payload. Empty legacy history envelopes retain their existing semantics.
     let legacy_history = envelope.is_empty() && table == "snapshot_history";
     if !legacy_history && (envelope.len() != 64 || !envelope.bytes().all(|b| b.is_ascii_hexdigit())) {
-        return false;
+        return None;
     }
     // A cached digest is proof only for the exact previously authenticated bytes.
     // Never trust the row's declared digest as a cache key. Sealed rows always
@@ -77,7 +100,7 @@ pub fn verify_snapshot(
         ring::digest::digest(&SHA256, raw).as_ref().try_into().expect("SHA256 length")
     });
     if !hex_matches(&key, expected) {
-        return false;
+        return None;
     }
     // Old history rows predate envelope seals. They are never selected as current
     // by this fast path: verify their payload and BOTH schema barriers, but do not
@@ -88,7 +111,7 @@ pub fn verify_snapshot(
         digest.update(prefix.as_bytes());
         digest.update(raw);
         if !hex_matches(digest.finish().as_ref(), envelope) {
-            return false;
+            return None;
         }
     }
     // Every row still proves its actual bytes, its applicable envelope and
@@ -105,27 +128,52 @@ pub fn verify_snapshot(
         cached.set(Some((key, header.version)));
         header.version.unwrap_or(i64::from(supported)) <= i64::from(supported)
     });
-    if accepted && legacy_history && reused.is_none() && raw.len() <= MAX_LEGACY_CACHE_BYTES {
-        LEGACY_PAYLOAD_PROOF.with(|slot| *slot.borrow_mut() = Some((raw.to_vec(), key)));
+    if accepted && legacy_history && raw.len() <= MAX_LEGACY_CACHE_BYTES {
+        LEGACY_PAYLOAD_PROOF.with(|slot| {
+            let mut proof = slot.borrow_mut();
+            if reused.is_some() {
+                proof.repeated = true;
+            } else {
+                proof.observe_verified(raw, key);
+            }
+        });
     }
-    accepted
+    accepted.then_some(VerifiedSnapshot { raw, digest: key })
 }
 
 // Bounded per verifier worker, discarded on worker exit. This is only an
 // in-process proof of byte equality, never persisted or shared across threads.
 const MAX_LEGACY_CACHE_BYTES: usize = 256 * 1024;
+#[derive(Default)]
+struct LegacyPayloadProof {
+    candidate: Option<[u8; 32]>,
+    bytes: Option<Vec<u8>>,
+    repeated: bool,
+}
+
+impl LegacyPayloadProof {
+    fn observe_verified(&mut self, raw: &[u8], digest: [u8; 32]) {
+        // A digest is only an admission hint, never a cache hit. A distinct
+        // stream never copies a cache payload. After a real repeat also admit
+        // one successor, so repeated pairs recover the original fast path.
+        let repeated = self.candidate == Some(digest);
+        self.bytes = (repeated || self.repeated).then(|| raw.to_vec());
+        self.repeated = repeated;
+        self.candidate = Some(digest);
+    }
+}
+
 fn cached_legacy_digest(raw: &[u8]) -> Option<[u8; 32]> {
     if raw.len() > MAX_LEGACY_CACHE_BYTES { return None; }
     LEGACY_PAYLOAD_PROOF.with(|slot| {
-        slot.borrow().as_ref().and_then(|(bytes, digest)| {
-            (bytes.as_slice() == raw).then_some(*digest)
-        })
+        let proof = slot.borrow();
+        if proof.bytes.as_deref() == Some(raw) { proof.candidate } else { None }
     })
 }
 
 thread_local! {
-    static LEGACY_PAYLOAD_PROOF: std::cell::RefCell<Option<(Vec<u8>, [u8; 32])>> =
-        const { std::cell::RefCell::new(None) };
+    static LEGACY_PAYLOAD_PROOF: std::cell::RefCell<LegacyPayloadProof> =
+        const { std::cell::RefCell::new(LegacyPayloadProof { candidate: None, bytes: None, repeated: false }) };
     static VERIFIED_JSON_HEADER: std::cell::Cell<Option<([u8; 32], Option<i64>)>> =
         const { std::cell::Cell::new(None) };
 }
@@ -298,10 +346,12 @@ mod tests {
 
     #[test]
     fn legacy_exact_byte_proof_rejects_same_length_corruption_and_wrong_metadata() {
-        LEGACY_PAYLOAD_PROOF.with(|slot| *slot.borrow_mut() = None);
+        LEGACY_PAYLOAD_PROOF.with(|slot| *slot.borrow_mut() = LegacyPayloadProof::default());
         let raw = br#"{"schemaVersion":15,"notes":[1]}"#;
         let (prefix, digest, envelope) = seal(raw, 15);
         assert!(cached_legacy_digest(raw).is_none());
+        assert!(verify_snapshot(raw, &prefix, &digest, "", 15));
+        assert!(cached_legacy_digest(raw).is_none(), "one proof never admits a payload");
         assert!(verify_snapshot(raw, &prefix, &digest, "", 15));
         assert!(cached_legacy_digest(raw).is_some());
         let corrupt = br#"{"schemaVersion":15,"notes":[2]}"#;
@@ -313,6 +363,39 @@ mod tests {
         assert!(!verify_snapshot(raw, &prefix.replace("snapshot_history", "current_snapshot"), &digest, "", 15));
         assert!(!verify_snapshot(raw, &prefix.replace("\0a\0", "\0b\0"), &digest, &envelope, 15));
         assert!(cached_legacy_digest(&vec![0; MAX_LEGACY_CACHE_BYTES + 1]).is_none());
+    }
+
+    #[test]
+    fn distinct_legacy_rows_stay_uncopied_and_rejected_rows_cannot_prime_the_cache() {
+        LEGACY_PAYLOAD_PROOF.with(|slot| *slot.borrow_mut() = LegacyPayloadProof::default());
+        let mut raw = br#"{"schemaVersion":15}"#.to_vec();
+        raw.resize(24_312, b' ');
+        for ordinal in 0..513_u16 {
+            for (bit, byte) in raw.iter_mut().rev().take(10).enumerate() {
+                *byte = if ordinal & (1 << bit) == 0 { b' ' } else { b'\t' };
+            }
+            let (prefix, digest, _) = seal(&raw, 15);
+            assert!(verify_snapshot(&raw, &prefix, &digest, "", 15));
+            LEGACY_PAYLOAD_PROOF.with(|slot| assert!(slot.borrow().bytes.is_none()));
+        }
+        let last = raw.len() - 20;
+        raw[last] = b'\t';
+        let (prefix, digest, _) = seal(&raw, 15);
+        assert!(!verify_snapshot(&raw, &prefix, &"0".repeat(64), "", 15));
+        assert!(verify_snapshot(&raw, &prefix, &digest, "", 15));
+        assert!(cached_legacy_digest(&raw).is_none());
+        assert!(verify_snapshot(&raw, &prefix, &digest, "", 15));
+        assert!(cached_legacy_digest(&raw).is_some());
+        raw[last + 1] = b'\t';
+        assert!(cached_legacy_digest(&raw).is_none(), "equal lengths are not equal bytes");
+        assert!(!verify_snapshot(&raw, &prefix, &digest, "", 15));
+        let (_, next, _) = seal(&raw, 15);
+        assert!(verify_snapshot(&raw, &prefix, &next, "", 15));
+        assert!(cached_legacy_digest(&raw).is_some(), "a repeat primes one successor");
+        raw[last + 2] = b'\t';
+        let (_, next, _) = seal(&raw, 15);
+        assert!(verify_snapshot(&raw, &prefix, &next, "", 15));
+        LEGACY_PAYLOAD_PROOF.with(|slot| assert!(slot.borrow().bytes.is_none()));
     }
 
     #[test]

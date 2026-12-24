@@ -550,6 +550,7 @@ internal fun MyAccountScreen(
                     StorageMaintenancePhase.BUSY -> if (chinese) "数据库正在保存，请稍后重试。" else "Database is busy saving. Try again later."
                     StorageMaintenancePhase.BLOCKED -> if (chinese) "当前处于恢复或写入保护状态，暂不能整理。" else "Maintenance is blocked by recovery or write protection."
                     StorageMaintenancePhase.INSUFFICIENT_SPACE -> if (chinese) "剩余空间不足，未执行数据库重写。" else "Not enough free space to rewrite the database safely."
+                    StorageMaintenancePhase.INSUFFICIENT_MEMORY -> if (chinese) "可用内存不足，已保留整理进度。稍后可以继续。" else "Not enough memory to continue. Your maintenance progress is saved."
                     StorageMaintenancePhase.FAILED -> if (chinese) "整理未完成，请查看诊断日志。" else "Maintenance did not complete. Check diagnostics."
                     else -> null
                 }

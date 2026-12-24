@@ -730,6 +730,23 @@ internal object NativeOptimizerBridge {
             )
     }
 
+    @JvmStatic
+    private external fun nativeStickyEnterCursor(action: Int, key: Int, flags: Int,
+        unmodified: Boolean, composing: Boolean, start: Int, end: Int, length: Int): Int
+
+    fun stickyEnterCursor(event: android.view.KeyEvent, composing: Boolean, start: Int, end: Int, length: Int): Int =
+        if (!nativeAvailable) -1 else nativeStickyEnterCursor(event.action, event.keyCode, event.flags,
+            event.hasNoModifiers(), composing, start, end, length)
+
+    @JvmStatic
+    private external fun nativeStickyPhysicalDigit(key: Int, unicode: Int, flags: Int,
+        plain: Boolean, composing: Boolean, start: Int, end: Int, length: Int): Int
+
+    fun stickyPhysicalDigit(event: android.view.KeyEvent, composing: Boolean, start: Int, end: Int, length: Int): Int =
+        if (!nativeAvailable || event.repeatCount != 0 || event.keyCode !in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) -1
+        else nativeStickyPhysicalDigit(event.keyCode, event.unicodeChar, event.flags,
+            event.hasNoModifiers(), composing, start, end, length)
+
     fun transformNoteContent(
         action: NoteTextAction,
         content: String,
@@ -10648,7 +10665,7 @@ fun NoteEntry.isStickyNote(): Boolean = kind == NoteEntryKind.STICKY
 fun NoteEntry.isNotebookDocument(): Boolean = kind == NoteEntryKind.DOCUMENT
 
 fun NoteEntry.attachmentCount(kind: NoteAttachmentKind? = null): Int {
-    if (isEncryptionLocked()) return 0
+    if (isEncryptionLocked() || attachments.isEmpty()) return 0
     NativeOptimizerBridge.countNoteAttachments(
         attachmentKindCodes = IntArray(attachments.size) { index -> attachments[index].kind.ordinal },
         targetKindCode = kind?.ordinal ?: -1
@@ -14997,6 +15014,50 @@ internal data class SnapshotPrivacyRewrite(
     val changed: Boolean
 )
 
+// Local SQLite v1 digest protocol. Keep payload and envelope SHA-256 independent.
+internal object SnapshotStorageDigests {
+    fun payload(value: String): String =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).toHex()
+
+    fun envelope(
+        sourceTable: String,
+        sourceRowId: String,
+        workspaceKey: String,
+        schemaVersion: Int,
+        revision: Long,
+        itemCount: Int,
+        appDataJson: String,
+        timestamp: Long
+    ): String {
+        val prefix = listOf(
+            "gridtimer-snapshot-envelope-v1",
+            sourceTable,
+            sourceRowId,
+            workspaceKey,
+            schemaVersion.toString(),
+            revision.toString(),
+            itemCount.toString(),
+            timestamp.toString()
+        ).joinToString(separator = "\u0000", postfix = "\u0000")
+        // The split is after a NUL, so it never splits a UTF-16 surrogate pair.
+        // No concatenated copy of the JSON is needed under the writer lock.
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(prefix.toByteArray(Charsets.UTF_8))
+        return digest.digest(appDataJson.toByteArray(Charsets.UTF_8)).toHex()
+    }
+
+    private fun ByteArray.toHex(): String {
+        val alphabet = "0123456789abcdef"
+        val hex = CharArray(size * 2)
+        for (index in indices) {
+            val value = this[index].toInt() and 0xff
+            hex[index * 2] = alphabet[value ushr 4]
+            hex[index * 2 + 1] = alphabet[value and 15]
+        }
+        return String(hex)
+    }
+}
+
 internal class AppStateDatabase(context: Context) :
     SQLiteOpenHelper(
         context.applicationContext,
@@ -16440,26 +16501,11 @@ internal class AppStateDatabase(context: Context) :
         itemCount: Int,
         appDataJson: String,
         timestamp: Long
-    ): String {
-        val canonical = listOf(
-            "gridtimer-snapshot-envelope-v1",
-            sourceTable,
-            sourceRowId,
-            workspaceKey,
-            schemaVersion.toString(),
-            revision.toString(),
-            itemCount.toString(),
-            timestamp.toString(),
-            appDataJson
-        ).joinToString(separator = "\u0000")
-        return sha256(canonical)
-    }
+    ): String = SnapshotStorageDigests.envelope(
+        sourceTable, sourceRowId, workspaceKey, schemaVersion, revision, itemCount, appDataJson, timestamp
+    )
 
-    private fun sha256(value: String): String {
-        return MessageDigest.getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8))
-            .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
-    }
+    private fun sha256(value: String): String = SnapshotStorageDigests.payload(value)
 
     internal companion object {
         const val DATABASE_NAME = "app_state.db"
@@ -17410,6 +17456,27 @@ internal object AtomicFileStore {
     private const val TAG = "AtomicFileStore"
 }
 
+// The final file must match this write, not merely form a self-consistent record.
+internal fun readBackNoteDraftJournalWrite(target: File, expected: ByteArray): String {
+    val mismatch = "Note draft journal readback differs from the prepared record."
+    val chunk = ByteArray(minOf(expected.size, 32 * 1024))
+    java.io.DataInputStream(target.inputStream()).use { input ->
+        var offset = 0
+        while (offset < expected.size) {
+            val count = minOf(chunk.size, expected.size - offset)
+            input.readFully(chunk, 0, count)
+            for (index in 0 until count) {
+                check(chunk[index] == expected[offset + index]) { mismatch }
+            }
+            offset += count
+        }
+        check(input.read() == -1) { mismatch }
+    }
+    // Byte equality against the independently opened final file is proven;
+    // decode those same bytes without a second full-size buffer.
+    return expected.toString(Charsets.UTF_8)
+}
+
 @Serializable
 internal data class NoteDraftJournalRecord(
     val formatVersion: Int = 2,
@@ -17521,12 +17588,13 @@ internal object NoteDraftJournal {
                     versions = emptyList()
                 )
             )
-            val encoded = json.encodeToString(record)
-            check(encoded.toByteArray(Charsets.UTF_8).size.toLong() <= MAX_RECORD_BYTES) {
+            val encoded = json.encodeToString(record).toByteArray(Charsets.UTF_8)
+            check(encoded.size.toLong() <= MAX_RECORD_BYTES) {
                 "Note draft journal record is too large."
             }
-            AtomicFileStore.writeText(target, encoded)
-            val verified = json.decodeFromString<NoteDraftJournalRecord>(target.readText())
+            AtomicFileStore.writeBytes(target, encoded)
+            val readBack = readBackNoteDraftJournalWrite(target, encoded)
+            val verified = json.decodeFromString<NoteDraftJournalRecord>(readBack)
             check(
                 verified.formatVersion == FORMAT_VERSION &&
                     verified.workspaceKey == workspaceKey &&
@@ -20139,33 +20207,27 @@ class TimerRepository(context: Context) {
         val attempt = withContext(NonCancellable) {
             updateDataDetailed(
                 expectedWorkspaceKey = expectedWorkspaceKey,
-                persistImmediately = true
+                persistImmediately = true,
+                publishAfterDurable = true
             ) { data ->
-            decodeNativeAppData(
-                NativeOptimizerBridge.deleteNoteAppDataJson(
-                    appDataJson = json.encodeToString(data),
+                if (data.notes.none { it.id == noteId }) return@updateDataDetailed data
+                val target = data.notes.singleOrNull { it.id == noteId }
+                    ?: error("Ambiguous trash target; original state retained")
+                if (target.isDeleted()) return@updateDataDetailed data
+                // Preserve explicit zero whole units for exact cents. Only Rust may
+                // move children, record their old parents and unlink legacy folders.
+                val raw = NativeOptimizerBridge.deleteNoteAppDataJson(
+                    appDataJson = strictPersistedJson.encodeToString(data),
                     noteId = noteId,
                     now = now()
-                )
-            )?.let { return@updateDataDetailed it }
-            if (data.notes.none { it.id == noteId }) {
-                data
-            } else {
-                val timestamp = now()
-                data.copy(
-                    notes = data.notes.map { note ->
-                        if (note.id == noteId) {
-                            note.copy(
-                                pinned = false,
-                                deletedAtEpochMillis = timestamp,
-                                updatedAtEpochMillis = timestamp
-                            )
-                        } else {
-                            note
-                        }
-                    }
-                )
-            }
+                ) ?: error("Native trash mutation rejected; original state retained")
+                val updated = decodeNativeAppData(raw)
+                    ?: error("Unreadable trash mutation; original state retained")
+                check(updated.notes.size == data.notes.size &&
+                    updated.notes.singleOrNull { it.id == noteId }?.isDeleted() == true) {
+                    "Incomplete trash mutation; original state retained"
+                }
+                updated
             }
         }
         return attempt.succeeded
@@ -20750,7 +20812,7 @@ class TimerRepository(context: Context) {
             return FinanceRestoreResult(durableCommitted = false)
         }
         val importedProfile = backup.sanitized()
-        val importedJson = runCatching { json.encodeToString(importedProfile) }.getOrNull()
+        val importedJson = runCatching { strictPersistedJson.encodeToString(importedProfile) }.getOrNull()
             ?: return FinanceRestoreResult(durableCommitted = false)
         var retryPersist = false
         val result = withContext(NonCancellable) { writeMutex.withLock {
@@ -26543,6 +26605,7 @@ import com.ofairyo.gridtimer.data.AppData
 import com.ofairyo.gridtimer.data.APP_DATA_SCHEMA_VERSION
 import com.ofairyo.gridtimer.data.AppStateDatabase
 import com.ofairyo.gridtimer.data.AtomicFileStore
+import com.ofairyo.gridtimer.data.readFrozenSnapshotText
 import com.ofairyo.gridtimer.data.NoteMediaStore
 import com.ofairyo.gridtimer.data.PreparedDataExport
 import com.ofairyo.gridtimer.data.TimerSession
@@ -27033,21 +27096,21 @@ object DiagnosticsExporter {
                 database.rawQuery(
                     """
                     SELECT workspace_key, 'sqlite-current' AS snapshot_source, revision,
-                        schema_version, app_data_json, sha256, 'current_snapshot' AS source_table,
+                        schema_version, rowid AS payload_row_id, sha256, 'current_snapshot' AS source_table,
                         workspace_key AS source_row_id, item_count,
                         updated_at_epoch_millis AS source_timestamp, envelope_sha256,
                         '' AS quarantine_reason
                     FROM current_snapshot
                     UNION ALL
                     SELECT workspace_key, 'sqlite-history:' || id AS snapshot_source, revision,
-                        schema_version, app_data_json, sha256, 'snapshot_history' AS source_table,
+                        schema_version, rowid AS payload_row_id, sha256, 'snapshot_history' AS source_table,
                         CAST(id AS TEXT) AS source_row_id, item_count,
                         created_at_epoch_millis AS source_timestamp, envelope_sha256,
                         '' AS quarantine_reason
                     FROM snapshot_history
                     UNION ALL
                     SELECT workspace_key, 'sqlite-quarantine:' || id AS snapshot_source,
-                        revision, schema_version, app_data_json, observed_sha256 AS sha256,
+                        revision, schema_version, rowid AS payload_row_id, observed_sha256 AS sha256,
                         source_table, source_row_id, item_count,
                         source_timestamp_epoch_millis AS source_timestamp,
                         observed_envelope_sha256 AS envelope_sha256, reason AS quarantine_reason
@@ -27061,7 +27124,15 @@ object DiagnosticsExporter {
                         val snapshotSource = cursor.getString(1)
                         val snapshotRevision = cursor.getLong(2)
                         val schemaVersion = cursor.getInt(3)
-                        val raw = cursor.getString(4)
+                        val payloadTable = when {
+                            snapshotSource == "sqlite-current" -> "current_snapshot"
+                            snapshotSource.startsWith("sqlite-history:") -> "snapshot_history"
+                            snapshotSource.startsWith("sqlite-quarantine:") -> "snapshot_quarantine"
+                            else -> error("Unexpected frozen snapshot source.")
+                        }
+                        val raw = com.ofairyo.gridtimer.data.SnapshotPayload.decode(
+                            readFrozenSnapshotText(database, payloadTable, cursor.getLong(4))
+                        )
                         val expectedDigest = cursor.getString(5)
                         check(sha256(raw.toByteArray(Charsets.UTF_8)).equals(expectedDigest, ignoreCase = true)) {
                             "Frozen database snapshot digest mismatch"
@@ -27183,7 +27254,7 @@ object DiagnosticsExporter {
         )
         return try {
             val current = database.rawQuery(
-                "SELECT schema_version, revision, item_count, app_data_json, sha256, " +
+                "SELECT schema_version, revision, item_count, rowid AS payload_row_id, sha256, " +
                     "envelope_sha256, updated_at_epoch_millis " +
                     "FROM current_snapshot WHERE workspace_key = ? LIMIT 1",
                 arrayOf(workspaceKey)
@@ -27191,7 +27262,7 @@ object DiagnosticsExporter {
                 if (!cursor.moveToFirst()) {
                     return@use null
                 }
-                val raw = cursor.getString(3)
+                val raw = readFrozenSnapshotText(database, "current_snapshot", cursor.getLong(3))
                 val expectedDigest = cursor.getString(4)
                 check(sha256(raw.toByteArray(Charsets.UTF_8)).equals(expectedDigest, ignoreCase = true)) {
                     "Active workspace current snapshot digest mismatch."
@@ -27221,7 +27292,7 @@ object DiagnosticsExporter {
             }
             current ?: database.rawQuery(
                 """
-                SELECT schema_version, revision, item_count, app_data_json,
+                SELECT schema_version, revision, item_count, rowid AS payload_row_id,
                     observed_sha256, observed_envelope_sha256,
                     source_timestamp_epoch_millis, source_table, source_row_id
                 FROM snapshot_quarantine
@@ -27234,7 +27305,7 @@ object DiagnosticsExporter {
                 check(cursor.moveToFirst()) {
                     "Active workspace has neither a current snapshot nor quarantined current evidence."
                 }
-                val raw = cursor.getString(3)
+                val raw = readFrozenSnapshotText(database, "snapshot_quarantine", cursor.getLong(3))
                 val observedDigest = cursor.getString(4)
                 check(sha256(raw.toByteArray(Charsets.UTF_8)).equals(observedDigest, ignoreCase = true)) {
                     "Quarantined active workspace snapshot digest mismatch."
@@ -35688,7 +35759,6 @@ private fun TimerHomeScreen(
         ) {
             item(contentType = "timer-header", span = { GridItemSpan(maxLineSpan) }) {
                 HeaderBlock(
-                    gridState = gridState,
                     clock = boardClock,
                     activeCount = activeSlots.size,
                     todayTotal = todayTotal,
@@ -35720,7 +35790,6 @@ private fun TimerHomeScreen(
                 TimerTile(
                     modifier = Modifier.animateItemPlacement(animationSpec = timerTilePlacementAnimation),
                     slot = slot,
-                    gridState = gridState,
                     clock = boardClock,
                     summaryNow = summaryNow,
                     displayIndex = index + 1,
@@ -36281,7 +36350,6 @@ private fun DockNavigationButton(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HeaderBlock(
-    gridState: LazyGridState,
     clock: State<Long>,
     activeCount: Int,
     todayTotal: Long,
@@ -36310,14 +36378,9 @@ private fun HeaderBlock(
     // Lazy grid re-entry should never restart a fade on the controls.
     Box(modifier = Modifier.fillMaxWidth()) {
         HeaderCardFrame(
-            modifier = Modifier.fillMaxWidth().graphicsLayer {
-                // A moving header can reuse its pixels between ticks. Do not
-                // allocate a long overview texture or retain it while idle.
-                compositingStrategy = if (!overviewExpanded && gridState.isScrollInProgress &&
-                    size.width * size.height <= 2_097_152f)
-                    androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                else androidx.compose.ui.graphics.CompositingStrategy.Auto
-            },
+            // LazyGrid already retains the header's RenderNode display list.
+            // A second offscreen texture adds a full-width GPU copy per scroll.
+            modifier = Modifier.fillMaxWidth(),
             compactLayout = compactLayout
         ) {
             HeaderPanelContent(
@@ -37704,7 +37767,6 @@ private fun SummaryCard(
 private fun TimerTile(
     modifier: Modifier = Modifier,
     slot: TimerSlot,
-    gridState: LazyGridState? = null,
     clock: State<Long>,
     summaryNow: Long,
     displayIndex: Int = slot.id,
@@ -37733,10 +37795,13 @@ private fun TimerTile(
     val isOnBreak = slot.isOnMicroBreak()
     val isHiddenPlaceholder = visualAlpha <= 0.01f
     val elapsedMillis = rememberElapsed(slot, clock, visible = !isHiddenPlaceholder)
-    val canArchive = !isRunning && slot.canArchiveTask()
+    // TimerSlot is immutable. Reuse one title/note JNI check across all tile
+    // labels and press/reorder recompositions; a new slot snapshot invalidates it.
+    val isBlankSlate = remember(slot) { slot.isBlankSlate() }
+    val canArchive = !isRunning && !isBlankSlate
     val startLabel = if (isRunning) {
         "暂停"
-    } else if (slot.isBlankSlate()) {
+    } else if (isBlankSlate) {
         "开始"
     } else {
         "继续"
@@ -37762,7 +37827,6 @@ private fun TimerTile(
             todayTotalDuration = todayTotalDuration
         )
     }
-    val isBlankSlate = slot.isBlankSlate()
     val slotStatusLabel: @Composable () -> Unit = {
         val phaseRemainingMillis = if (isRunning && isOnBreak && !isHiddenPlaceholder) {
             slot.currentPhaseRemainingMillis(clock.value)
@@ -37783,15 +37847,19 @@ private fun TimerTile(
             )
         )
     }
-    val footerLabel = timerSlotFooterLabel(
-        note = slot.note,
-        isRunning = isRunning,
-        isOnBreak = isOnBreak,
-        canArchive = canArchive,
-        sessionCount = sessionCount,
-        todayDuration = todayDuration,
-        isBlankSlate = isBlankSlate
-    )
+    // The footer depends on the immutable slot snapshot and the two session totals.
+    // Keep a single result for this composition; disposal releases it with the tile.
+    val footerLabel = remember(slot, sessionCount, todayDuration) {
+        timerSlotFooterLabel(
+            note = slot.note,
+            isRunning = isRunning,
+            isOnBreak = isOnBreak,
+            canArchive = canArchive,
+            sessionCount = sessionCount,
+            todayDuration = todayDuration,
+            isBlankSlate = isBlankSlate
+        )
+    }
     val borderColor by animateColorAsState(
         targetValue = if (isRunning) {
             categoryAccent.copy(alpha = 0.30f)
@@ -37842,21 +37910,24 @@ private fun TimerTile(
             }
         )
 
-    val baseSurfaceModifier = Modifier
+    val neutralSurfaceModifier = Modifier
         .fillMaxWidth()
         .heightIn(min = 300.dp)
-        .graphicsLayer {
-            // Read scroll state in the layer, never on each grid offset in composition.
-            // The floating drag copy has no grid owner and keeps its exterior shadow.
-            compositingStrategy = if (!isDragging && !isHiddenPlaceholder &&
-                (!isRunning || gridState?.isScrollInProgress == true))
-                androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-            else androidx.compose.ui.graphics.CompositingStrategy.Auto
+    // The ordinary board owns no transform. Add a RenderNode only for the
+    // short press/drag/placeholder interval that actually changes its values.
+    val baseSurfaceModifier = if (
+        visualAlpha != 1f || tileLift != 0f || tileScale != 1f
+    ) {
+        neutralSurfaceModifier.graphicsLayer {
+            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
             alpha = visualAlpha
             translationY = tileLift
             scaleX = tileScale
             scaleY = tileScale
         }
+    } else {
+        neutralSurfaceModifier
+    }
     val taggedSurfaceModifier = if (testTag != null) {
         baseSurfaceModifier.testTag(testTag)
     } else {
@@ -46149,7 +46220,7 @@ internal fun NoteEditorContent(
                 onTextChanged = { updated ->
                     activeTextBlockId = block.id
                     val previous = textFieldStates[block.id] ?: TextFieldValue(block.text)
-                    val newlineEdit = committedSingleNewlineEdit(updated)
+                    val newlineEdit = committedSingleNewlineEdit(previous, updated)
                     when {
                         markdownPreview && updated.composition == null && previous.text == updated.text -> {
                             // Finishing IME composition while entering preview must not split existing lines.
@@ -46611,8 +46682,14 @@ private fun applyTextMutation(
     return updatedBlocks to (targetId to updatedField)
 }
 
-private fun committedSingleNewlineEdit(updated: TextFieldValue): Pair<String, Int>? {
+private fun committedSingleNewlineEdit(
+    previous: TextFieldValue,
+    updated: TextFieldValue
+): Pair<String, Int>? {
     if (updated.composition != null) return null
+    // Empty authored lines are content. Keep consecutive Enter presses in the
+    // same field so a focus hand-off cannot discard a later physical key.
+    if (previous.text.all { it == '\n' } && updated.text.all { it == '\n' }) return null
     val newlineOffset = updated.text.indexOf('\n')
     if (newlineOffset < 0 || updated.text.indexOf('\n', newlineOffset + 1) >= 0) return null
     return updated.text.removeRange(newlineOffset, newlineOffset + 1) to newlineOffset
@@ -49057,11 +49134,30 @@ internal suspend fun exportNoteAsImage(
     shareAfterExport: Boolean
 ) {
     runCatching {
-        val renderFile = renderNoteToShareImage(context, workspaceKey, note, folder)
         if (shareAfterExport) {
+            val renderFile = renderNoteImage(context, workspaceKey, note, folder) { bitmap ->
+                // Only a chooser needs a FileProvider file. Reserve a fresh path so concurrent
+                // exports never overwrite an image still readable through a previous URI grant.
+                val shareDir = NoteMediaStore.shareDirectory(context)
+                val suffix = java.util.UUID.randomUUID().leastSignificantBits and Long.MAX_VALUE
+                val outputFile = shareDir.resolve("note_share_${System.currentTimeMillis()}${suffix}.png")
+                check(outputFile.createNewFile())
+                try {
+                    outputFile.outputStream().use { output -> check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) }
+                    outputFile
+                } catch (failure: Throwable) {
+                    // This fresh, unpublished file has never left our process.
+                    outputFile.delete()
+                    throw failure
+                }
+            }
             shareFileWithChooser(context, renderFile, "image/png", "分享长图")
         } else {
-            saveImageFileToGallery(context, renderFile, note.displayTitle(), "image/png")
+            renderNoteImage(context, workspaceKey, note, folder) { bitmap ->
+                writeGalleryImage(context, note.displayTitle(), "image/png") { output ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+                }
+            }
             Toast.makeText(context, "长图已保存到相册", Toast.LENGTH_SHORT).show()
         }
     }.onFailure {
@@ -49130,12 +49226,13 @@ private fun mutateSelectedLines(
     return TextMutation(updated, blockStart, blockStart + transformed.length)
 }
 
-private suspend fun renderNoteToShareImage(
+private suspend fun <T> renderNoteImage(
     context: Context,
     workspaceKey: String,
     note: NoteEntry,
-    folder: NoteFolder?
-): File = withContext(Dispatchers.IO) {
+    folder: NoteFolder?,
+    writeImage: (Bitmap) -> T
+): T = withContext(Dispatchers.IO) {
     val width = 1242
     val padding = 84
     val contentWidth = width - padding * 2
@@ -49220,11 +49317,12 @@ private suspend fun renderNoteToShareImage(
     footerLayout.draw(canvas)
     canvas.restore()
 
-    val outputFile = NoteMediaStore.shareDirectory(context).resolve("note_share_${System.currentTimeMillis()}.png")
-    outputFile.outputStream().use { output -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, output) }
-    bitmap.recycle()
-    decodedAttachments.forEach { (_, attachmentBitmap) -> attachmentBitmap.recycle() }
-    outputFile
+    try {
+        writeImage(bitmap)
+    } finally {
+        bitmap.recycle()
+        decodedAttachments.forEach { (_, attachmentBitmap) -> attachmentBitmap.recycle() }
+    }
 }
 
 private fun decodeBitmap(file: File, maxDimension: Int): Bitmap? {
@@ -49251,6 +49349,18 @@ private suspend fun saveImageFileToGallery(
     displayName: String,
     mimeType: String
 ) = withContext(Dispatchers.IO) {
+    writeGalleryImage(context, displayName, mimeType) { output ->
+        sourceFile.inputStream().use { input -> input.copyTo(output) }
+    }
+}
+
+// Called on Dispatchers.IO. Android owns the destination; no second private PNG is needed.
+private fun writeGalleryImage(
+    context: Context,
+    displayName: String,
+    mimeType: String,
+    writeBytes: (java.io.OutputStream) -> Unit
+) {
     val resolver = context.contentResolver
     val safeDisplayName = buildGalleryDisplayName(displayName, mimeType)
     val values = ContentValues().apply {
@@ -49262,13 +49372,20 @@ private suspend fun saveImageFileToGallery(
         }
     }
     val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("无法创建保存目标。")
-    resolver.openOutputStream(uri)?.use { output ->
-        sourceFile.inputStream().use { input -> input.copyTo(output) }
-    } ?: error("无法打开保存目标。")
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        values.clear()
-        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
+    try {
+        resolver.openOutputStream(uri)?.use(writeBytes) ?: error("无法打开保存目标。")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            check(resolver.update(uri, values, null, null) == 1)
+        }
+    } catch (failure: Throwable) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Roll back only this attempt's freshly inserted, still-pending row.
+            // A successful or uncertain publish must never remove an already visible photo.
+            runCatching { resolver.delete(uri, "${MediaStore.Images.Media.IS_PENDING} = ?", arrayOf("1")) }
+        }
+        throw failure
     }
 }
 
@@ -55488,6 +55605,23 @@ private fun buildKnowledgeAnswerNote(
     )
 }
 
+private const val KNOWLEDGE_REVIEW_TEMPLATE_BODY =
+    "主题：＿＿　日期：＿＿　第 ＿＿ 轮\n\n" +
+    "## ① 还原事实\n原本预期什么？实际发生了什么？证据：＿＿\n\n" +
+    "## ② 澄清概念\n问题真的成立吗？用什么标准判断？还缺什么证据？＿＿\n\n" +
+    "## ③ 分析条件\n什么条件或机制导致这个结果？哪些我能改变？＿＿\n\n" +
+    "## ④ 抓住主要矛盾\n眼下只解决哪一个瓶颈？为什么先处理它？＿＿\n\n" +
+    "## ⑤ 重新实践\n- [ ] 我将在 ＿＿ 做 ＿＿；用 ＿＿ 判断有没有改善。\n到期把实测结果补回①。\n\n" +
+    "## ⑥ 沉淀规律\n当 ＿＿ 时，优先做 ＿＿；遇到 ＿＿ 时不适用。\n状态：待验证／已验证／已推翻。"
+
+internal const val STICKY_REVIEW_TEMPLATE_BODY =
+    "① 事实：发生了什么？＿＿\n" +
+    "② 问题：真的有问题吗？依据是 ＿＿\n" +
+    "③ 条件：当时最关键的条件是 ＿＿\n" +
+    "④ 重点：下一轮只解决 ＿＿\n" +
+    "⑤ 验证：＿＿ 前做 ＿＿，用 ＿＿ 判断结果\n" +
+    "⑥ 经验：下次遇到 ＿＿，先 ＿＿（待验证／已验证）"
+
 internal fun buildPresetNote(
     preset: NoteDraftPreset,
     folderId: String? = null,
@@ -55509,7 +55643,7 @@ internal fun buildPresetNote(
         )
         NoteDraftPreset.REVIEW -> NotePresetContent(
             title = "复盘页面",
-            body = "## 事实\n- \n\n## 判断\n- \n\n## 改进\n- \n\n## 下一步\n- [ ] ",
+            body = KNOWLEDGE_REVIEW_TEMPLATE_BODY,
             accentSeed = "red",
             markdownEnabled = true
         )
@@ -55560,9 +55694,9 @@ internal fun buildStickyPresetNote(
         )
         NoteDraftPreset.REVIEW -> NotePresetContent(
             title = "今日复盘",
-            body = "## 做对了什么\n- \n\n## 要修什么\n- \n\n## 下一步\n- [ ] ",
+            body = STICKY_REVIEW_TEMPLATE_BODY,
             accentSeed = "red",
-            markdownEnabled = true
+            markdownEnabled = false
         )
     }
     val document = if (body.isBlank()) {
@@ -55723,6 +55857,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -55800,6 +55936,129 @@ private data class SmartisanNoteDraft(
 )
 
 private const val SMARTISAN_NOTE_EDIT_HISTORY_LIMIT = 60
+
+// BasicTextField compares processor results with its last composed value.
+// Within that projection an IME finish can publish the same digit edit again,
+// after a physical Enter updated only our live value. Ignore just that echo.
+internal class StickyEnterFrame {
+    private var lastFieldEdit: TextFieldValue? = null
+    private var pendingTail: TextFieldValue? = null
+
+    // One pre-IME physical digit may still be waiting in the IME when
+    // Enter reaches the live value. Never infer event order from length.
+    private var keyBase: TextFieldValue? = null
+    private var keyDigit = -1
+    private var keyDevice = 0
+    private var keyAt = 0L
+    private var ambiguous = false
+    private var overtakingTail: TextFieldValue? = null
+
+    fun observeDigit(live: TextFieldValue, digit: Int, device: Int, at: Long) {
+        if (digit < 0) { cancelKey(); return }
+        if (keyBase != null || ambiguous) {
+            cancelKey()
+            ambiguous = true
+            return
+        }
+        keyBase = live
+        keyDigit = digit
+        keyDevice = device
+        keyAt = at
+    }
+
+    fun cancelKey() {
+        keyBase = null
+        keyDigit = -1
+        pendingTail = null
+        overtakingTail = null
+        ambiguous = false
+    }
+
+    fun checkEnter(device: Int, at: Long) {
+        if (keyBase != null && (device != keyDevice || at - keyAt !in 0L..500L)) cancelKey()
+    }
+
+    fun lateDigit(live: TextFieldValue, incoming: TextFieldValue, now: Long): TextFieldValue? {
+        if (live !== overtakingTail) return null
+        if (now - keyAt !in 0L..500L) { cancelKey(); return null }
+        val base = keyBase ?: return null
+        if (incoming.composition != null || !incoming.selection.collapsed ||
+            incoming.selection.end != incoming.text.length || incoming.text.length != base.text.length + 1 ||
+            incoming.text.last().code != keyDigit || !incoming.text.startsWith(base.text)) return null
+        // Keep only the already-applied Enter suffix, not a guessed extra LF.
+        val text = incoming.text + live.text.substring(base.text.length)
+        cancelKey()
+        lastFieldEdit = incoming
+        return TextFieldValue(text, TextRange(text.length))
+    }
+
+    fun appliedEnter(before: TextFieldValue, after: TextFieldValue) {
+        overtakingTail = if ((before === keyBase || before === overtakingTail) &&
+            after.composition == null && after.selection.collapsed && after.selection.end == after.text.length &&
+            after.text.length == before.text.length + 1 && after.text.endsWith('\n') && after.text.startsWith(before.text)
+        ) after else null
+        pendingTail = if (before === pendingTail ||
+            (before == lastFieldEdit && before.composition == null &&
+                before.selection.collapsed && before.selection.end == before.text.length)
+        ) after else null
+    }
+
+    fun acceptFieldEdit(live: TextFieldValue, incoming: TextFieldValue): Boolean {
+        if (live === overtakingTail && incoming == keyBase) return false
+        if (live === pendingTail && incoming == lastFieldEdit) return false
+        cancelKey()
+        pendingTail = null
+        lastFieldEdit = incoming
+        return true
+    }
+}
+
+// The existing emulator-only audit keeps one editor-local observation, never
+// a field value, note identity or persistent counter. It only observes edits.
+private class StickyEnterObservation {
+    private class Window(val sequence: Long, val appliedAt: Long) {
+        var callbackSeen = false
+        var layoutSeen = false
+    }
+    private var sequence = 0L
+    private var window: Window? = null
+
+    fun begin(): Long {
+        window = null
+        return ++sequence
+    }
+
+    fun applied(sequence: Long, nowMillis: Long) {
+        if (sequence == this.sequence) window = Window(sequence, nowMillis)
+    }
+
+    private fun active(nowMillis: Long): Window? {
+        val value = window ?: return null
+        if (nowMillis < value.appliedAt || nowMillis - value.appliedAt >= 2_000L) {
+            window = null
+            return null
+        }
+        return value
+    }
+
+    var orderedDigitEnter = false
+    fun orderedSequence(): Long? = if (orderedDigitEnter) window?.sequence else null
+
+    fun nextCallback(nowMillis: Long, changesText: () -> Boolean): Long? {
+        orderedDigitEnter = false
+        val value = active(nowMillis) ?: return null
+        if (value.callbackSeen || !changesText()) return null
+        value.callbackSeen = true
+        return value.sequence
+    }
+
+    fun nextLayout(nowMillis: Long): Long? {
+        val value = active(nowMillis) ?: return null
+        if (value.layoutSeen) return null
+        value.layoutSeen = true
+        return value.sequence
+    }
+}
 
 internal data class SmartisanNoteEditSnapshot(
     val title: String,
@@ -56009,7 +56268,7 @@ internal fun SmartisanNoteCollectionContent(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun SmartisanNoteEditorContent(
     note: NoteEntry,
@@ -56069,6 +56328,9 @@ internal fun SmartisanNoteEditorContent(
         }
     }
     var bodyFieldValue by bodyFieldState
+    val stickyEnterObservation = remember(editorWorkspaceKey, bodyFieldState) {
+        if (com.ofairyo.gridtimer.EmulatorNumericInputAudit.enabled) StickyEnterObservation() else null
+    }
     val richBodyHtmlState = if (note.encryption != null) {
         remember(note.id) { mutableStateOf(initialDraft.richBodyHtml) }
     } else {
@@ -56778,9 +57040,19 @@ internal fun SmartisanNoteEditorContent(
 
     fun applyWritingTemplate(template: NoteWritingTemplate) {
         val currentBody = if (richTextEnabled) richPlainBody else bodyFieldValue.text
-        val mergedBody = mergeNoteTemplateBody(current = currentBody, template = template.body)
-        val wasBlankDraft = titleText.isBlank() && currentBody.isBlank() && imageAttachments.isEmpty()
-        val titleWillChange = titleText.isBlank() && template.suggestedTitle.isNotBlank()
+        val isReview = template.body == STICKY_REVIEW_TEMPLATE_BODY
+        val mergedBody = if (isReview) mergeReviewTemplateBody(currentBody)
+            else mergeNoteTemplateBody(current = currentBody, template = template.body)
+        if (isReview && mergedBody == currentBody) {
+            Toast.makeText(context, "模板内容已经在便签中。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val wasBlankDraft = if (isReview) {
+            titleText.isEmpty() && currentBody.isEmpty() && visibleAttachments.isEmpty() &&
+                imageAttachments.isEmpty() && (!richTextEnabled || richBodyHtml.isEmpty())
+        } else titleText.isBlank() && currentBody.isBlank() && imageAttachments.isEmpty()
+        val titleWillChange = titleText.isBlank() && template.suggestedTitle.isNotBlank() &&
+            (!isReview || wasBlankDraft)
         val bodyWillChange = mergedBody != currentBody
         val accentWillChange = wasBlankDraft && accentSeed != template.accentSeed
         if (!titleWillChange && !bodyWillChange && !accentWillChange) {
@@ -56797,16 +57069,20 @@ internal fun SmartisanNoteEditorContent(
         if (richTextEnabled && bodyWillChange) {
             val templateHtml = buildSmartisanRichTextBody(
                 content = template.body,
-                markdownEnabled = looksLikeSmartisanMarkdown(template.body)
+                markdownEnabled = !isReview && looksLikeSmartisanMarkdown(template.body)
             )
-            val currentHtml = richBodyHtml.ifBlank {
+            val baseHtml = {
                 buildSmartisanRichTextBody(
                     content = currentBody,
                     markdownEnabled = looksLikeSmartisanMarkdown(currentBody)
                 )
             }
+            val currentHtml = if (isReview && richBodyHtml.isNotEmpty()) richBodyHtml
+                else richBodyHtml.ifBlank(baseHtml)
             richPlainBody = mergedBody
-            richBodyHtml = appendSmartisanRichTextBody(currentHtml, templateHtml)
+            richBodyHtml = if (isReview && currentHtml.isNotEmpty()) {
+                "$currentHtml<p><br/></p>$templateHtml"
+            } else if (isReview) templateHtml else appendSmartisanRichTextBody(currentHtml, templateHtml)
         } else if (!richTextEnabled && bodyWillChange) {
             bodyFieldValue = TextFieldValue(mergedBody, TextRange(mergedBody.length))
         }
@@ -57315,9 +57591,7 @@ internal fun SmartisanNoteEditorContent(
                                         onClick = { bodyFocusRequester.requestFocus() }
                                     )
                             ) {
-                                BasicTextField(
-                            value = bodyFieldValue,
-                            onValueChange = { updated ->
+                            val acceptBodyEdit: (TextFieldValue) -> Unit = { updated ->
                                 val previous = bodyFieldValue
                                 val safeText = updated.text
                                 val safeValue = updated.copy(
@@ -57342,18 +57616,88 @@ internal fun SmartisanNoteEditorContent(
                                     }
                                     requestModelRewrite(cleaned.text)
                                 } else {
-                                    if (safeValue.text != previous.text) {
-                                        pushUndoSnapshot()
-                                        journalLatestDraft(plainBodyOverride = safeValue.text)
-                                    }
+                                    val textChanged = safeValue.text != previous.text
+                                    if (textChanged) pushUndoSnapshot()
                                     bodyFieldValue = safeValue
+                                    if (textChanged) journalLatestDraft(plainBodyOverride = safeValue.text)
                                 }
-                                requestEditorBodyVisible(
-                                    throttleMillis = 160L,
-                                    keyboardAware = imeBottomPx > 0
-                                )
+                            }
+                            // A new projection resets the guard. After recomposition even a
+                            // deletion back to the identical pre-Enter value is a real edit.
+                            val enterFrame = remember(bodyFieldState, bodyFieldValue) { StickyEnterFrame() }
+                            val activeEnterFrame = rememberUpdatedState(enterFrame)
+                            val acceptFieldEdit: (TextFieldValue) -> Unit = { updated ->
+                                val ordered = enterFrame.lateDigit(bodyFieldState.value, updated, android.os.SystemClock.uptimeMillis())
+                                if (ordered != null) {
+                                    acceptBodyEdit(ordered)
+                                    enterFrame.appliedEnter(updated, bodyFieldState.value)
+                                    stickyEnterObservation?.orderedDigitEnter = true
+                                } else if (enterFrame.acceptFieldEdit(bodyFieldState.value, updated)) acceptBodyEdit(updated)
+                            }
+                            val handlePhysicalEnter: (androidx.compose.ui.input.key.KeyEvent, String) -> Boolean = enter@ { event, route ->
+                                val key = event.nativeKeyEvent
+                                if (route == "pre_ime") {
+                                    if (key.isCanceled) enterFrame.cancelKey()
+                                    else if (key.action == android.view.KeyEvent.ACTION_DOWN &&
+                                        key.keyCode != android.view.KeyEvent.KEYCODE_ENTER) {
+                                        val value = bodyFieldState.value
+                                        enterFrame.observeDigit(value, NativeOptimizerBridge.stickyPhysicalDigit(key,
+                                            value.composition != null, value.selection.start, value.selection.end, value.text.length),
+                                            key.deviceId, key.eventTime)
+                                    }
+                                }
+                                if (key.keyCode != android.view.KeyEvent.KEYCODE_ENTER ||
+                                    key.action != android.view.KeyEvent.ACTION_DOWN) return@enter false
+                                val live = bodyFieldState.value
+                                val composing = live.composition != null
+                                val cursor = NativeOptimizerBridge.stickyEnterCursor(key, composing,
+                                    live.selection.start, live.selection.end, live.text.length)
+                                val audit = if (com.ofairyo.gridtimer.EmulatorNumericInputAudit.enabled) stickyEnterObservation else null
+                                val sequence = audit?.begin()
+                                if (sequence != null) {
+                                    android.util.Log.i("NoteSaveLatency",
+                                        "phase=sticky_enter route=$route consumed=${cursor >= 0} composing=$composing " +
+                                            "seq=$sequence before_utf16=${live.text.length} selected_utf16=${live.selection.max - live.selection.min} " +
+                                            "caret_at_end=${live.selection.collapsed && live.selection.end == live.text.length}")
+                                }
+                                if (cursor < 0) { enterFrame.cancelKey(); return@enter false }
+                                val proposed = live.text.replaceRange(live.selection.min, live.selection.max, "\n")
+                                acceptBodyEdit(TextFieldValue(proposed, TextRange(cursor)))
+                                val after = bodyFieldState.value
+                                enterFrame.checkEnter(key.deviceId, key.eventTime)
+                                enterFrame.appliedEnter(live, after)
+                                if (sequence != null) {
+                                    audit.applied(sequence, android.os.SystemClock.uptimeMillis())
+                                    android.util.Log.i("NoteSaveLatency", "phase=sticky_enter_applied seq=$sequence " +
+                                        "proposed_utf16=${proposed.length} model_utf16=${after.text.length} " +
+                                        "changed=${proposed != live.text} proposal_matches=${after.text == proposed}")
+                                }
+                                true
+                            }
+                            BasicTextField(
+                            value = bodyFieldValue,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),
+                            onValueChange = if (stickyEnterObservation == null) acceptFieldEdit else { updated ->
+                                val firstSequence = stickyEnterObservation.nextCallback(android.os.SystemClock.uptimeMillis()) {
+                                    updated.text != bodyFieldState.value.text
+                                }
+                                val beforeLength = bodyFieldState.value.text.length
+                                acceptFieldEdit(updated)
+                                val sequence = firstSequence ?: stickyEnterObservation.orderedSequence()
+                                if (sequence != null) {
+                                    android.util.Log.i("NoteSaveLatency", "phase=sticky_enter_callback seq=$sequence " +
+                                        "before_utf16=$beforeLength incoming_utf16=${updated.text.length} " +
+                                        "model_utf16=${bodyFieldState.value.text.length} composing=${updated.composition != null} " +
+                                        "selection_collapsed=${updated.selection.collapsed} ordered_digit_enter=${stickyEnterObservation.orderedDigitEnter}")
+                                }
                             },
-                            onTextLayout = { markdownBodyLayoutResult = it },
+                            onTextLayout = { layout ->
+                                markdownBodyLayoutResult = layout
+                                stickyEnterObservation?.nextLayout(android.os.SystemClock.uptimeMillis())?.let { sequence ->
+                                    android.util.Log.i("NoteSaveLatency", "phase=sticky_enter_layout seq=$sequence " +
+                                        "model_utf16=${bodyFieldState.value.text.length} layout_utf16=${layout.layoutInput.text.length}")
+                                }
+                            },
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 lineHeight = 31.sp
@@ -57363,7 +57707,21 @@ internal fun SmartisanNoteEditorContent(
                                 .fillMaxWidth()
                                 .focusRequester(bodyFocusRequester)
                                 .bringIntoViewRequester(editorBodyBringIntoViewRequester)
+                                // Some IMEs can consume a physical Enter before preview dispatch.
+                                // A handled pre-IME event never goes through the preview fallback.
+                                .pointerInput(bodyFieldState) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val pointer = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                            if (pointer.type == androidx.compose.ui.input.pointer.PointerEventType.Press)
+                                                activeEnterFrame.value.cancelKey()
+                                        }
+                                    }
+                                }
+                                .onPreInterceptKeyBeforeSoftKeyboard { handlePhysicalEnter(it, "pre_ime") }
+                                .onPreviewKeyEvent { handlePhysicalEnter(it, "post_ime") }
                                 .onFocusChanged {
+                                    if (!it.isFocused) enterFrame.cancelKey()
                                     bodyFieldFocused = it.isFocused
                                     if (it.isFocused) {
                                         requestEditorBodyVisible(keyboardAware = true)
@@ -59181,11 +59539,20 @@ private fun noteWritingTemplates(): List<NoteWritingTemplate> {
         NoteWritingTemplate(
             label = "复盘",
             suggestedTitle = "今日复盘",
-            body = "## 做对了什么\n- \n\n## 要修什么\n- \n\n## 下一步\n- [ ] ",
+            body = STICKY_REVIEW_TEMPLATE_BODY,
             accentSeed = "red",
             icon = Icons.Rounded.History
         )
     )
+}
+
+// Compare visible review lines on a copy. Do not normalize the existing draft.
+private fun mergeReviewTemplateBody(current: String): String {
+    val expected = STICKY_REVIEW_TEMPLATE_BODY.lines()
+    val visible = current.lineSequence().map(String::trim).filter(String::isNotEmpty)
+    if (visible.windowed(expected.size).any { it == expected }) return current
+    return if (current.isEmpty()) STICKY_REVIEW_TEMPLATE_BODY
+        else "$current\n\n$STICKY_REVIEW_TEMPLATE_BODY"
 }
 
 private fun mergeNoteTemplateBody(current: String, template: String): String {
@@ -61371,6 +61738,50 @@ mod tests {
     }
 
     #[test]
+    fn timer_tile_reuses_one_blank_check_per_immutable_slot() {
+        let models = source("com/ofairyo/gridtimer/data/Models.kt");
+        // This exact policy lets the tile reuse the predicate instead of
+        // round-tripping both strings through JNI a second time for archive.
+        assert!(models.lines().any(|line| {
+            line == "fun TimerSlot.canArchiveTask(): Boolean = !isBlankSlate()"
+        }));
+        let screen = source("com/ofairyo/gridtimer/ui/GridTimerScreen.kt");
+        let tile = screen.split_once("private fun TimerTile(").unwrap().1
+            .split_once("private fun TimerTileBodyText(").unwrap().0;
+        assert_eq!(tile.matches("isBlankSlate()").count(), 1);
+        assert!(!tile.contains("canArchiveTask("));
+        for required in [
+            "val isBlankSlate = remember(slot) { slot.isBlankSlate() }",
+            "val canArchive = !isRunning && !isBlankSlate",
+            "val startLabel = if (isRunning) {\n        \"暂停\"\n    } else if (isBlankSlate) {\n        \"开始\"\n    } else {\n        \"继续\"",
+            "isBlankSlate, todayDuration, latestFinishLabel",
+            "canArchive = canArchive,",
+            "isBlankSlate = isBlankSlate",
+        ] {
+            assert!(tile.contains(required), "{required}");
+        }
+    }
+
+    #[test]
+    fn timer_tile_keeps_footer_formatting_inside_its_snapshot_cache() {
+        let screen = source("com/ofairyo/gridtimer/ui/GridTimerScreen.kt");
+        let tile = screen.split_once("private fun TimerTile(\n").unwrap().1
+            .split_once("private fun TimerTileBodyText(\n").unwrap().0;
+        assert_eq!(tile.matches("timerSlotFooterLabel(").count(), 1);
+        let footer = tile.split_once("val footerLabel = remember(slot, sessionCount, todayDuration) {\n").unwrap().1
+            .split_once("\n    }\n").unwrap().0;
+        let arguments: Vec<_> = footer.lines().map(str::trim).collect();
+        assert_eq!(arguments, ["timerSlotFooterLabel(", "note = slot.note,", "isRunning = isRunning,",
+            "isOnBreak = isOnBreak,", "canArchive = canArchive,", "sessionCount = sessionCount,",
+            "todayDuration = todayDuration,", "isBlankSlate = isBlankSlate", ")"]);
+        assert!(tile.contains("val isRunning = slot.runningSinceEpochMillis != null"));
+        assert!(tile.contains("val isOnBreak = slot.isOnMicroBreak()"));
+        assert!(tile.contains("val isBlankSlate = remember(slot) { slot.isBlankSlate() }"));
+        assert!(tile.contains("val canArchive = !isRunning && !isBlankSlate"));
+        assert!(tile.contains("text = footerLabel,"));
+    }
+
+    #[test]
     fn timer_tile_uses_the_dial_as_its_only_toggle_control() {
         let screen = source("com/ofairyo/gridtimer/ui/GridTimerScreen.kt");
         let tile_start = screen.find("private fun TimerTile(").expect("timer tile");
@@ -61534,7 +61945,12 @@ mod tests {
         assert!(repository.contains("mergeFinanceDayLedger(localLedger, remoteLedger"));
         assert!(bridge.contains("fun mergeFinanceProfileAppDataJson("));
         assert!(bridge.contains("nativeMergeFinanceProfileAppDataJson("));
-        assert!(repository.contains("suspend fun restoreFinanceProfileSafely("));
+        let restore = repository.split_once("    suspend fun restoreFinanceProfileSafely(")
+            .unwrap().1.split_once("    suspend fun updateSyncServerUrl(").unwrap().0;
+        assert!(restore.contains("strictPersistedJson.encodeToString(importedProfile)"));
+        assert!(restore.contains("appDataJson = strictPersistedJson.encodeToString(current)"));
+        assert!(restore.contains("profileJson = importedJson"));
+        assert!(!restore.contains("json.encodeToString(importedProfile)"));
         assert!(repository.contains("withContext(NonCancellable)"));
         assert!(repository.contains("AtomicFileStore.writeText(outputFile, encodedBackup)"));
         assert!(repository.contains("activeWorkspaceKey != expectedWorkspaceKey"));
@@ -61909,6 +62325,21 @@ mod tests {
     }
 
     #[test]
+    fn trash_uses_lossless_native_hierarchy_mutation_before_publication() {
+        let repo = source("com/ofairyo/gridtimer/data/TimerRepository.kt");
+        let body = repo.split_once("    suspend fun deleteNote(").unwrap().1
+            .split_once("    suspend fun deleteNotePermanently(").unwrap().0;
+        assert!(body.contains("publishAfterDurable = true"));
+        assert!(body.contains("data.notes.singleOrNull { it.id == noteId }"));
+        assert!(body.contains("NativeOptimizerBridge.deleteNoteAppDataJson("));
+        assert!(body.contains("appDataJson = strictPersistedJson.encodeToString(data)"));
+        assert!(body.contains("decodeNativeAppData(raw)"));
+        assert!(body.contains("updated.notes.size == data.notes.size"));
+        assert!(!body.contains("deletedAtEpochMillis ="));
+        assert!(!body.contains("json.encodeToString(data)"));
+    }
+
+    #[test]
     fn authenticated_account_identity_is_namespace_scoped_and_response_bound() {
         let models = source("com/ofairyo/gridtimer/data/Models.kt");
         let secure = source("com/ofairyo/gridtimer/data/SecureLocalStore.kt");
@@ -62040,6 +62471,23 @@ mod tests {
         assert!(exporter.contains("writeZipBytesEntry("));
         assert!(exporter.contains("entryName = \"note_media/blobs/$digest\""));
         assert!(!exporter.contains("sha256(validFile)"));
+    }
+
+    #[test]
+    fn data_export_looks_up_payload_by_physical_id_without_reordering_metadata() {
+        let exporter = source("com/ofairyo/gridtimer/diagnostics/DiagnosticsExporter.kt");
+        let frozen = exporter.split_once("private fun readFrozenWorkspaceAttachmentReferences(").unwrap().1
+            .split_once("private fun writeWorkspaceMedia(").unwrap().0;
+        assert_eq!(frozen.matches("rowid AS payload_row_id").count(), 5);
+        assert_eq!(frozen.matches("UNION ALL").count(), 2);
+        assert!(frozen.contains("ORDER BY workspace_key, revision DESC, snapshot_source"));
+        assert!(frozen.contains("snapshotSource.startsWith(\"sqlite-quarantine:\") -> \"snapshot_quarantine\""));
+        assert!(frozen.contains("readFrozenSnapshotText(database, payloadTable, cursor.getLong(4))"));
+        assert!(frozen.contains("readFrozenSnapshotText(database, \"current_snapshot\", cursor.getLong(3))"));
+        assert!(frozen.contains("readFrozenSnapshotText(database, \"snapshot_quarantine\", cursor.getLong(3))"));
+        assert!(!frozen.contains("item_count, app_data_json"));
+        assert!(frozen.contains("Frozen database snapshot envelope mismatch"));
+        assert!(frozen.contains("Quarantined active workspace envelope evidence mismatch"));
     }
 
     #[test]
@@ -63283,6 +63731,67 @@ mod tests {
     }
 
     #[test]
+    fn knowledge_and_sticky_review_templates_preserve_the_six_step_feedback_loop() {
+        let studio = source("com/ofairyo/gridtimer/ui/NoteStudioSheet.kt");
+        let inline = source("com/ofairyo/gridtimer/ui/SmartisanNoteUi.kt");
+        let full = studio.split_once("private const val KNOWLEDGE_REVIEW_TEMPLATE_BODY =").unwrap().1
+            .split_once("internal const val STICKY_REVIEW_TEMPLATE_BODY =").unwrap().0;
+        let short = studio.split_once("internal const val STICKY_REVIEW_TEMPLATE_BODY =").unwrap().1
+            .split_once("internal fun buildPresetNote(").unwrap().0;
+        for (template, prompts) in [
+            (full, ["① 还原事实", "② 澄清概念", "③ 分析条件", "④ 抓住主要矛盾", "⑤ 重新实践", "⑥ 沉淀规律"]),
+            (short, ["① 事实", "② 问题", "③ 条件", "④ 重点", "⑤ 验证", "⑥ 经验"]),
+        ] {
+            let mut rest = template;
+            for prompt in prompts {
+                rest = rest.split_once(prompt).expect("missing or reordered review step").1;
+            }
+        }
+        let android_full: String = full.lines().filter_map(|line| {
+            let value = line.trim().trim_end_matches(" +");
+            value.strip_prefix('"')?.strip_suffix('"')
+        }).map(|line| line.replace(r"\n", "\n")).collect();
+        // include_str! preserves the Windows checkout bytes while Kotlin's
+        // escaped newlines generate LF. Only normalize the line terminators.
+        fn canonical_review_body(markdown: &str) -> String {
+            let lf = markdown.replace("\r\n", "\n");
+            lf.strip_suffix('\n').unwrap_or(&lf).to_owned()
+        }
+        let desktop_markdown = include_str!("../desktop/review_template.zh.md");
+        let desktop_lf = desktop_markdown.replace("\r\n", "\n");
+        let desktop_crlf = desktop_lf.replace('\n', "\r\n");
+        assert_eq!(android_full, canonical_review_body(desktop_markdown));
+        assert_eq!(android_full, canonical_review_body(&desktop_lf));
+        assert_eq!(android_full, canonical_review_body(&desktop_crlf));
+        assert_ne!(android_full, canonical_review_body(&desktop_lf.replace("证据", "理由")));
+        assert_ne!(android_full, canonical_review_body(&desktop_lf.replacen("\n\n", "\n", 1)));
+        assert!(full.contains("到期把实测结果补回①"));
+        assert!(full.contains("待验证／已验证／已推翻"));
+        assert!(short.contains("用 ＿＿ 判断结果"));
+        assert!(!short.contains("__"));
+        assert_eq!(studio.matches("body = KNOWLEDGE_REVIEW_TEMPLATE_BODY").count(), 1);
+        assert_eq!(studio.matches("body = STICKY_REVIEW_TEMPLATE_BODY").count(), 1);
+        let sticky = studio.split_once("internal fun buildStickyPresetNote(").unwrap().1;
+        let sticky_review = sticky.split_once("body = STICKY_REVIEW_TEMPLATE_BODY").unwrap().1
+            .split_once(")",).unwrap().0;
+        assert!(sticky_review.contains("markdownEnabled = false"));
+        assert_eq!(inline.matches("body = STICKY_REVIEW_TEMPLATE_BODY").count(), 1);
+        assert!(inline.contains("normalizedCurrent.contains(normalizedTemplate) -> normalizedCurrent"));
+        let apply = inline.split_once("fun applyWritingTemplate(").unwrap().1
+            .split_once("fun applyModelBody(").unwrap().0;
+        assert!(apply.find("if (isReview && mergedBody == currentBody)").unwrap()
+            < apply.find("pushUndoSnapshot()").unwrap());
+        assert!(apply.contains("markdownEnabled = !isReview && looksLikeSmartisanMarkdown(template.body)"));
+        assert!(apply.contains("currentBody.isEmpty() && visibleAttachments.isEmpty()"));
+        let merge = inline.split_once("private fun mergeReviewTemplateBody(").unwrap().1
+            .split_once("private fun mergeNoteTemplateBody(").unwrap().0;
+        assert!(merge.contains("return current"));
+        assert!(merge.contains(r#""$current\n\n$STICKY_REVIEW_TEMPLATE_BODY""#));
+        assert!(!merge.contains("trimEnd()"));
+        assert!(!inline.contains("## 做对了什么"));
+    }
+
+    #[test]
     fn product_note_version_stack_is_explicit_durable_and_history_safe() {
         let models = source("com/ofairyo/gridtimer/data/Models.kt");
         let documents = source("com/ofairyo/gridtimer/data/NoteDocuments.kt");
@@ -63372,7 +63881,8 @@ mod tests {
         assert!(main.contains("DocumentBlockActionDialog("));
         assert!(main.contains("titleFocusRequester.requestFocus()"));
         assert!(main.contains(".imePadding()"));
-        assert!(main.contains("val newlineEdit = committedSingleNewlineEdit(updated)"));
+        assert!(main.contains("val newlineEdit = committedSingleNewlineEdit(previous, updated)"));
+        assert!(editor.contains("previous.text.all { it == '\\n' } && updated.text.all { it == '\\n' }"));
         assert!(main.contains("committedText = newlineEdit.first"));
         assert!(main.contains("onMergeBackward = { mergeTextBlockBackward(block.id) }"));
         assert!(main.contains("now - lastTextEditAtMillis > 800L"));

@@ -146,6 +146,18 @@ class NoteListPerformanceTest {
             assertEquals(listOf("first","second"),data.sortedActiveNotes().map { it.id })
         }
     }
+    @Test fun attachmentCountRespectsEmptyListsAndLockedDocuments() {
+        val empty = note("empty")
+        val image = NoteAttachment(id = "image", kind = NoteAttachmentKind.IMAGE)
+        val audio = NoteAttachment(id = "audio", kind = NoteAttachmentKind.AUDIO)
+        val full = empty.copy(attachments = listOf(image, audio, image.copy(id = "second")))
+        val locked = full.copy(encryption = NoteEncryptionEnvelope(keyId = "locked"), encryptionUnlocked = false)
+        for (kind in listOf<NoteAttachmentKind?>(null) + NoteAttachmentKind.values().toList()) {
+            assertEquals(0, empty.attachmentCount(kind))
+            assertEquals(0, locked.attachmentCount(kind))
+            assertEquals(full.attachments.count { kind == null || it.kind == kind }, full.attachmentCount(kind))
+        }
+    }
     @Test fun titleSortingUsesOnlyTheLockedPreviewUntilTheNoteIsUnlocked() {
         val sealed=note("sealed",title="private secret").copy(encryption=NoteEncryptionEnvelope(keyId="key"),encryptionUnlocked=false)
         val titles=noteSortTitles(listOf(sealed),NoteSortMode.TITLE_ASC)

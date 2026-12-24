@@ -1119,20 +1119,13 @@ fn classify_and_normalize_app_data_from_value(
         return (AppDataJsonCompatibility::CurrentUnknown, None);
     }
 
-    let mut unknown_field = false;
-    let mut deserializer = serde_json::Deserializer::from_str(raw);
-    let parsed: Result<AppData, _> =
-        serde_ignored::deserialize(&mut deserializer, |_| unknown_field = true);
-    let Some(mut data) = parsed.ok() else {
+    let Some((mut data, unknown_field)) = decode_workspace_tokens(raw) else {
         return if schema_version == i128::from(APP_DATA_SCHEMA_VERSION) {
             (AppDataJsonCompatibility::CurrentUnknown, None)
         } else {
             (AppDataJsonCompatibility::Invalid, None)
         };
     };
-    if deserializer.end().is_err() {
-        return (AppDataJsonCompatibility::Invalid, None);
-    }
     if schema_version == i128::from(APP_DATA_SCHEMA_VERSION) && unknown_field {
         return (AppDataJsonCompatibility::CurrentUnknown, None);
     }
@@ -1151,6 +1144,7 @@ fn classify_and_normalize_app_data_from_value(
     }
 }
 
+#[cfg(test)]
 fn repair_legacy_note_revision_kinds(data: &mut AppData, raw: &str) {
     let Ok(input) = serde_json::from_str::<serde_json::Value>(raw) else {
         return;
@@ -1158,14 +1152,28 @@ fn repair_legacy_note_revision_kinds(data: &mut AppData, raw: &str) {
     repair_legacy_note_revision_kinds_from_value(data, &input);
 }
 
+// Legacy repair has always used the first raw object for a duplicate ID.
+// Keep missing IDs distinct from explicit empty IDs, and never clone bodies.
+fn first_by_id(rows: &[serde_json::Value]) -> HashMap<&str, &serde_json::Value> {
+    let mut index = HashMap::with_capacity(rows.len());
+    for row in rows {
+        if let Some(id) = row.get("id").and_then(serde_json::Value::as_str) {
+            index.entry(id).or_insert(row);
+        }
+    }
+    index
+}
+
 fn repair_legacy_note_revision_kinds_from_value(data: &mut AppData, input: &serde_json::Value) {
+    if data.notes.iter().all(|note| note.revisions.is_empty()) {
+        return;
+    }
     let Some(raw_notes) = input.get("notes").and_then(serde_json::Value::as_array) else {
         return;
     };
-    for note in &mut data.notes {
-        let Some(raw_note) = raw_notes.iter().find(|raw_note| {
-            raw_note.get("id").and_then(serde_json::Value::as_str) == Some(note.id.as_str())
-        }) else {
+    let notes = first_by_id(raw_notes);
+    for note in data.notes.iter_mut().filter(|note| !note.revisions.is_empty()) {
+        let Some(raw_note) = notes.get(note.id.as_str()) else {
             continue;
         };
         let Some(raw_revisions) = raw_note
@@ -1174,15 +1182,13 @@ fn repair_legacy_note_revision_kinds_from_value(data: &mut AppData, input: &serd
         else {
             continue;
         };
+        let revisions = first_by_id(raw_revisions);
         for (index, revision) in note.revisions.iter_mut().enumerate() {
-            let raw_revision = raw_revisions
-                .iter()
-                .find(|raw_revision| {
-                    !revision.id.is_empty()
-                        && raw_revision.get("id").and_then(serde_json::Value::as_str)
-                            == Some(revision.id.as_str())
-                })
-                .or_else(|| raw_revisions.get(index));
+            let raw_revision = if revision.id.is_empty() {
+                raw_revisions.get(index)
+            } else {
+                revisions.get(revision.id.as_str()).copied().or_else(|| raw_revisions.get(index))
+            };
             let kind_was_explicit = raw_revision
                 .and_then(|raw_revision| raw_revision.get("kind"))
                 .and_then(serde_json::Value::as_str)
@@ -1194,17 +1200,54 @@ fn repair_legacy_note_revision_kinds_from_value(data: &mut AppData, input: &serd
     }
 }
 
-fn parse_app_data_for_mutation(raw: &str, now: i64) -> Option<AppData> {
-    match app_data_json_compatibility(raw, now) {
-        AppDataJsonCompatibility::LegacyMigratable | AppDataJsonCompatibility::CurrentKnown => {
-            let mut data = serde_json::from_str::<AppData>(raw).ok()?;
-            repair_legacy_note_revision_kinds(&mut data, raw);
-            data.sanitized(now)
-        }
-        AppDataJsonCompatibility::CurrentUnknown
-        | AppDataJsonCompatibility::Future
-        | AppDataJsonCompatibility::Invalid => None,
+fn decode_workspace_tokens(raw: &str) -> Option<(AppData, bool)> {
+    // Decoding a map first would hide duplicate known fields. Struct decoding
+    // also accepts sequences, so require the original root to be an object.
+    if !raw.trim_start().starts_with('{') {
+        return None;
     }
+    let mut unknown = false;
+    let mut tokens = serde_json::Deserializer::from_str(raw);
+    let data = serde_ignored::deserialize(&mut tokens, |_| unknown = true).ok()?;
+    tokens.end().ok()?;
+    Some((data, unknown))
+}
+
+#[derive(Deserialize)]
+struct MoneyEvidence {
+    #[serde(rename = "financeProfile")]
+    profile: Option<serde_json::Value>,
+}
+
+fn decode_app_data_for_mutation(raw: &str) -> Option<AppData> {
+    let (mut data, unknown) = decode_workspace_tokens(raw)?;
+    if data.schema_version > APP_DATA_SCHEMA_VERSION
+        || (data.schema_version == APP_DATA_SCHEMA_VERSION && unknown)
+    {
+        return None;
+    }
+    if data.schema_version != APP_DATA_SCHEMA_VERSION
+        || data.notes.iter().any(|note| !note.revisions.is_empty())
+    {
+        let input = serde_json::from_str(raw).ok()?;
+        crate::finance_precision_guard::validate_app_data(&input).ok()?;
+        repair_legacy_note_revision_kinds_from_value(&mut data, &input);
+    } else {
+        // Presence of a raw money field matters, including the difference
+        // between a missing whole-yuan amount and its typed default of zero.
+        // All other fields already passed strict typed decoding above.
+        let evidence: MoneyEvidence = serde_json::from_str(raw).ok()?;
+        if let Some(profile) = evidence.profile {
+            crate::finance_precision_guard::validate_profile(&profile).ok()?;
+        }
+    }
+    Some(data)
+}
+
+fn parse_app_data_for_mutation(raw: &str, now: i64) -> Option<AppData> {
+    let data = decode_app_data_for_mutation(raw)?.sanitized(now)?;
+    serde_json::to_writer(std::io::sink(), &data).ok()?;
+    Some(data)
 }
 
 pub fn unsupported_future_app_data_schema(raw: &str) -> Option<i32> {
@@ -1308,15 +1351,11 @@ pub fn upsert_note_app_data_json_typed(raw: &str, note_json: &str, now: i64) -> 
     if note.id.is_empty() {
         return NoteUpsertResult::Rejected(NoteUpsertRejectionReason::InvalidMutation);
     }
-    let existing = data
-        .notes
-        .iter()
-        .find(|existing| existing.id == note.id)
-        .cloned();
-    if validate_note_protection_state_transition(existing.as_ref(), &note).is_none() {
+    let existing = data.notes.iter().find(|existing| existing.id == note.id);
+    if validate_note_protection_state_transition(existing, &note).is_none() {
         return NoteUpsertResult::Rejected(NoteUpsertRejectionReason::ProtectionStateConflict);
     }
-    let Some(normalized) = normalize_note_for_save(&data, note, existing.as_ref(), now) else {
+    let Some(normalized) = normalize_note_for_save(&data, note, existing, now) else {
         return NoteUpsertResult::Rejected(NoteUpsertRejectionReason::InvalidMutation);
     };
     data.notes.retain(|note| note.id != normalized.id);
@@ -1743,32 +1782,9 @@ pub fn prepare_desktop_timer_mutation(
     mutation_time: i64,
     save_time: i64,
 ) -> Option<PreparedDesktopTimerMutation> {
-    // Deserialize the original token stream, not a Value round-trip: duplicate
-    // known fields must remain invalid, including duplicates in nested data.
-    // Struct deserialization also accepts arrays, so require the original
-    // object shape that the public compatibility check requires.
-    if !raw.trim_start().starts_with('{') {
-        return None;
-    }
-    let mut unknown_field = false;
-    let mut deserializer = serde_json::Deserializer::from_str(raw);
-    let mut data: AppData =
-        serde_ignored::deserialize(&mut deserializer, |_| unknown_field = true).ok()?;
-    deserializer.end().ok()?;
-    if data.schema_version > APP_DATA_SCHEMA_VERSION
-        || (data.schema_version == APP_DATA_SCHEMA_VERSION && unknown_field)
-    {
-        return None;
-    }
-    // Preserve legacy revision-kind repair and both normalization boundaries.
-    // Compatibility's discarded normalized serialization is unnecessary: this
-    // exact typed value must itself pass the same normalizer before mutation.
-    // The repair only writes revision kinds. With no typed revisions it is a
-    // no-op, so avoid reparsing unrelated note bodies into a second JSON tree.
-    if data.notes.iter().any(|note| !note.revisions.is_empty()) {
-        repair_legacy_note_revision_kinds(&mut data, raw);
-    }
-    let data = data.sanitized(mutation_time)?;
+    // Timer writes persist the entire workspace, including unrelated money.
+    // Use the same precision and schema barriers as every other mutation.
+    let data = parse_app_data_for_mutation(raw, mutation_time)?;
     let data = match mutation {
         DesktopTimerMutation::Start(slot_id) => start_slot_app_data(data, slot_id, mutation_time),
         DesktopTimerMutation::Pause(slot_ids) => {
@@ -2389,21 +2405,19 @@ pub fn set_theme_mode_app_data_json(raw: &str, theme_mode_code: i32, now: i64) -
 
 pub fn note_folder_count_pairs(raw: &str) -> Option<Vec<(String, i32)>> {
     let data = serde_json::from_str::<AppData>(raw).ok()?;
-    let mut pairs = Vec::<(String, i32)>::new();
+    // Insertion order is part of the caller-visible result. Keep the first
+    // live occurrence of each exact ID, without scanning earlier buckets.
+    let mut counts = indexmap::IndexMap::<String, i32>::new();
     for note in data.notes {
         if note.deleted_at_epoch_millis.is_some() {
             continue;
         }
-        let Some(folder_id) = note.folder_id else {
-            continue;
-        };
-        if let Some((_, count)) = pairs.iter_mut().find(|(id, _)| id == &folder_id) {
+        if let Some(folder_id) = note.folder_id {
+            let count = counts.entry(folder_id).or_insert(0);
             *count = count.saturating_add(1);
-        } else {
-            pairs.push((folder_id, 1));
         }
     }
-    Some(pairs)
+    Some(counts.into_iter().collect())
 }
 
 pub fn note_visibility_indices(raw: &str, deleted: bool) -> Option<Vec<i32>> {
@@ -2997,38 +3011,27 @@ pub(crate) fn remove_current_note_attachment_references(
                     if block.get("type").and_then(serde_json::Value::as_str) != Some("TEXT") {
                         continue;
                     }
-                    if let Some(text) = block
+                    if let Some(projected) = block
                         .get("text")
                         .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
+                        .and_then(|text| {
+                            without_deleted_images(text, |id| attachment_ids.contains(id))
+                        })
                     {
-                        let mut projected = text.clone();
-                        for id in attachment_ids {
-                            projected =
-                                remove_rich_text_attachment_reference_for_app_data(&projected, id);
-                        }
-                        if projected != text {
-                            block["text"] = serde_json::Value::String(projected);
-                            changed = true;
-                        }
+                        block["text"] = serde_json::Value::String(projected);
+                        changed = true;
                     }
                 }
             }
         }
     }
-    if let Some(content) = note
+    if let Some(projected) = note
         .get("content")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
+        .and_then(|text| without_deleted_images(text, |id| attachment_ids.contains(id)))
     {
-        let mut projected = content.clone();
-        for id in attachment_ids {
-            projected = remove_rich_text_attachment_reference_for_app_data(&projected, id);
-        }
-        if projected != content {
-            note["content"] = serde_json::Value::String(projected);
-            changed = true;
-        }
+        note["content"] = serde_json::Value::String(projected);
+        changed = true;
     }
     Ok(changed)
 }
@@ -3196,11 +3199,13 @@ impl AppData {
             |session| &session.id,
             |session, id| session.id = id,
         );
-        sessions = distinct_by_latest(
-            sessions,
-            |session| session.id.clone(),
-            session_revision_epoch_millis,
-        );
+        if !unique_ids(&sessions, |session| &session.id) {
+            sessions = distinct_by_latest(
+                sessions,
+                |session| session.id.clone(),
+                session_revision_epoch_millis,
+            );
+        }
         sessions.retain(|session| {
             record_is_newer_than_tombstone(
                 &tombstone_index,
@@ -3249,8 +3254,9 @@ impl AppData {
         if !knowledge_hierarchy_valid(&notes) {
             return None;
         }
+        let deletions = AttachmentDeletions::new(&tombstone_index);
         for note in &mut notes {
-            apply_current_attachment_tombstones(note, &tombstone_index, now);
+            apply_current_attachment_tombstones(note, &deletions, now);
             note.repair_version_stack(now);
         }
         notes.retain(|note| {
@@ -4038,26 +4044,51 @@ impl NoteVersionSnapshot {
     }
 
     fn matches_note_content(&self, note: &NoteEntry) -> bool {
-        let resolved_document = note.resolved_document();
-        let content = if note.document.blocks.is_empty() {
-            note.content.clone()
+        if self.title != note.title
+            || self.kind != note.kind
+            || self.accent_seed != note.accent_seed
+            || self.attachments != note.attachments
+        {
+            return false;
+        }
+
+        // A version check only borrows the explicit document. Legacy notes
+        // still synthesize the same text and image blocks from persisted data.
+        let legacy_document = (note.document.blocks.is_empty()
+            && note.document.knowledge.is_none())
+        .then(|| note.resolved_document());
+        let resolved_document = legacy_document.as_ref().unwrap_or(&note.document);
+        if self.document != *resolved_document {
+            return false;
+        }
+        let content_matches = if note.document.blocks.is_empty() {
+            self.content == note.content
         } else {
-            resolved_document.storage_content()
+            self.content == resolved_document.storage_content()
         };
-        let attachment_ids = distinct_values(
-            note.attachments
-                .iter()
-                .map(|attachment| attachment.id.clone())
-                .chain(note.document_image_attachment_ids())
-                .collect(),
-        );
-        self.title == note.title
-            && self.content == content
-            && self.kind == note.kind
-            && self.document == resolved_document
-            && self.accent_seed == note.accent_seed
-            && self.attachment_ids == attachment_ids
-            && self.attachments == note.attachments
+        if !content_matches {
+            return false;
+        }
+
+        // Keep first-occurrence order across metadata and IMAGE blocks, like
+        // snapshot_for_version, without duplicating the document or any IDs.
+        let mut seen = HashSet::new();
+        let attachment_ids = note
+            .attachments
+            .iter()
+            .map(|attachment| attachment.id.as_str())
+            .chain(
+                resolved_document
+                    .blocks
+                    .iter()
+                    .filter(|block| matches!(block.block_type, NoteBlockType::Image))
+                    .filter_map(|block| block.attachment_id.as_deref()),
+            )
+            .filter(|id| seen.insert(*id));
+        self.attachment_ids
+            .iter()
+            .map(String::as_str)
+            .eq(attachment_ids)
     }
 
     fn apply_to_note(&self, note: &NoteEntry, updated_at_epoch_millis: i64) -> NoteEntry {
@@ -4101,6 +4132,22 @@ impl NoteDocument {
     }
 
     fn storage_content(&self) -> String {
+        // Only unstructured text can bypass the owned digest input. Even a
+        // TEXT block can carry typed Knowledge content (e.g. a table).
+        if !self.rich_text_enabled
+            && self.knowledge.is_none()
+            && self.blocks.iter().all(|block| {
+                matches!(block.block_type, NoteBlockType::Text) && block.knowledge.is_none()
+            })
+        {
+            let mut content = crate::note_documents::borrowed_text_blocks_storage_content(
+                self.blocks.iter().map(|block| block.text.as_str()),
+            );
+            // Snapshots retain this string. Release the streaming buffer's
+            // spare capacity before the save builds more versions and JSON.
+            content.shrink_to_fit();
+            return content;
+        }
         self.to_text_input().plain_text(true)
     }
 
@@ -5053,7 +5100,7 @@ fn normalize_note_for_save(
     note.created_at_epoch_millis = created_at;
     note.updated_at_epoch_millis = mutation_revision;
     note.deleted_at_epoch_millis = deleted_at;
-    note.revisions = build_note_revisions(existing, &note, timestamp, mutation_revision);
+    note.revisions = build_note_revisions(existing, &mut note, timestamp, mutation_revision);
     Some(note)
 }
 
@@ -5082,7 +5129,7 @@ fn merge_note_attachments(
 
 fn build_note_revisions(
     previous: Option<&NoteEntry>,
-    next: &NoteEntry,
+    next: &mut NoteEntry,
     timestamp: i64,
     updated_at_epoch_millis: i64,
 ) -> Vec<NoteRevisionSnapshot> {
@@ -5092,27 +5139,24 @@ fn build_note_revisions(
     let snapshot = previous
         .filter(|_| should_capture)
         .map(|previous| previous.snapshot_for_history(timestamp.max(0), updated_at_epoch_millis));
-    let mut base = next.revisions.clone();
-    base = distinct_by_latest(
-        base,
+    // All capture decisions have already read the complete draft and its
+    // borrowed predecessor. The caller replaces its owned revisions here.
+    let mut base = distinct_by_latest(
+        std::mem::take(&mut next.revisions),
         |revision| revision.id.clone(),
         |revision| revision.updated_at_epoch_millis,
     );
     base.sort_by_key(|revision| Reverse(revision.captured_at_epoch_millis));
     if let Some(snapshot) = snapshot {
-        std::iter::once(snapshot.clone())
-            .chain(base.into_iter().filter(|revision| {
-                revision.id != snapshot.id
-                    && previous
-                        .map(|previous| {
-                            !revision.label.is_empty() || !revision.matches_note(previous)
-                        })
-                        .unwrap_or(true)
-            }))
-            .collect()
-    } else {
-        base
+        base.retain(|revision| {
+            revision.id != snapshot.id
+                && previous
+                    .map(|previous| !revision.label.is_empty() || !revision.matches_note(previous))
+                    .unwrap_or(true)
+        });
+        base.insert(0, snapshot);
     }
+    base
 }
 
 fn should_capture_revision(previous: &NoteEntry, next: &NoteEntry, timestamp: i64) -> bool {
@@ -5210,24 +5254,36 @@ fn looks_like_center_markdown_line(value: &str) -> bool {
 }
 
 fn remove_rich_text_attachment_reference_for_app_data(html: &str, attachment_id: &str) -> String {
-    if html.trim().is_empty() || attachment_id.trim().is_empty() {
-        return html.to_string();
+    without_deleted_images(html, |id| id == attachment_id).unwrap_or_else(|| html.to_owned())
+}
+
+// Match references encountered in the document. Even an orphaned HTML tag
+// has to respect a deletion, independently of the attachment metadata.
+fn without_deleted_images(html: &str, deleted: impl Fn(&str) -> bool) -> Option<String> {
+    if !html.contains('<') {
+        return None;
     }
+    let matches = |id: &str| !id.is_empty() && deleted(id);
     let without_attachment = remove_matching_image_tags_for_app_data(
-        &remove_matching_figure_blocks_for_app_data(html, attachment_id),
-        attachment_id,
+        &remove_matching_figure_blocks_for_app_data(html, &matches),
+        &matches,
     );
     // Global deletion markers visit every note. Unrelated text, including its
     // leading spaces and intentional blank paragraphs, must remain unchanged.
     if without_attachment == html {
-        return without_attachment;
+        return None;
     }
-    collapse_repeated_blank_paragraphs_for_app_data(&without_attachment)
-        .trim()
-        .to_string()
+    Some(
+        collapse_repeated_blank_paragraphs_for_app_data(&without_attachment)
+            .trim()
+            .to_string(),
+    )
 }
 
-fn remove_matching_figure_blocks_for_app_data(html: &str, attachment_id: &str) -> String {
+fn remove_matching_figure_blocks_for_app_data(
+    html: &str,
+    deleted: &impl Fn(&str) -> bool,
+) -> String {
     let lower = html.to_ascii_lowercase();
     let mut output = String::with_capacity(html.len());
     let mut cursor = 0usize;
@@ -5242,7 +5298,7 @@ fn remove_matching_figure_blocks_for_app_data(html: &str, attachment_id: &str) -
         let opening_tag = &html[figure_start..open_end];
         let matches_attachment =
             first_quoted_attribute_value_for_app_data(opening_tag, "data-note-image")
-                .map(|value| value.trim() == attachment_id)
+                .map(|value| deleted(value.trim()))
                 .unwrap_or(false);
         if matches_attachment {
             let close_search_start = open_end;
@@ -5260,7 +5316,7 @@ fn remove_matching_figure_blocks_for_app_data(html: &str, attachment_id: &str) -
     output
 }
 
-fn remove_matching_image_tags_for_app_data(html: &str, attachment_id: &str) -> String {
+fn remove_matching_image_tags_for_app_data(html: &str, deleted: &impl Fn(&str) -> bool) -> String {
     let lower = html.to_ascii_lowercase();
     let mut output = String::with_capacity(html.len());
     let mut cursor = 0usize;
@@ -5274,9 +5330,11 @@ fn remove_matching_image_tags_for_app_data(html: &str, attachment_id: &str) -> S
         };
         let image_tag = &html[image_start..tag_end];
         let matches_attachment = first_quoted_attribute_value_for_app_data(image_tag, "src")
-            .and_then(|value| value.strip_prefix("note-image://").map(str::to_string))
-            .map(|id| id.trim() == attachment_id)
-            .unwrap_or(false);
+            .is_some_and(|value| {
+                value
+                    .strip_prefix("note-image://")
+                    .is_some_and(|id| deleted(id.trim()))
+            });
         if matches_attachment {
             output.push_str(&html[cursor..image_start]);
             cursor = skip_ascii_whitespace_for_app_data(html, tag_end);
@@ -5433,6 +5491,14 @@ fn is_attribute_name_char_for_app_data(value: u8) -> bool {
 }
 
 fn merge_duplicate_notes(notes: Vec<NoteEntry>) -> Option<Vec<NoteEntry>> {
+    // A normal workspace has one record per ID. Keep its existing buffer.
+    // On a collision, resolve the complete group including all key generations.
+    if unique_ids(&notes, |note| &note.id) {
+        for note in &notes {
+            effective_note_protection_state_revision(note)?;
+        }
+        return Some(notes);
+    }
     let mut groups = HashMap::<String, Vec<NoteEntry>>::new();
     let mut ordered_ids = Vec::<String>::new();
     for note in notes {
@@ -5664,12 +5730,37 @@ fn notes_reference_attachment(notes: &[NoteEntry], attachment_id: &str) -> bool 
     })
 }
 
+// Scoped to one immutable normalization input. A detach affects only the
+// current version. A media deletion also applies to old revisions and versions.
+struct AttachmentDeletions<'a> {
+    current: HashMap<&'a str, i64>,
+    media: Option<&'a HashMap<String, i64>>,
+}
+
+impl<'a> AttachmentDeletions<'a> {
+    fn new(index: &'a HashMap<String, HashMap<String, i64>>) -> Self {
+        let media = index.get(TOMBSTONE_ENTITY_NOTE_MEDIA);
+        let detach = index.get(TOMBSTONE_ENTITY_NOTE_ATTACHMENT);
+        let mut current = HashMap::<&str, i64>::new();
+        for (id, &revision) in media.into_iter().chain(detach).flatten() {
+            current
+                .entry(id.as_str())
+                .and_modify(|existing| *existing = (*existing).max(revision))
+                .or_insert(revision);
+        }
+        Self { current, media }
+    }
+}
+
 fn apply_current_attachment_tombstones(
     note: &mut NoteEntry,
-    tombstone_index: &HashMap<String, HashMap<String, i64>>,
+    deletions: &AttachmentDeletions<'_>,
     now: i64,
 ) {
-    if let Some(media_tombstones) = tombstone_index.get(TOMBSTONE_ENTITY_NOTE_MEDIA) {
+    if deletions.current.is_empty() {
+        return;
+    }
+    if let Some(media_tombstones) = deletions.media {
         for revision in &mut note.revisions {
             suppress_tombstoned_media_references(
                 &mut revision.content,
@@ -5698,71 +5789,54 @@ fn apply_current_attachment_tombstones(
         }
     }
 
-    let mut deleted_attachments = HashMap::<String, i64>::new();
-    for entity_type in [
-        TOMBSTONE_ENTITY_NOTE_ATTACHMENT,
-        TOMBSTONE_ENTITY_NOTE_MEDIA,
-    ] {
-        if let Some(tombstones) = tombstone_index.get(entity_type) {
-            for (attachment_id, deleted_at) in tombstones {
-                deleted_attachments
-                    .entry(attachment_id.clone())
-                    .and_modify(|existing| *existing = (*existing).max(*deleted_at))
-                    .or_insert(*deleted_at);
+    // An attachment with a strictly newer generation wins, even if there
+    // are other copies of its ID. Borrow keys from the index, never the rows
+    // being filtered. No per-document traversal of unrelated deletions.
+    let mut restored = HashSet::new();
+    for attachment in &note.attachments {
+        if let Some((&key, &cutoff)) = deletions.current.get_key_value(attachment.id.as_str()) {
+            if attachment.updated_at_epoch_millis > cutoff {
+                restored.insert(key);
             }
         }
     }
-    if deleted_attachments.is_empty() {
+    if restored.len() == deletions.current.len() {
         return;
     }
-    let suppressed = deleted_attachments
-        .iter()
-        .filter_map(|(attachment_id, deleted_at)| {
-            let active_revision = note
-                .attachments
-                .iter()
-                .filter(|attachment| attachment.id == *attachment_id)
-                .map(|attachment| attachment.updated_at_epoch_millis)
-                .max();
-            (active_revision.unwrap_or(i64::MIN) <= *deleted_at).then_some(attachment_id.clone())
-        })
-        .collect::<HashSet<_>>();
-    if suppressed.is_empty() {
-        return;
-    }
-
+    let deleted = |id: &str| deletions.current.contains_key(id) && !restored.contains(id);
     note.attachments
-        .retain(|attachment| !suppressed.contains(&attachment.id));
-    let mut document = note.resolved_document();
-    let rich_text_enabled = document.rich_text_enabled;
-    document.blocks = document
-        .blocks
-        .into_iter()
-        .filter_map(|mut block| {
-            if matches!(block.block_type, NoteBlockType::Image)
-                && block
-                    .attachment_id
-                    .as_ref()
-                    .is_some_and(|id| suppressed.contains(id))
-            {
-                return None;
+        .retain(|attachment| !deleted(&attachment.id));
+    // Preserve legacy document materialization after filtering attachments.
+    let mut document = if note.document.blocks.is_empty() && note.document.knowledge.is_none() {
+        legacy_note_document(&note.content, &note.attachments)
+    } else {
+        std::mem::take(&mut note.document)
+    };
+    filter_deleted_images(&mut note.content, &mut document, deleted);
+    note.document = document.sanitized(&note.attachment_ids(), now);
+}
+
+fn filter_deleted_images(
+    content: &mut String,
+    document: &mut NoteDocument,
+    deleted: impl Fn(&str) -> bool,
+) {
+    let rich = document.rich_text_enabled;
+    document.blocks.retain_mut(|block| {
+        if matches!(block.block_type, NoteBlockType::Image)
+            && block.attachment_id.as_deref().is_some_and(&deleted)
+        {
+            return false;
+        }
+        if rich && matches!(block.block_type, NoteBlockType::Text) {
+            if let Some(clean) = without_deleted_images(&block.text, &deleted) {
+                block.text = clean;
             }
-            if matches!(block.block_type, NoteBlockType::Text) && rich_text_enabled {
-                for attachment_id in &suppressed {
-                    block.text = remove_rich_text_attachment_reference_for_app_data(
-                        &block.text,
-                        attachment_id,
-                    );
-                }
-            }
-            Some(block)
-        })
-        .collect();
-    let valid_attachment_ids = note.attachment_ids();
-    note.document = document.sanitized(&valid_attachment_ids, now);
-    for attachment_id in &suppressed {
-        note.content =
-            remove_rich_text_attachment_reference_for_app_data(&note.content, attachment_id);
+        }
+        true
+    });
+    if let Some(clean) = without_deleted_images(content, deleted) {
+        *content = clean;
     }
 }
 
@@ -5779,57 +5853,40 @@ fn suppress_tombstoned_media_references(
         return;
     }
 
-    let referenced_ids = attachments
-        .iter()
-        .map(|attachment| attachment.id.clone())
-        .chain(attachment_ids.iter().cloned())
-        .chain(document.blocks.iter().filter_map(|block| {
-            matches!(block.block_type, NoteBlockType::Image)
-                .then(|| block.attachment_id.clone())
-                .flatten()
-        }))
-        .collect::<HashSet<_>>();
-    let suppressed = referenced_ids
+    // A reference with no attachment metadata uses its snapshot clock. Do
+    // not let the snapshot clock supersede a known attachment generation.
+    let mut versions = HashMap::<&str, i64>::new();
+    for row in attachments.iter() {
+        versions
+            .entry(&row.id)
+            .and_modify(|revision| *revision = (*revision).max(row.updated_at_epoch_millis))
+            .or_insert(row.updated_at_epoch_millis);
+    }
+    let references =
+        attachment_ids
+            .iter()
+            .map(String::as_str)
+            .chain(document.blocks.iter().filter_map(|block| {
+                matches!(block.block_type, NoteBlockType::Image)
+                    .then_some(block.attachment_id.as_deref())
+                    .flatten()
+            }));
+    for id in references {
+        versions.entry(id).or_insert(snapshot_revision_epoch_millis);
+    }
+    let suppressed: HashSet<&str> = versions
         .into_iter()
-        .filter(|attachment_id| {
-            let reference_revision = attachments
-                .iter()
-                .filter(|attachment| attachment.id == *attachment_id)
-                .map(|attachment| attachment.updated_at_epoch_millis)
-                .max()
-                .unwrap_or(snapshot_revision_epoch_millis);
-            media_tombstones
-                .get(attachment_id)
-                .is_some_and(|deleted_at| reference_revision <= *deleted_at)
+        .filter_map(|(id, version)| {
+            let (key, &cutoff) = media_tombstones.get_key_value(id)?;
+            (version <= cutoff).then_some(key.as_str())
         })
-        .collect::<HashSet<_>>();
+        .collect();
     if suppressed.is_empty() {
         return;
     }
-
-    attachments.retain(|attachment| !suppressed.contains(&attachment.id));
-    attachment_ids.retain(|attachment_id| !suppressed.contains(attachment_id));
-    let rich_text_enabled = document.rich_text_enabled;
-    document.blocks.retain_mut(|block| {
-        if matches!(block.block_type, NoteBlockType::Image)
-            && block
-                .attachment_id
-                .as_ref()
-                .is_some_and(|id| suppressed.contains(id))
-        {
-            return false;
-        }
-        if matches!(block.block_type, NoteBlockType::Text) && rich_text_enabled {
-            for attachment_id in &suppressed {
-                block.text =
-                    remove_rich_text_attachment_reference_for_app_data(&block.text, attachment_id);
-            }
-        }
-        true
-    });
-    for attachment_id in &suppressed {
-        *content = remove_rich_text_attachment_reference_for_app_data(content, attachment_id);
-    }
+    attachments.retain(|row| !suppressed.contains(row.id.as_str()));
+    attachment_ids.retain(|id| !suppressed.contains(id.as_str()));
+    filter_deleted_images(content, document, |id| suppressed.contains(id));
 
     let valid_attachment_ids = attachments
         .iter()
@@ -5931,6 +5988,11 @@ fn note_current_content_equal(left: &NoteEntry, right: &NoteEntry) -> bool {
         && left.encryption == right.encryption
         && left.protection_state_revision == right.protection_state_revision
         && left.deleted_at_epoch_millis == right.deleted_at_epoch_millis
+}
+
+fn unique_ids<T>(values: &[T], id: impl Fn(&T) -> &str) -> bool {
+    let mut seen = HashSet::with_capacity(values.len());
+    values.iter().all(|value| seen.insert(id(value)))
 }
 
 fn distinct_by_latest<T, K>(
@@ -7267,6 +7329,54 @@ mod tests {
     }
 
     #[test]
+    fn storage_content_matches_owned_projection_and_keeps_structured_text() {
+        let check = |value: Value, expected: &str| {
+            let doc: NoteDocument = serde_json::from_value(value).unwrap();
+            let owned = doc.to_text_input().plain_text(true);
+            assert_eq!(doc.storage_content().as_bytes(), owned.as_bytes());
+            assert_eq!(owned, expected);
+        };
+        check(json!({}), "");
+        check(
+            json!({"markdownEnabled":true, "richTextPlainText":"inactive", "blocks":[
+                {"type":"TEXT", "text":"\u{3000}# 标题🙂\r\r\n\r\n**正文**  ",
+                 "caption":"not a summary", "contactPhones":[{"label":"office","number":"123"}]},
+                {"type":"TEXT", "text":" \r\n"},
+                {"type":"TEXT", "text":"- [X] 完成\n** **\n\n\n下一行\n"}
+            ]}),
+            "标题🙂\n\n正文\n\n☑ 完成\n \n\n下一行",
+        );
+        check(
+            json!({"richTextEnabled":true, "richTextPlainText":" # 原文\r\n  正文  ",
+                   "blocks":[{"type":"TEXT","text":"<b>ignored</b>"}]}),
+            "# 原文\n  正文",
+        );
+        check(
+            json!({"blocks":[
+                {"type":"IMAGE","caption":"附图"},
+                {"type":"TEXT","text":"正文"},
+                {"type":"CONTACT","contactName":"甲","contactPhones":[{"number":"123"}]},
+                {"type":"CALL","callPhoneNumber":"456","text":"跟进"}
+            ]}),
+            "正文\n\n图片 附图\n\n联系人 甲 123\n\n通话速记 456 跟进",
+        );
+        // Per-block metadata is meaningful even without page metadata.
+        check(
+            json!({"blocks":[
+                {"type":"TEXT","text":"完成","knowledge":{"kind":"todo","checked":true}},
+                {"type":"TEXT","text":"ignored","knowledge":{"kind":"table","table":[["甲","乙"]]}}
+            ]}),
+            "☑ 完成\n\n甲 | 乙",
+        );
+        check(
+            json!({"knowledge":{}, "blocks":[
+                {"type":"TEXT","text":"第一行\n第二行","knowledge":{"kind":"quote"}}
+            ]}),
+            "“第一行”\n“第二行”",
+        );
+    }
+
+    #[test]
     fn upsert_note_merges_attachments_folder_and_revision_plan() {
         let raw = json!({
             "schemaVersion": 9,
@@ -7314,6 +7424,118 @@ mod tests {
         assert_eq!(1, note["revisions"].as_array().unwrap().len());
         assert_eq!("Old", note["revisions"][0]["title"]);
         assert_eq!("old", note["revisions"][0]["content"]);
+    }
+
+    #[test]
+    fn owned_revision_rebuild_preserves_capture_order_labels_and_exact_payloads() {
+        let mut prior: NoteEntry = serde_json::from_value(json!({
+            "id": "note-owned", "title": "旧标题🙂", "content": "旧正文",
+            "document": {"blocks": [
+                {"id": "body", "type": "TEXT", "text": "中文正文🙂"},
+                {"id": "photo", "type": "IMAGE", "attachmentId": "photo-1", "caption": "原始附件"}
+            ]},
+            "attachments": [{"id": "photo-1", "fileName": "fixture.png", "displayName": "原始附件",
+                "createdAtEpochMillis": 2, "updatedAtEpochMillis": 7}],
+            "createdAtEpochMillis": 10, "updatedAtEpochMillis": 20
+        }))
+        .unwrap();
+        prior.content = prior.resolved_document().storage_content();
+        let prior_bytes = serde_json::to_vec(&prior).unwrap();
+        let captured = prior.snapshot_for_history(100_000, 100_005);
+        let mut equivalent = prior.snapshot_for_history(90, 101);
+        equivalent.id = "equivalent".into();
+        assert!(equivalent.matches_note(&prior));
+        let named = NoteRevisionSnapshot {
+            id: "named".into(),
+            label: "手动保留".into(),
+            ..equivalent.clone()
+        };
+        let older_dup = NoteRevisionSnapshot {
+            id: "duplicate".into(),
+            title: "旧的重复项".into(),
+            captured_at_epoch_millis: 70,
+            ..equivalent.clone()
+        };
+        let latest_dup = NoteRevisionSnapshot {
+            title: "较新的重复项".into(),
+            captured_at_epoch_millis: 95,
+            updated_at_epoch_millis: 102,
+            ..older_dup.clone()
+        };
+        let tied_dup = NoteRevisionSnapshot {
+            title: "同修订值不覆盖".into(),
+            ..latest_dup.clone()
+        };
+        let tied_capture = NoteRevisionSnapshot {
+            id: "same-capture-time".into(),
+            title: "同捕获时间".into(),
+            ..equivalent.clone()
+        };
+        let shadow = NoteRevisionSnapshot {
+            label: "同一捕获 ID".into(),
+            ..captured.clone()
+        };
+        let named_body = named.document.blocks[0].text.as_ptr();
+        let expected = serde_json::to_vec(&[
+            captured,
+            latest_dup.clone(),
+            named.clone(),
+            tied_capture.clone(),
+        ])
+        .unwrap();
+        let mut draft = prior.clone();
+        draft.title = "新标题".into();
+        draft.revisions = vec![
+            named,
+            equivalent.clone(),
+            older_dup,
+            tied_capture.clone(),
+            latest_dup.clone(),
+            tied_dup,
+            shadow,
+        ];
+        let result = build_note_revisions(Some(&prior), &mut draft, 100_000, 100_005);
+        assert_eq!(serde_json::to_vec(&result).unwrap(), expected);
+        assert_eq!(result[2].document.blocks[0].text.as_ptr(), named_body);
+        assert!(draft.revisions.is_empty());
+        assert_eq!(serde_json::to_vec(&prior).unwrap(), prior_bytes);
+
+        // No content change: keep an unlabeled existing copy and apply the
+        // same retention/sort without creating or filtering a capture.
+        let mut unchanged = prior.clone();
+        unchanged.revisions = vec![equivalent.clone(), latest_dup.clone(), tied_capture.clone()];
+        let unchanged_result = build_note_revisions(Some(&prior), &mut unchanged, 100_000, 100_005);
+        assert_eq!(unchanged_result, vec![latest_dup, equivalent, tied_capture]);
+        assert_eq!(serde_json::to_vec(&prior).unwrap(), prior_bytes);
+    }
+
+    #[test]
+    fn folder_counts_match_linear_oracle_in_first_live_occurrence_order() {
+        // Include duplicate note IDs, non-ASCII, blank, case-sensitive,
+        // unfiled, and trashed records. Read queries must not sanitize them.
+        let folder_ids = ["", " ", "B", "b", "Ｂ", "档案", "orphan"];
+        let default = default_app_data_json(1);
+        for seed in 0..96_usize {
+            let mut raw: serde_json::Value = serde_json::from_str(&default).unwrap();
+            let mut notes = Vec::new();
+            let mut oracle: Vec<(String, i32)> = Vec::new();
+            for i in 0..seed {
+                let x = (seed * 41 + i * 23 + i * i) % 211;
+                let id = folder_ids[x % folder_ids.len()];
+                let mut note = json!({"id": format!("n{}", i % 9), "createdAtEpochMillis": 1, "updatedAtEpochMillis": 1});
+                if x % 5 != 0 { note["folderId"] = json!(id); }
+                if x % 7 == 0 { note["deletedAtEpochMillis"] = json!(0); }
+                if x % 5 != 0 && x % 7 != 0 {
+                    if let Some((_, n)) = oracle.iter_mut().find(|(k, _)| k == id) {
+                        *n = n.saturating_add(1);
+                    } else { oracle.push((id.to_owned(), 1)); }
+                }
+                notes.push(note);
+            }
+            raw["notes"] = serde_json::Value::Array(notes);
+            assert_eq!(note_folder_count_pairs(&raw.to_string()), Some(oracle), "seed={seed}");
+        }
+        assert_eq!(note_folder_count_pairs("not-json"), None);
     }
 
     #[test]
@@ -8426,6 +8648,49 @@ mod tests {
     }
 
     #[test]
+    fn deleted_image_lookup_covers_orphan_tags_and_preserves_restores_and_history() {
+        let dirty = "  <p>原文</p><FIGURE data-note-image='orphan'>图注</FIGURE> <img SRC=\"note-image://detached\"><img src='note-image://restored'><p>结尾</p> ";
+        let raw = json!({
+            "schemaVersion": 15,
+            "notes": [{
+                "id": "document",
+                "content": dirty,
+                "attachments": [
+                    {"id":"detached","updatedAtEpochMillis":200},
+                    {"id":"restored","updatedAtEpochMillis":201}
+                ],
+                "revisions": [{
+                    "id":"history",
+                    "content":"<img src='note-image://detached'>",
+                    "attachmentIds":["detached"],
+                    "updatedAtEpochMillis":100
+                }]
+            }],
+            "tombstones": [
+                {"entityType":"noteAttachment","entityId":"detached","deletedAtEpochMillis":200},
+                {"entityType":"noteMedia","entityId":"orphan","deletedAtEpochMillis":200},
+                {"entityType":"noteMedia","entityId":"restored","deletedAtEpochMillis":200}
+            ]
+        });
+        let encoded = sanitize_app_data_json(&raw.to_string(), 500).unwrap();
+        let output: Value = serde_json::from_str(&encoded).unwrap();
+        let note = &output["notes"][0];
+        assert_eq!(
+            note["content"],
+            "<p>原文</p><img src='note-image://restored'><p>结尾</p>"
+        );
+        assert_eq!(note["attachments"].as_array().unwrap().len(), 1);
+        assert_eq!(note["attachments"][0]["id"], "restored");
+        assert_eq!(note["revisions"][0]["attachmentIds"], json!(["detached"]));
+        assert_eq!(
+            note["revisions"][0]["content"],
+            "<img src='note-image://detached'>"
+        );
+        assert_eq!(output["tombstones"].as_array().unwrap().len(), 3);
+        assert_eq!(sanitize_app_data_json(&encoded, 500).unwrap(), encoded);
+    }
+
+    #[test]
     fn attachment_tombstones_use_maximum_revision_and_allow_newer_recreation() {
         let raw = json!({
             "schemaVersion": 11,
@@ -8484,6 +8749,38 @@ mod tests {
             1,
             sanitized["notes"][0]["revisions"].as_array().unwrap().len()
         );
+    }
+
+    #[test]
+    fn finance_restore_requires_whole_yuan_partner_and_retains_one_cent() {
+        let current = json!({
+            "schemaVersion": APP_DATA_SCHEMA_VERSION,
+            "categories": [],
+            "slots": [],
+            "financeProfile": {
+                "dailyLedgers": {"2026-07-01": {"note": "retain current period"}}
+            }
+        }).to_string();
+        let compact = json!({
+            "legacyAmountMinor": {"cashReserve": 1},
+            "dailyLedgers": {"2026-07-02": {"incomes": [{
+                "id": "one-cent", "name": "one cent", "kind": "ACTIVE", "amountMinor": 1
+            }]}}
+        });
+        assert!(merge_finance_profile_app_data_json(&current, &compact.to_string(), 200).is_none());
+        let mut profile = compact;
+        profile["cashReserve"] = json!(0);
+        assert!(merge_finance_profile_app_data_json(&current, &profile.to_string(), 200).is_none());
+        profile["dailyLedgers"]["2026-07-02"]["incomes"][0]["amount"] = json!(0);
+        let wire = merge_finance_profile_app_data_json(&current, &profile.to_string(), 200)
+            .expect("zero whole-yuan partners make exact one-cent amounts representable");
+        let restored: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        let finance = &restored["financeProfile"];
+        let ledgers = &finance["dailyLedgers"];
+        assert_eq!(ledgers["2026-07-01"]["note"], "retain current period");
+        assert_eq!(finance["legacyAmountMinor"]["cashReserve"], 1);
+        assert_eq!(ledgers["2026-07-02"]["incomes"][0]["amount"], 0);
+        assert_eq!(ledgers["2026-07-02"]["incomes"][0]["amountMinor"], 1);
     }
 
     #[test]
@@ -9323,6 +9620,94 @@ mod tests {
     }
 
     #[test]
+    fn version_content_checks_preserve_legacy_text_and_ordered_image_ids() {
+        let legacy = NoteEntry {
+            id: "legacy".into(),
+            title: "版本😀".into(),
+            kind: NoteEntryKind::Sticky,
+            content: " 中文\r\n\r\n**标题** \n".into(),
+            attachments: ["metadata-only", "shared"]
+                .into_iter()
+                .map(|id| NoteAttachment {
+                    id: id.into(),
+                    display_name: "图片".into(),
+                    ..NoteAttachment::default()
+                })
+                .collect(),
+            ..NoteEntry::default()
+        };
+        let mut explicit = legacy.clone();
+        explicit.document.blocks = vec![NoteBlock {
+            id: "body".into(),
+            text: "# 一行\r\n\r\n**两行** 😀\n".into(),
+            ..NoteBlock::default()
+        }];
+        for (index, id) in [
+            Some("shared"),
+            Some("block-only"),
+            None,
+            Some("block-only"),
+            Some(""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            explicit.document.blocks.push(NoteBlock {
+                id: format!("image-{index}"),
+                block_type: NoteBlockType::Image,
+                attachment_id: id.map(str::to_owned),
+                caption: "附件".into(),
+                ..NoteBlock::default()
+            });
+        }
+        let mut knowledge_only = legacy.clone();
+        knowledge_only.document.knowledge = Some(crate::knowledge::KnowledgePage::default());
+
+        let snapshot = explicit.snapshot_for_version("v3".into(), 3, 10, 20, true);
+        assert_eq!(
+            snapshot.attachment_ids,
+            ["metadata-only", "shared", "block-only", ""]
+        );
+        assert_ne!(snapshot.content, explicit.content);
+
+        for note in [legacy, explicit, knowledge_only] {
+            let original = serde_json::to_vec(&note).unwrap();
+            let version = note.snapshot_for_version("v3".into(), 3, 10, 20, true);
+            if note.document.blocks.is_empty() {
+                assert_eq!(version.content, note.content);
+            }
+            assert!(version.matches_note_content(&note));
+
+            let edit_version: [fn(&mut NoteVersionSnapshot); 9] = [
+                |v| v.attachment_ids.reverse(),
+                |v| v.attachment_ids.push("extra".into()),
+                |v| {
+                    v.attachment_ids.pop();
+                },
+                |v| v.content.push('!'),
+                |v| v.title.push('!'),
+                |v| v.document.markdown_enabled = !v.document.markdown_enabled,
+                |v| v.attachments.reverse(),
+                |v| v.kind = NoteEntryKind::Document,
+                |v| v.accent_seed.push('!'),
+            ];
+            assert!(note.kind != NoteEntryKind::Document);
+            for edit in edit_version {
+                let mut stale = version.clone();
+                edit(&mut stale);
+                assert!(!stale.matches_note_content(&note));
+            }
+
+            let mut same_content = version;
+            same_content.is_latest = false;
+            same_content.pinned = !note.pinned;
+            same_content.folder_id = Some("previous-folder".into());
+            assert!(same_content.matches_note_content(&note));
+            assert_eq!(serde_json::to_vec(&note).unwrap(), original);
+        }
+    }
+
+    #[test]
     fn legacy_note_migrates_to_one_idempotent_full_product_version() {
         let legacy = json!({
             "schemaVersion": 14,
@@ -9982,6 +10367,9 @@ mod desktop_prepared_timer_tests {
     #[test]
     fn desktop_prepared_timer_rejects_future_unknown_duplicate_and_corrupt_data() {
         for raw in [
+            r#"{"schemaVersion":15,"financeProfile":{"dailyLedgers":{"2026-01-01":{"incomes":[{"amount":3,"amountMinor":999}]}}}}"#.into(),
+            r#"{"schemaVersion":15,"financeProfile":{"cashReserve":50,"legacyAmountMinor":{"cashReserve":7500}}}"#.into(),
+            r#"{"schemaVersion":14,"financeProfile":{"calculationMoneyUnit":"minor"}}"#.into(),
             json!({"schemaVersion": APP_DATA_SCHEMA_VERSION + 1}).to_string(),
             json!({"schemaVersion": APP_DATA_SCHEMA_VERSION, "futureField": true}).to_string(),
             json!({"schemaVersion": APP_DATA_SCHEMA_VERSION, "slots": [{"id": 1, "futureField": 1}]}).to_string(),
@@ -10003,6 +10391,41 @@ mod desktop_prepared_timer_tests {
 mod reused_value_compatibility_tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn legacy_repair_preserves_first_match_and_unnamed_revision_positions() {
+        let raw = json!({"notes":[
+            {"id":"shared","kind":"DOCUMENT","revisions":[
+                {"id":"x"}, {"id":"x","kind":"STICKY"}, {"kind":"STICKY"}, {}
+            ]},
+            {"id":"shared","kind":"DOCUMENT","revisions":[{"id":"x","kind":"STICKY"}]},
+            {"id":"other","kind":"DOCUMENT","revisions":[{"id":"x","kind":"STICKY"}]}
+        ]});
+        let mut data: AppData = serde_json::from_value(raw.clone()).unwrap();
+        repair_legacy_note_revision_kinds_from_value(&mut data, &raw);
+        use NoteEntryKind::{Document, Sticky};
+        assert_eq!(data.notes[0].revisions.iter().map(|r| &r.kind).collect::<Vec<_>>(),
+                   [&Document, &Document, &Sticky, &Document]);
+        assert_eq!(data.notes[1].revisions[0].kind, Document);
+        assert_eq!(data.notes[2].revisions[0].kind, Sticky);
+    }
+
+    #[test]
+    fn timer_and_note_writes_reject_inconsistent_finance_before_normalizing() {
+        for raw in [
+            r#"{"schemaVersion":15,"financeProfile":{"cashReserve":3,"legacyAmountMinor":{"cashReserve":405}}}"#,
+            r#"{"schemaVersion":15,"financeProfile":{"legacyAmountMinor":{"cashReserve":50}}}"#,
+            r#"{"schemaVersion":15,"financeProfile":{"calculationMoneyUnit":null}}"#,
+            r#"{"schemaVersion":15,"financeProfile":null}"#,
+        ] {
+            assert!(start_slot_app_data_json(raw, 1, 100).is_none());
+            assert!(upsert_note_app_data_json(raw, r#"{"id":"a"}"#, 100).is_none());
+        }
+        let raw = r#"{"schemaVersion":15,"financeProfile":{"cashReserve":3,"legacyAmountMinor":{"cashReserve":305}}}"#;
+        let saved = upsert_note_app_data_json(raw, r#"{"id":"a"}"#, 100).unwrap();
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["financeProfile"]["legacyAmountMinor"]["cashReserve"], 305);
+    }
 
     #[test]
     fn reused_value_compatibility_preserves_schema_shape_and_duplicate_guards() {

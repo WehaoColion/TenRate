@@ -34,6 +34,9 @@
 mod android_ime_paced_text;
 use android_ime_paced_text::ImeStableText;
 mod android_storage_growth_evidence;
+mod android_storage_edit_receipts;
+mod android_storage_page_report;
+mod android_storage_growth_gate;
 mod android_storage_migration_probe;
 mod android_probe_root;
 mod android_share_cache_listing;
@@ -48,7 +51,7 @@ use std::{
     time::Duration,
 };
 mod android_save_exit_policy;
-use android_save_exit_policy::should_send_editor_exit_back;
+use android_save_exit_policy::{keyboard_dismissal_recorded, should_send_editor_exit_back};
 
 const PACKAGE: &str = "com.ofairyo.gridtimer";
 const ACTIVITY: &str = "com.ofairyo.gridtimer/.MainActivity";
@@ -93,16 +96,70 @@ struct Node {
     bounds: [i32; 4],
 }
 
-fn adb(args: &[&str]) -> Result<Output, String> {
-    Command::new("adb").args(args).output().map_err(|e| e.to_string())
+// These limits guard collection on Linux CI; none is a product latency target.
+// Only the history acceptance path opts in. Other probe modes keep their existing transport.
+const ORDINARY: Duration = Duration::from_secs(60);
+const SEED_BATCH: Duration = Duration::from_secs(5 * 60);
+const MANIFEST: Duration = Duration::from_secs(15 * 60);
+const FULL_SCAN: Duration = Duration::from_secs(30 * 60);
+static HISTORY_TRANSPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static STAGE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
+fn history_transport() -> bool {
+    HISTORY_TRANSPORT.load(std::sync::atomic::Ordering::Relaxed)
+}
+fn host_budget(requested: Duration) -> Result<Duration, String> {
+    let remaining = STAGE_DEADLINE.get().map(|at| at.saturating_duration_since(std::time::Instant::now()));
+    let budget = remaining.map_or(requested, |time| time.min(requested));
+    if budget.is_zero() { Err("History fixture stage deadline elapsed; no command started".into()) }
+    else { Ok(budget) }
+}
+
+fn stage<T>(root: &Path, name: &str, limit: Duration, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    use std::{io::Write, time::Instant};
+    // Append and flush BEGIN before any device I/O. If the outer job stops, its last
+    // unpaired stage is evidence of the interruption, never a successful receipt.
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(root.join("history_stages.log"))
+        .map_err(|e| format!("Cannot open stage evidence: {e}"))?;
+    let mut record = |line: String| -> Result<(), String> {
+        eprintln!("{line}");
+        writeln!(file, "{line}").and_then(|_| file.flush()).map_err(|e| format!("Cannot write stage evidence: {e}"))
+    };
+    let started = Instant::now();
+    let deadline = started + host_budget(limit)?;
+    record(format!("BEGIN {name} limit_ms={}", (deadline - started).as_millis()))?;
+    let previous = STAGE_DEADLINE.replace(Some(deadline));
+    let result = work();
+    STAGE_DEADLINE.set(previous);
+    let result = result.and_then(|value| if Instant::now() >= deadline {
+        Err(format!("stage exceeded its {} ms host deadline", limit.as_millis()))
+    } else { Ok(value) });
+    record(format!("END {name} status={} elapsed_ms={}", if result.is_ok() {"ok"} else {"error"}, started.elapsed().as_millis()))?;
+    result.map_err(|error| format!("history stage {name}: {error}"))
+}
+
+fn adb_for(args: &[&str], limit: Duration) -> Result<Output, String> {
+    if history_transport() {
+        android_board_adb::platform_output("history probe", "adb", args, host_budget(limit)?, Duration::from_secs(2))
+    } else {
+        Command::new("adb").args(args).output().map_err(|e| e.to_string())
+    }
+}
+fn adb(args: &[&str]) -> Result<Output, String> { adb_for(args, ORDINARY) }
 fn cmd(args: &[&str]) -> Result<String, String> {
+    let limit = if args.starts_with(&["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped"]) {
+        FULL_SCAN
+    } else { ORDINARY };
+    cmd_for(args, limit)
+}
+fn cmd_for(args: &[&str], limit: Duration) -> Result<String, String> {
     // Retry only specific read-only evidence operations. Never replay a tap,
     // key event, SQL mutation, log clear or version creation.
     let diagnostic = args.first() == Some(&"logcat") && args.contains(&"-d");
     let attempts = if diagnostic { 3 } else { 1 };
     for attempt in 0..attempts {
-        let out = adb(args)?;
+        let out = adb_for(args, limit)?;
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
@@ -117,6 +174,13 @@ fn cmd(args: &[&str]) -> Result<String, String> {
 // Only the preflight root/UID operations may be retried. Never replay app writes.
 fn ensure_emulator_root() -> Result<(), String> {
     android_probe_root::ensure_rooted(|args| {
+        if history_transport() {
+            let out = adb_for(args, Duration::from_secs(4)).map_err(|e| {
+                if e.starts_with("Board ADB deadline") { format!("adb readiness command timed out: {e}") } else { e }
+            })?;
+            return if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) }
+                else { Err(format!("adb {args:?}: {} {}", out.status, String::from_utf8_lossy(&out.stderr))) };
+        }
         use std::process::Stdio;
         let mut child = Command::new("adb").args(args)
             .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
@@ -175,10 +239,33 @@ fn elements(xml: &str) -> Vec<Node> {
     }).collect()
 }
 mod android_fresh_hierarchy;
+#[allow(dead_code)]
+mod android_board_adb;
 mod android_launcher_overlay;
+mod android_functional_foreground;
 mod android_launcher_ready;
+mod android_storage_launcher_diagnostic;
+mod android_knowledge_move_acceptance;
+
+fn send_physical_keys(stable: ImeStableText<'_>) -> Result<u128, String> {
+    let started = std::time::Instant::now();
+    let mut commands = stable.physical_keyevent_commands().peekable();
+    while let Some(command) = commands.next() {
+        // Each command is a distinct, synchronous physical event. Never retry
+        // or repair a missing key: the existing exact UI check must fail closed.
+        cmd(&["shell", &command])?;
+        if commands.peek().is_some() {
+            sleep(Duration::from_millis(12));
+        }
+    }
+    Ok(started.elapsed().as_millis())
+}
 fn dump() -> Result<String, String> {
-    android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/knowledge_appearance.xml", 6)
+    if !history_transport() {
+        return android_fresh_hierarchy::fresh_hierarchy(cmd, "/sdcard/knowledge_appearance.xml", 6);
+    }
+    android_fresh_hierarchy::fresh_hierarchy_while(cmd, "/sdcard/knowledge_appearance.xml", 6,
+        |error| !android_board_adb::is_terminal(error) && !error.starts_with("History fixture stage deadline"))
 }
 fn capture(dir: &Path, title: &str) {
     if let Ok(xml) = dump() { let _ = fs::write(dir.join(format!("{title}.xml")), xml); }
@@ -283,33 +370,73 @@ fn create_folder(root: &Path, title: &str) -> Result<u128, String> {
     create_node(root, title, true, false, || Ok(()))
 }
 
+fn visible_app_nodes(xml: &str) -> Vec<Node> {
+    elements(xml).into_iter().filter(|n| n.package == PACKAGE &&
+        n.bounds[0] < n.bounds[2] && n.bounds[1] < n.bounds[3]).collect()
+}
+
+fn unique_label<'a>(nodes: &'a [Node], labels: &[&str]) -> Option<&'a Node> {
+    let mut matches = nodes.iter().filter(|n| labels.contains(&n.label.as_str())
+        || labels.contains(&n.description.as_str()));
+    let node = matches.next()?;
+    matches.next().is_none().then_some(node)
+}
+
+// Compose exposes the label as a TextView and its enclosing button as the
+// clickable node. A disabled button can still have an enabled label.
+fn enabled_control<'a>(nodes: &'a [Node], labels: &[&str]) -> Option<&'a Node> {
+    let label = unique_label(nodes, labels)?;
+    let [l, t, r, b] = label.bounds;
+    let control = nodes.iter().filter(|n| n.clickable && n.bounds[0] <= l && n.bounds[1] <= t
+        && n.bounds[2] >= r && n.bounds[3] >= b)
+        .min_by_key(|n| i64::from(n.bounds[2] - n.bounds[0]) * i64::from(n.bounds[3] - n.bounds[1]))?;
+    (control.enabled && label.enabled).then_some(label)
+}
+
+fn create_entry(xml: &str, folder: bool) -> Option<Node> {
+    if !prove_directory(xml, None) { return None; }
+    let labels = if folder { ["新建子文件夹", "New subfolder"] } else { ["新建子页面", "New subpage"] };
+    enabled_control(&visible_app_nodes(xml), &labels).cloned()
+}
+
+const CONFIRM: &[&str] = &["确定", "Confirm", "OK"];
+
+fn title_field(nodes: &[Node], folder: bool) -> Option<&Node> {
+    let titles = if folder { ["新建文件夹", "New folder"] } else { ["新建页面", "New page"] };
+    unique_label(nodes, &titles)?;
+    unique_label(nodes, CONFIRM)?;
+    unique_label(nodes, &["取消", "Cancel"])?;
+    let mut edits = nodes.iter().filter(|n| n.class_name.ends_with("EditText"));
+    let field = edits.next()?;
+    (edits.next().is_none() && field.enabled && field.bounds[2] - field.bounds[0] > 60).then_some(field)
+}
+
 fn create_node(
     root: &Path, page_name: &str, folder: bool, measure_receipt: bool,
     before_confirm: impl FnOnce() -> Result<(), String>,
 ) -> Result<u128, String> {
-    let labels: &[&str] = if folder {
-        &["新建子文件夹", "新建文件夹", "New subfolder"]
-    } else { &["新建子页面", "新建页面", "New subpage"] };
-    if !tap_any(labels)? {
+    let before = dump()?;
+    let Some(entry) = create_entry(&before, folder) else {
         capture(root, "03_no_create_action");
-        return Err("Knowledge directory has no accessible create-page control".into());
-    }
-    // Root screens may expose a direct button or a compact "新建" menu.
-    // Require the actual dialog, not merely the menu's accessibility label.
-    let before_dialog = dump()?;
-    let dialog_label = if folder { "新建文件夹" } else { "新建页面" };
-    let english_label = if folder { "New folder" } else { "New page" };
-    if !before_dialog.contains(dialog_label) && !before_dialog.contains(english_label) {
-        let menu: &[&str] = if folder { &["子文件夹", "Subfolder"] } else { &["子页面", "Subpage"] };
-        if !tap_any(menu)? {
-            return Err("Tapped create entry, but no requested action was offered".into());
+        return Err("Expected a unique enabled create control in the current directory".into());
+    };
+    fs::write(root.join("03_before_create.xml"), before).map_err(|e| e.to_string())?;
+    // Both controls open a dialog directly. In particular, 子页面 is a
+    // substring of 新建子页面, not evidence of a second menu action.
+    send_tap(&entry)?;
+    let dialog_started = std::time::Instant::now();
+    let edit = loop {
+        let view = dump()?;
+        if dialog_started.elapsed() >= Duration::from_secs(15) {
+            capture(root, "03_page_dialog_not_accessible");
+            return Err("New-page title field not accessible after one create action and 15 seconds".into());
         }
-    }
-    capture(root, "03_page_dialog");
-    let edit = elements(&dump()?).into_iter()
-        .find(|node| node.class_name.ends_with("EditText")
-            && node.bounds[2] - node.bounds[0] > 60)
-        .ok_or("New-page title field not accessible")?;
+        if let Some(edit) = title_field(&visible_app_nodes(&view), folder) {
+            capture(root, "03_page_dialog");
+            break edit.clone();
+        }
+        sleep(Duration::from_millis(250));
+    };
     tap(&edit)?;
     // Creation is not timed until confirmation. Observe the focused field after
     // each bounded digit chunk, never use Enter to implicitly submit a dialog.
@@ -344,14 +471,15 @@ fn create_node(
     capture(root, "04_title_entered");
     let title_in_field = |view: &str| elements(view).iter()
         .any(|node| node.class_name.ends_with("EditText") && node.label == page_name);
-    if !title_in_field(&dump()?) {
+    let ready = visible_app_nodes(&dump()?);
+    if title_field(&ready, folder).map(|field| field.label.as_str()) != Some(page_name) {
         return Err("The IME did not commit the complete page name in the editable field".into());
     }
-    let confirmation = find(&["确定", "Confirm", "OK"])?
-        .ok_or("New-page confirmation is missing")?;
+    let confirmation = enabled_control(&ready, CONFIRM)
+        .ok_or("New-page confirmation is missing, ambiguous or disabled")?;
     before_confirm()?;
     let started = std::time::Instant::now();
-    send_tap(&confirmation)?;
+    send_tap(confirmation)?;
     let mut saved = false;
     let mut tick = 0;
     while if measure_receipt { started.elapsed().as_millis() <= SAVE_BUDGET_MS } else { tick < 28 } {
@@ -360,16 +488,22 @@ fn create_node(
         if !measure_receipt && (tick == 2 || tick == 10) { capture(root, &format!("05_saving_{tick}")); }
         let confirmation_open = title_in_field(&current) && elements(&current).iter()
             .any(|node| ["确定", "Confirm", "OK"].contains(&node.label.as_str()));
-        let visible_title = elements(&current).into_iter().any(|node| node.package == PACKAGE &&
-            (node.label == page_name || node.description == page_name) &&
-            node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1]);
+        let visible_title = if folder {
+            prove_directory(&current, Some(page_name))
+        } else {
+            elements(&current).into_iter().any(|node| node.package == PACKAGE &&
+                (node.label == page_name || node.description == page_name) &&
+                node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1])
+        };
         if !confirmation_open && visible_title && !current.contains("正在保存") &&
             !current.contains("等待前序保存") && !current.contains("正在写入本地数据") {
             let container = if folder { "=" } else { "!=" };
             let receipt = format!("SELECT count(*) FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n \
                 WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{page_name}' \
                 AND coalesce(json_extract(n.value,'$.document.knowledge.properties.__tenrate_container_kind.value'),'') {container} 'folder';");
-            if !measure_receipt || live_sqlite(&receipt)?.trim() == "1" {
+            // Folder setup in the growth probe also needs an independent durable
+            // receipt before it can create a page or begin measuring saves.
+            if !(folder || measure_receipt) || read_live_sqlite(&receipt)?.trim() == "1" {
                 saved = true;
                 break;
             }
@@ -408,8 +542,7 @@ fn nested_body_has(marker: &str) -> Result<bool, String> {
     // Evidence must not open a writable SQLite connection or run recovery as a writer.
     // Preserve the exact full-body predicate and original acceptance deadline.
     let statement = nested_body_query(marker)?;
-    let result = cmd(&["shell", &format!("sqlite3 -readonly -batch -cmd '.timeout 8000' {DATABASE} \"{statement}\"")])?;
-    Ok(result.trim() == "1")
+    Ok(read_live_sqlite(&statement)?.trim() == "1")
 }
 // Evidence only, invoked after a failed timed burst. Hex avoids ambiguity
 // from embedded separators, whitespace, or unexpected nonnumeric characters.
@@ -535,26 +668,33 @@ fn edit_nested_page(root: &Path) -> Result<(), String> {
         }
     }
     ensure_append_caret(root, &expected, "burst")?;
-    // Send all authored markers as one key burst, without restarting Android's
-    // input command for each row. There is no autosave wait between markers.
+    // Send every authored marker as a separately acknowledged physical key.
+    // There is no autosave wait between markers.
     let mut burst = (0..BURST_ROUNDS).map(|i| format!("943{i:02}")).collect::<String>();
     let burst_digits = burst.len();
     burst.push_str(EDIT_EXIT_MARKER);
     // Preserve the immediate final edit/Back sequence: clear the diagnostic
     // buffer BEFORE the burst, never between the final key and Back.
     cmd(&["logcat", "-c"])?;
-    let command = ImeStableText::new(&burst)
-        .map_err(str::to_owned)?
-        .physical_keyevent_command();
-    let burst_started = std::time::Instant::now();
-    cmd(&["shell", &command])?;
+    let injection_ms = send_physical_keys(
+        ImeStableText::new(&burst).map_err(str::to_owned)?
+    )?;
     let started = std::time::Instant::now();
-    let injection_ms = burst_started.elapsed().as_millis();
     // The toolbar is hidden while the IME is visible. Back first dismisses
     // the keyboard; never reuse a coordinate captured before the long edit.
     cmd(&["shell", "input", "keyevent", "4"])?;
-    // First Back dismisses the IME. Allow the editor to settle before the second Back.
-    sleep(Duration::from_millis(250));
+    // Do not guess when the asynchronous IME dismissal has finished. Sending
+    // the only editor-exit Back before this app receipt can consume it as a
+    // second keyboard dismissal and leave the editor open. Read-only log
+    // polling remains inside the original eight-second wall-clock budget.
+    loop {
+        let trace = cmd(&["logcat", "-d", "-s", "NoteSaveLatency:I"])?;
+        if keyboard_dismissal_recorded(&trace) { break; }
+        if started.elapsed() >= Duration::from_millis(1_500) {
+            return Err("Keyboard dismissal was not confirmed before editor exit".into());
+        }
+        sleep(Duration::from_millis(50));
+    }
     let mut exited = false;
     let mut back_sent = false;
     let exit_expected = format!("{expected}{burst}");
@@ -744,7 +884,7 @@ fn stopped_sqlite(statement: &str) -> Result<String, String> {
     let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
     let command = format!("sqlite3 -readonly -batch -bail -cmd '.timeout 8000' {} {}",
         quote(DATABASE), quote(statement));
-    let result = cmd(&["shell", &command])?;
+    let result = cmd_for(&["shell", &command], FULL_SCAN)?;
     require_stopped_app()?;
     Ok(result.trim().to_owned())
 }
@@ -767,8 +907,10 @@ const DEVICE_MANIFEST: &str = "/data/local/tmp/tenrate_history_fixture.sqlite";
 fn build_history_manifest(sample: &Path, manifest: &Path, rows: usize) -> Result<(), String> {
     let executable = env::current_exe().map_err(|e| e.to_string())?
         .with_file_name(format!("android_history_fixture{}", env::consts::EXE_SUFFIX));
-    let output = Command::new(executable).arg(sample).arg(manifest).arg(rows.to_string())
-        .output().map_err(|e| format!("Cannot start the history fixture generator: {e}"))?;
+    let output = android_board_adb::platform_output("history manifest generator",
+        executable.to_str().ok_or("Fixture generator path is not UTF-8")?,
+        &[sample.to_str().ok_or("Sample path is not UTF-8")?, manifest.to_str().ok_or("Manifest path is not UTF-8")?,
+          &rows.to_string()], host_budget(MANIFEST)?, Duration::from_secs(2))?;
     if !output.status.success() {
         return Err(format!("Cannot generate independent history digests: {}",
             String::from_utf8_lossy(&output.stderr)));
@@ -777,7 +919,7 @@ fn build_history_manifest(sample: &Path, manifest: &Path, rows: usize) -> Result
 }
 
 fn device_manifest_sha256() -> Result<String, String> {
-    let output = cmd(&["shell", "sha256sum", DEVICE_MANIFEST])?;
+    let output = cmd_for(&["shell", "sha256sum", DEVICE_MANIFEST], MANIFEST)?;
     let mut fields = output.split_whitespace();
     let digest = fields.next().ok_or("Missing device reference digest")?;
     if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit())
@@ -788,8 +930,8 @@ fn device_manifest_sha256() -> Result<String, String> {
 }
 
 fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
-    let encoded = stopped_sqlite(
-        "SELECT hex(app_data_json) FROM current_snapshot WHERE workspace_key = 'guest';")?;
+    let encoded = stage(root, "manifest.read_seed", ORDINARY, || stopped_sqlite(
+        "SELECT hex(app_data_json) FROM current_snapshot WHERE workspace_key = 'guest';"))?;
     if encoded.is_empty() || encoded.len() % 2 != 0 {
         return Err("Seed current JSON is empty or has invalid hexadecimal encoding".into());
     }
@@ -804,9 +946,9 @@ fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
     let manifest = env::temp_dir().join(format!("tenrate-history-{}.sqlite", std::process::id()));
     // Reserve this path exclusively. A stale or concurrent file is never overwritten.
     fs::File::create_new(&manifest).map_err(|e| e.to_string())?;
-    let pushed = build_history_manifest(&sample, &manifest, HISTORY_ROWS).and_then(|()| {
-        cmd(&["push", manifest.to_str().ok_or("History manifest path is not UTF-8")?, DEVICE_MANIFEST])
-    });
+    let pushed = stage(root, "manifest.generate", MANIFEST, || build_history_manifest(&sample, &manifest, HISTORY_ROWS))
+        .and_then(|()| stage(root, "manifest.push", MANIFEST, || cmd_for(
+            &["push", manifest.to_str().ok_or("History manifest path is not UTF-8")?, DEVICE_MANIFEST], MANIFEST)));
     fs::remove_file(manifest).map_err(|e| e.to_string())?;
     pushed?;
     let bytes = payload.len() as u64 + 20;
@@ -817,15 +959,19 @@ fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
 // The emulator is rooted only for seeding a true on-disk historical workload.
 // Production APK still runs with its normal signature, sandbox and persistence code.
 fn seed_history(root: &Path) -> Result<String, String> {
-    cmd(&["shell", "am", "force-stop", PACKAGE])?;
-    ensure_emulator_root()?;
-    require_stopped_app()?;
-    let current = stopped_sqlite("SELECT COUNT(*) FROM current_snapshot WHERE workspace_key='guest';")?;
+    stage(root, "seed.prepare_all", Duration::from_secs(60 * 60), || seed_history_inner(root))
+}
+
+fn seed_history_inner(root: &Path) -> Result<String, String> {
+    stage(root, "seed.force_stop", ORDINARY, || cmd(&["shell", "am", "force-stop", PACKAGE]))?;
+    stage(root, "seed.root_uid", Duration::from_secs(90), ensure_emulator_root)?;
+    stage(root, "seed.check_stopped", ORDINARY, require_stopped_app)?;
+    let current = stage(root, "seed.current_count", ORDINARY, || stopped_sqlite("SELECT COUNT(*) FROM current_snapshot WHERE workspace_key='guest';"))?;
     if current != "1" {
         return Err(format!("Expected one guest current snapshot before seeding, found {current}"));
     }
     let payload_bytes = prepare_history_manifest(root)?;
-    let capacity = cmd(&["shell", "df", "-k", "/data"])?;
+    let capacity = stage(root, "seed.free_space", ORDINARY, || cmd(&["shell", "df", "-k", "/data"]))?;
     let available_kib = capacity.lines().last()
         .and_then(|line|line.split_whitespace().nth(3))
         .and_then(|value|value.parse::<u64>().ok()).ok_or("Could not read emulator free space")?;
@@ -843,26 +989,28 @@ fn seed_history(root: &Path) -> Result<String, String> {
     let write = |statement: &str| -> Result<String,String> {
         require_stopped_app()?;
         let command = format!("sqlite3 -batch -bail -cmd '.timeout 8000' {} {}",quote(DATABASE),quote(statement));
-        let result = cmd(&["shell",&command])?;
+        let result = cmd_for(&["shell",&command], SEED_BATCH)?;
         require_stopped_app()?;
         Ok(result.trim().to_owned())
     };
-    write("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")?;
-    write(history_fixture_sql::EMPTY_CHUNK_FIXTURE_TO_V5)?;
-    let legacy_schema = stopped_sqlite("SELECT (SELECT user_version FROM pragma_user_version) || ':' || count(*) FROM sqlite_master WHERE name LIKE 'history_chunk_%' OR name LIKE 'history_manifest_%'")?;
+    stage(root, "seed.checkpoint", SEED_BATCH, || write("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;"))?;
+    stage(root, "seed.schema", SEED_BATCH, || write(history_fixture_sql::EMPTY_CHUNK_FIXTURE_TO_V5))?;
+    let legacy_schema = stage(root, "seed.check_schema", ORDINARY, || stopped_sqlite("SELECT (SELECT user_version FROM pragma_user_version) || ':' || count(*) FROM sqlite_master WHERE name LIKE 'history_chunk_%' OR name LIKE 'history_manifest_%'"))?;
     if legacy_schema != "5:0" { return Err(format!("Fixture is not the original pre-chunk schema: {legacy_schema}")); }
     // Bounded transactions preserve the SQLite identity of every distinct row.
     for first in (1..=HISTORY_ROWS).step_by(HISTORY_BATCH_ROWS) {
         let last = (first + HISTORY_BATCH_ROWS - 1).min(HISTORY_ROWS);
-        write(&insert_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, first, last))?;
+        stage(root, &format!("seed.rows.{first}-{last}"), SEED_BATCH, ||
+            write(&insert_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, first, last)))?;
         println!("Seeded historical rows {first}..={last} / {HISTORY_ROWS}");
     }
-    write("PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);")?;
-    let count: usize = stopped_sqlite("SELECT COUNT(*) FROM snapshot_history WHERE workspace_key='guest';")?
+    stage(root, "seed.restore_wal", SEED_BATCH, || write("PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);"))?;
+    let count: usize = stage(root, "seed.count_all", FULL_SCAN, || stopped_sqlite("SELECT COUNT(*) FROM snapshot_history WHERE workspace_key='guest';"))?
         .parse().map_err(|_| "Could not read seeded history count")?;
     // Compare every persisted byte and digest with its own ordinal. A missing
     // row paired with a duplicate cannot satisfy the distinct-ordinal check.
-    let exact = stopped_sqlite(&verify_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, payload_bytes))?;
+    let exact = stage(root, "seed.verify_exact", FULL_SCAN, ||
+        stopped_sqlite(&verify_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, payload_bytes)))?;
     if count < HISTORY_ROWS || exact != format!("{HISTORY_ROWS}:{HISTORY_ROWS}") {
         return Err(format!("Historical fixture mismatch: total={count}, exact:distinct={exact}, expected={HISTORY_ROWS}"));
     }
@@ -877,10 +1025,20 @@ fn seed_history(root: &Path) -> Result<String, String> {
     fs::write(root.join("fixture_history_count.txt"),format!("{count}\n"))
         .map_err(|e|e.to_string())?;
     println!("Historical fixture: {count} rows, {exact} exact fixture rows, {} bytes",fixture_bytes.trim());
-    cmd(&["shell", "restorecon", DATABASE])?;
-    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
-    sleep(Duration::from_secs(7));
+    stage(root, "seed.restore_label", ORDINARY, || cmd(&["shell", "restorecon", DATABASE]))?;
     Ok(manifest_sha)
+}
+
+// Count the whole cold recovery, including the launch command, UI settling,
+// and positive directory proof. Seeding the stopped test database is setup.
+fn timed_seed_recovery(
+    root: &Path, launch: impl FnOnce() -> Result<(), String>,
+    settle_and_prove: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    stage(root, "seed.recovered_directory", Duration::from_secs(RECOVERY_BUDGET_SECONDS), || {
+        stage(root, "seed.relaunch", ORDINARY, launch)?;
+        settle_and_prove()
+    })
 }
 
 fn inspect_preflight_logs(root: &Path) -> Result<&'static str, String> {
@@ -911,6 +1069,10 @@ fn inspect_preflight_logs(root: &Path) -> Result<&'static str, String> {
     } else {
         Err(format!("The measured save did not use current-only preflight: {last}"))
     }
+}
+
+fn read_live_sqlite(statement: &str) -> Result<String, String> {
+    cmd(&["shell", &format!("sqlite3 -readonly -batch -cmd '.timeout 8000' {DATABASE} \"{statement}\"")])
 }
 
 fn live_sqlite(statement: &str) -> Result<String, String> {
@@ -997,25 +1159,71 @@ fn sticky_body_text(xml: &str) -> Option<String> {
 
 fn type_sticky_row(row: &str) -> Result<(), String> {
     let stable = ImeStableText::new(row).map_err(str::to_owned)?;
-    for chunk in stable.chunks(10).map_err(str::to_owned)? {
-        cmd(&["shell", "input", "text", chunk])?;
-        sleep(Duration::from_millis(60));
-    }
+    // Keep the exact authored pressure payload on separate physical key
+    // invocations. The row-level UI comparison below remains the authority;
+    // never repair or retry missing input.
+    send_physical_keys(stable)?;
+    sleep(Duration::from_millis(60));
     Ok(())
 }
 
+// Compare only the synthetic fixture. Offsets are UTF-8 bytes, zero based.
+// Report raw bytes so a missing LF cannot be mistaken for a lost digit.
+fn authored_byte_difference(expected: &str, observed: &str) -> String {
+    let expected = expected.as_bytes();
+    let observed = observed.as_bytes();
+    if expected == observed {
+        return "first_diff=none".to_owned();
+    }
+    let prefix = expected.iter().zip(observed).take_while(|(a, b)| a == b).count();
+    let suffix = expected[prefix..].iter().rev().zip(observed[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b).count();
+    let byte_at = |bytes: &[u8]| bytes.get(prefix)
+        .map_or_else(|| "end".to_owned(), |byte| format!("0x{byte:02X}"));
+    format!("first_diff_offset={prefix} expected_byte={} observed_byte={} unchanged_suffix_bytes={suffix}",
+        byte_at(expected), byte_at(observed))
+}
+
+#[test]
+fn sticky_fixture_reports_lost_fifth_line_break_not_a_digit() {
+    let authored = sticky_authored_body();
+    let first_five = authored.split_inclusive('\n').take(8).collect::<String>();
+    assert_eq!(first_five.len(), 208);
+    assert_eq!(authored_byte_difference(&first_five, first_five.strip_suffix('\n').unwrap()),
+        "first_diff_offset=207 expected_byte=0x0A observed_byte=end unchanged_suffix_bytes=0");
+    assert_eq!(authored_byte_difference("12\n34", "1\n34"),
+        "first_diff_offset=1 expected_byte=0x32 observed_byte=0x0A unchanged_suffix_bytes=3");
+    assert_eq!(authored_byte_difference("短", "短"), "first_diff=none");
+    assert_eq!(authored_byte_difference("短", "矮"),
+        "first_diff_offset=2 expected_byte=0xAD observed_byte=0xAE unchanged_suffix_bytes=0");
+}
+
 fn verify_sticky_body_progress(evidence: &Path, row_index: usize, expected: &str) -> Result<(), String> {
-    let xml = dump()?;
-    let observed = sticky_body_text(&xml).unwrap_or_default();
+    // A key event updates editor state synchronously, while the accessibility
+    // snapshot can publish one frame later. Observe that same input without
+    // sending, repairing or retrying any key.
+    let started = std::time::Instant::now();
+    let mut observations = 0;
+    let (xml, observed) = loop {
+        let xml = dump()?;
+        let observed = sticky_body_text(&xml).unwrap_or_default();
+        observations += 1;
+        if observed == expected || started.elapsed() >= Duration::from_secs(2) {
+            break (xml, observed);
+        }
+        sleep(Duration::from_millis(80));
+    };
     fs::write(evidence.join(format!("authored_input_row_{:02}.xml", row_index + 1)), &xml)
         .map_err(|error| error.to_string())?;
     fs::write(evidence.join(format!("authored_input_row_{:02}_comparison.txt", row_index + 1)),
-        format!("expected_bytes={} observed_bytes={}\nexpected={expected:?}\nobserved={observed:?}\n",
-            expected.len(), observed.len())).map_err(|error| error.to_string())?;
+        format!("expected_bytes={} observed_bytes={} observations={} elapsed_ms={}\n{}\nexpected={expected:?}\nobserved={observed:?}\n",
+            expected.len(), observed.len(), observations, started.elapsed().as_millis(),
+            authored_byte_difference(expected, &observed)))
+        .map_err(|error| error.to_string())?;
     if observed != expected {
         capture(evidence, "authored_input_row_failure");
-        return Err(format!("Sticky input integrity failed after row {} before version creation: expected {} bytes, observed {} bytes; no repair or version timing attempted",
-            row_index + 1, expected.len(), observed.len()));
+        return Err(format!("Sticky input integrity failed after row {} before version creation: expected {} bytes, observed {} bytes ({}); no repair or version timing attempted",
+            row_index + 1, expected.len(), observed.len(), authored_byte_difference(expected, &observed)));
     }
     Ok(())
 }
@@ -1026,12 +1234,12 @@ fn verify_sticky_authored_input(evidence: &Path, xml: &str) -> Result<(), String
     let observed = sticky_body_text(xml).unwrap_or_default();
     fs::write(evidence.join("authored_input.xml"), xml).map_err(|error| error.to_string())?;
     fs::write(evidence.join("authored_input_comparison.txt"),
-        format!("expected_bytes={} observed_bytes={}\nexpected={expected:?}\nobserved={observed:?}\n",
-            expected.len(), observed.len())).map_err(|error| error.to_string())?;
+        format!("expected_bytes={} observed_bytes={}\n{}\nexpected={expected:?}\nobserved={observed:?}\n",
+            expected.len(), observed.len(), authored_byte_difference(&expected, &observed))).map_err(|error| error.to_string())?;
     if observed != expected {
         capture(evidence, "authored_input_failure");
-        return Err(format!("Sticky input integrity failed before version creation: expected {} bytes, observed {} bytes; no repair or version timing attempted",
-            expected.len(), observed.len()));
+        return Err(format!("Sticky input integrity failed before version creation: expected {} bytes, observed {} bytes ({}); no repair or version timing attempted",
+            expected.len(), observed.len(), authored_byte_difference(&expected, &observed)));
     }
     Ok(())
 }
@@ -1134,6 +1342,95 @@ fn sticky_export_newlines(evidence: &Path) -> Result<String, String> {
     Ok(format!("PASS: real sticky PNG preserves six authored rows and blank-line spacing, measured row gaps {gaps:?} px after durable version creation and restart."))
 }
 
+// The editor omits SimpleNoteVersionBar while the IME inset is nonzero.
+// Require the real first-version control AND a hidden IME, never a previous
+// hierarchy, approximate text match, or the placeholder on an empty field.
+fn blank_version_action(xml: &str, title: &str, ime: &str) -> Result<Node, &'static str> {
+    let nodes = visible_app_nodes(xml);
+    let mut fields: Vec<_> = nodes.iter().filter(|n| n.class_name.ends_with("EditText")).collect();
+    fields.sort_by_key(|n| n.bounds[1]);
+    let [heading, body] = fields.as_slice() else { return Err("editor-fields"); };
+    if !heading.enabled || heading.label != title || heading.bounds[3] > body.bounds[1] {
+        return Err("fixture-title");
+    }
+    if !body.enabled || body.label.replace("&#10;", "\n").replace("&#xA;", "\n")
+        .replace("&#xa;", "\n").as_bytes() != b"\n\n\n" {
+        return Err("body-not-0A0A0A");
+    }
+    // Accept exactly one positive hidden-state receipt. Missing or conflicting
+    // state cannot be inferred from a missing keyboard accessibility node.
+    if ime.trim() != "mInputShown=false" { return Err("ime-not-proven-hidden"); }
+    let header = unique_label(&nodes, &["第 1 版", "Version 1"]).ok_or("first-version")?;
+    let action = enabled_control(&nodes, &["下一个版本", "Next version"]).ok_or("enabled-next-version")?;
+    if !header.enabled || header.bounds[3] > action.bounds[1] || action.bounds[3] > heading.bounds[1] {
+        return Err("version-bar-layout");
+    }
+    Ok(action.clone())
+}
+
+fn await_blank_version(evidence: &Path, title: &str) -> Result<Node, String> {
+    use std::time::Instant;
+    const GRACE: Duration = Duration::from_millis(200);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(8);
+    let read = |args: &[&str]| {
+        let remaining = deadline.saturating_duration_since(Instant::now()).checked_sub(GRACE)
+            .filter(|span| !span.is_zero()).ok_or("Blank-body pre-tap deadline reached")?;
+        let out = android_board_adb::output_with_limits("blank-body pre-tap", args, remaining, GRACE)?;
+        String::from_utf8(out.stdout).map_err(|_| "Invalid blank-body observation".to_owned())
+    };
+    // Only observe after the single Back. Never replay a key, swipe, or tap.
+    let mut trace = String::new();
+    sleep(Duration::from_millis(600));
+    while Instant::now() < deadline {
+        let xml = android_fresh_hierarchy::fresh_hierarchy_while(read, "/sdcard/knowledge_appearance.xml",
+            6, |error| !android_board_adb::is_terminal(error)
+                && deadline.saturating_duration_since(Instant::now()) > Duration::from_millis(800))?;
+        let ime = read(&["shell", "dumpsys input_method | grep '^[[:space:]]*mInputShown='"])?;
+        let action = blank_version_action(&xml, title, &ime);
+        let state = match ime.trim() {
+            "mInputShown=false" => "hidden", "mInputShown=true" => "shown", _ => "unknown",
+        };
+        trace.push_str(&format!("elapsed_ms={} ime={state} check={}\n", start.elapsed().as_millis(),
+            action.as_ref().err().copied().unwrap_or("exact-0A0A0A-enabled-v1")));
+        fs::write(evidence.join("blank_body_pre_tap.txt"), &trace).map_err(|e| e.to_string())?;
+        if let Ok(action) = action {
+            fs::write(evidence.join("blank_body_pre_tap.xml"), xml).map_err(|e| e.to_string())?;
+            if Instant::now() < deadline { return Ok(action); }
+            break;
+        }
+        sleep(Duration::from_millis(150).min(deadline.saturating_duration_since(Instant::now())));
+    }
+    Err("Blank-body version create action unavailable before pre-tap deadline".into())
+}
+
+#[cfg(test)]
+#[test]
+fn blank_version_requires_same_frame_exact_input_hidden_ime_and_first_control() {
+    let title = "7391804025006011";
+    let hidden = "      mInputShown=false\r\n";
+    let fields = format!(r#"<node package="{PACKAGE}" class="android.widget.EditText" enabled="true" text="{title}" bounds="[79,845][1001,971]"/>
+        <node package="{PACKAGE}" class="android.widget.EditText" enabled="true" text="&#10;&#10;&#10;" bounds="[79,1026][1001,1321]"/>"#);
+    let bar = format!(r#"<node package="{PACKAGE}" enabled="true" text="第 1 版" bounds="[69,490][189,546]"/>
+        <node package="{PACKAGE}" clickable="true" enabled="true" bounds="[69,624][1011,761]">
+        <node package="{PACKAGE}" enabled="true" text="下一个版本" bounds="[479,667][665,719]"/></node>"#);
+    // API 36 job 152121026560: exact body but no version bar while IME open.
+    assert!(blank_version_action(&fields, title, "mInputShown=true").is_err());
+    assert!(blank_version_action(&fields, title, hidden).is_err());
+    let ready = format!("{bar}{fields}");
+    assert_eq!(blank_version_action(&ready, title, hidden).unwrap().bounds, [479,667,665,719]);
+    for ime in ["", "mInputShown=true", "mInputShown=false\nmInputShown=true", "mInputShown=false?"] {
+        assert!(blank_version_action(&ready, title, ime).is_err());
+    }
+    for xml in [
+        ready.replace(title, STICKY_TITLE), ready.replacen("&#10;", "", 1),
+        ready.replacen("&#10;", " &#10;", 1), ready.replacen("&#10;", "&#13;&#10;", 1),
+        ready.replace("第 1 版", "版本 2 / 2"), ready.replace("下一个版本", "基于此版本创建新版本"),
+        ready.replace(r#"clickable="true" enabled="true""#, r#"clickable="true" enabled="false""#),
+        ready.replace(PACKAGE, "other"), format!("{bar}{ready}"), format!("{ready}{fields}"),
+    ] { assert!(blank_version_action(&xml, title, hidden).is_err()); }
+}
+
 // A titled sticky note containing only Enter presses is a real persisted
 // note, not an empty abandoned draft. Verify both versions byte-for-byte.
 fn sticky_blank_body(root: &Path) -> Result<(), String> {
@@ -1156,8 +1453,7 @@ fn sticky_blank_body(root: &Path) -> Result<(), String> {
     tap(&body)?;
     for _ in 0..3 { cmd(&["shell","input","keyevent","KEYCODE_ENTER"])?; }
     cmd(&["shell","input","keyevent","4"])?;
-    sleep(Duration::from_millis(600));
-    let action = find(&["下一个版本","Next version"])?.ok_or("Blank-body version create action unavailable")?;
+    let action = await_blank_version(&evidence, TITLE)?;
     let query = format!(
         "SELECT count(*) FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n \
          WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{TITLE}' \
@@ -1179,6 +1475,23 @@ fn sticky_blank_body(root: &Path) -> Result<(), String> {
     }
     if !confirmed || started.elapsed().as_millis()>STICKY_BUDGET_MS {
         capture(&evidence,"blank_body_failure");
+        // Read the exact same synthetic note only after the deadline fails.
+        // Bounded byte evidence distinguishes dropped input from a missing
+        // version or a slow receipt, without another keypress or write.
+        let body_receipt = format!(
+            "SELECT json_object( \
+               'current_bytes', length(CAST(json_extract(n.value,'$.document.blocks[0].text') AS BLOB)), \
+               'current_prefix_hex', hex(substr(CAST(json_extract(n.value,'$.document.blocks[0].text') AS BLOB),1,16)), \
+               'version_count', json_array_length(n.value,'$.versions'), \
+               'versions', json((SELECT json_group_array(json_array( \
+                 length(CAST(json_extract(v.value,'$.document.blocks[0].text') AS BLOB)), \
+                 hex(substr(CAST(json_extract(v.value,'$.document.blocks[0].text') AS BLOB),1,16)))) \
+                 FROM (SELECT value FROM json_each(n.value,'$.versions') LIMIT 4) v))) \
+             FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n \
+             WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{TITLE}' LIMIT 2;"
+        );
+        let receipt = read_live_sqlite(&body_receipt).unwrap_or_else(|error| format!("read-only receipt failed: {error}"));
+        let _ = fs::write(evidence.join("blank_body_sqlite_failure.txt"), receipt);
         return Err("Three blank authored lines did not survive version creation within budget".into());
     }
     capture(&evidence,"blank_body_committed");
@@ -1190,6 +1503,42 @@ fn sticky_blank_body(root: &Path) -> Result<(), String> {
     if live_sqlite(&query)?.trim()!="1" { return Err("Blank-only body lost after restart".into()); }
     fs::write(evidence.join("result.txt"), "PASS: three Enter presses retained in both versions after force-stop and restart.\n").map_err(|e|e.to_string())?;
     Ok(())
+}
+
+// Scope the optional audit to this editor run on the signed emulator. A gate
+// PASS with no matching callback is not proof that the ordering fix was hit.
+fn focused_sticky_audit(log: &str, bookmark: &str, pid: &str) -> Option<(usize, String)> {
+    if pid.is_empty() || !pid.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+    let mut started = false;
+    let mut merged = 0;
+    let mut out = String::new();
+    for line in log.lines() {
+        let Some((tag, payload)) = line.split_once("): ") else { continue; };
+        let Some(source) = tag.strip_prefix("I/NoteSaveLatency(") else { continue; };
+        if payload == bookmark { started = true; continue; }
+        if !started || source.trim() != pid { continue; }
+        if !["phase=sticky_enter ", "phase=sticky_enter_applied ", "phase=sticky_enter_callback ",
+            "phase=sticky_enter_layout "].iter().any(|prefix| payload.starts_with(prefix)) { continue; }
+        merged += usize::from(payload.starts_with("phase=sticky_enter_callback ")
+            && payload.split_ascii_whitespace().any(|segment| segment == "ordered_digit_enter=true"));
+        out.push_str(payload);
+        out.push('\n');
+    }
+    started.then_some((merged, out))
+}
+
+#[test]
+fn sticky_audit_scopes_only_current_bookmark_and_process() {
+    let trace = "I/NoteSaveLatency( 9): phase=sticky_enter_callback ordered_digit_enter=true\n\
+        I/NoteSaveLatency( 1): bookmark-current\n\
+        I/NoteSaveLatency(99): phase=sticky_enter_callback ordered_digit_enter=true\n\
+        I/NoteSaveLatency( 9): phase=sticky_enter_applied ordered_digit_enter=true\n\
+        I/NoteSaveLatency( 9): phase=sticky_enter_callback ordered_digit_enter=false\n\
+        I/NoteSaveLatency( 9): phase=sticky_enter_callback ordered_digit_enter=true\n";
+    let (merged, lines) = focused_sticky_audit(trace, "bookmark-current", "9").unwrap();
+    assert_eq!((merged, lines.lines().count()), (1, 3));
+    assert!(focused_sticky_audit(trace, "bookmark-missing", "9").is_none());
+    assert!(focused_sticky_audit(trace, "bookmark-current", "9 99").is_none());
 }
 
 fn sticky_version_pressure(root: &Path, rounds: usize) -> Result<String, String> {
@@ -1208,6 +1557,11 @@ fn sticky_version_pressure(root: &Path, rounds: usize) -> Result<String, String>
     let body = elements(&dump()?).into_iter().filter(|n|n.class_name.ends_with("EditText")
         && n.bounds[2]>n.bounds[0] && n.bounds[3]>n.bounds[1]).max_by_key(|n|n.bounds[1])
         .ok_or("Sticky body unavailable")?;
+    let pid = cmd(&["shell", "pidof", PACKAGE]).unwrap_or_default();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos()).unwrap_or_default();
+    let bookmark = format!("tenrate_sticky_authored_{}_{stamp}", std::process::id());
+    let bookmark_written = cmd(&["shell", "log", "-p", "i", "-t", "NoteSaveLatency", &bookmark]).is_ok();
     tap(&body)?;
     let mut expected = String::new();
     for (index, gap) in [1, 2, 3, 1, 1, 1].into_iter().enumerate() {
@@ -1226,7 +1580,20 @@ fn sticky_version_pressure(root: &Path, rounds: usize) -> Result<String, String>
     // Validate input separately from persistence. Preserve the same rapid
     // input sequence and fail rather than retrying or repairing lost digits.
     let authored = reveal_sticky_version_bar(1)?;
-    verify_sticky_authored_input(&evidence, &authored)?;
+    let validation = verify_sticky_authored_input(&evidence, &authored);
+    // Read once after the complete input and before timing any version action.
+    let audit = if bookmark_written {
+        android_board_adb::output_with_limits(
+            "sticky input audit", &["logcat", "-d", "-v", "brief", "-s", "NoteSaveLatency:I"],
+            Duration::from_secs(3), Duration::from_millis(200),
+        ).ok().and_then(|output| String::from_utf8(output.stdout).ok())
+            .and_then(|log| focused_sticky_audit(&log, &bookmark, pid.trim()))
+    } else { None };
+    let report = audit.map_or_else(|| "sticky_enter_audit=unavailable\n".to_owned(),
+        |(merged, lines)| format!("sticky_enter_audit=available ordered_digit_enter_count={merged}\n{lines}"));
+    println!("{}", report.lines().next().unwrap_or_default());
+    let _ = fs::write(evidence.join("sticky_enter_audit.txt"), report);
+    validation?;
     // The real version panel is the same control shown in the reported screenshot.
     let mut metrics = String::new();
     for round in 1..=rounds {
@@ -1365,18 +1732,32 @@ fn sticky_rich_roundtrip(root: &Path, prior_versions: usize) -> Result<String, S
     Ok(format!("PASS: RTF WebView version creation and restart retained every authored line in {expected} versions, {elapsed}ms. {report}"))
 }
 
+fn stopped_history_readback() -> Result<String, String> {
+    require_stopped_app()?;
+    let readback = cmd(&["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped",
+        DATABASE, DEVICE_MANIFEST, &HISTORY_ROWS.to_string()])?;
+    require_stopped_app()?;
+    Ok(readback)
+}
+
 fn run(root: &Path) -> Result<String, String> {
-    cmd(&["wait-for-device"])?;
-    let info = cmd(&["shell", "dumpsys", "package", PACKAGE])?;
+    HISTORY_TRANSPORT.store(true, std::sync::atomic::Ordering::Relaxed);
+    let trace = root.join("history_stages.log");
+    fs::write(&trace, format!("profile={} history_rows={HISTORY_ROWS}\n", ACTIVE.name)).map_err(|e| e.to_string())?;
+    stage(root, "startup.device", ORDINARY, || cmd(&["wait-for-device"]))?;
+    let info = stage(root, "startup.package", ORDINARY, || cmd(&["shell", "dumpsys", "package", PACKAGE]))?;
     let version = installed_version(&info)?;
-    cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
+    stage(root, "startup.launch", ORDINARY, || cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY]))?;
     sleep(Duration::from_secs(7));
-    directory(root)?;
-    create_page(root, SEED, || Ok(()))?;
-    cmd(&["logcat", "-c"])?;
+    stage(root, "startup.directory", MANIFEST, || directory(root))?;
+    stage(root, "startup.seed_page", MANIFEST, || create_page(root, SEED, || Ok(())))?;
+    stage(root, "startup.clear_logs", ORDINARY, || cmd(&["logcat", "-c"]))?;
     let startup = std::time::Instant::now();
     let manifest_sha = seed_history(root)?;
-    let ready = directory(root);
+    let ready = timed_seed_recovery(root,
+        || cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY]).map(|_| ()),
+        || { sleep(Duration::from_secs(7)); directory(root) },
+    );
     let elapsed = startup.elapsed().as_millis();
     println!("{HISTORY_ROWS} historical rows fixture preparation plus startup navigation: {elapsed} ms; ready={}", ready.is_ok());
     fs::write(root.join("history_startup_elapsed_ms.txt"), format!("{elapsed}\n"))
@@ -1446,9 +1827,16 @@ fn run(root: &Path) -> Result<String, String> {
         capture(&folder_evidence, "child_page_return_failed");
         return Err("New child page did not return to its parent directory".into());
     }
-    for _ in 0..2 {
+    for parent in [Some(ROOT_FOLDER), None] {
         if !tap_any(&["返回", "Back"])? {
             return Err("Could not navigate from created folder to its parent".into());
+        }
+        let view = dump()?;
+        let current = visible_app_nodes(&view);
+        if !prove_directory(&view, parent) || (parent.is_none()
+            && unique_label(&current, &["知识设置", "Knowledge settings"]).is_none()) {
+            capture(&folder_evidence, "wrong_parent_after_back");
+            return Err("Back did not reach the expected parent before the contended save".into());
         }
     }
     directory(root)?;
@@ -1522,10 +1910,7 @@ fn run(root: &Path) -> Result<String, String> {
     if device_manifest_sha256()? != manifest_sha {
         return Err("Original history reference changed between seeding and process death".into());
     }
-    require_stopped_app()?;
-    let readback = cmd(&["shell", "/data/local/tmp/tenrate_history_readback", "--verify-stopped",
-        DATABASE, DEVICE_MANIFEST, &HISTORY_ROWS.to_string()])?;
-    require_stopped_app()?;
+    let readback = stage(root, "stopped.verify_bytes", FULL_SCAN, stopped_history_readback)?;
     let per_row: u64 = fs::read_to_string(root.join("history_payload_bytes.txt"))
         .map_err(|e| e.to_string())?.trim().parse().map_err(|_| "Invalid seeded payload length")?;
     let wanted = format!("verified_rows={HISTORY_ROWS} plain={} packed={packed_after} payload_bytes={} quick_check=ok",
@@ -1546,13 +1931,18 @@ fn run(root: &Path) -> Result<String, String> {
 const STORAGE_CHECKPOINTS: [usize; 5] = [100, 500, 1000, 2500, 3000];
 const STORAGE_ROUNDS: usize = STORAGE_CHECKPOINTS[STORAGE_CHECKPOINTS.len() - 1];
 
-fn storage_body_exact(expected: &str) -> Result<bool, String> {
-    // The fixture has one text block. Compare the actual body, not a substring
-    // or a visible receipt alone. Both alternating values have equal length.
-    let result = live_sqlite(&format!(
-        "SELECT count(*) FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{NESTED_PAGE}' AND json_array_length(n.value,'$.document.blocks')=1 AND json_extract(n.value,'$.document.blocks[0].text')='{expected}';"
+fn storage_receipt(expected: &str) -> Result<Option<String>, String> {
+    // Pin the latest history identity and exact current bytes in the same
+    // read transaction as the single-text-block receipt, without a writer.
+    let result = read_live_sqlite(&format!(
+        "SELECT h.id,h.sha256,h.envelope_sha256,hex(s.app_data_json) \
+         FROM current_snapshot s, json_each(s.app_data_json,'$.notes') n, snapshot_history h \
+         WHERE h.id=(SELECT max(id) FROM snapshot_history) AND h.workspace_key='guest' \
+         AND s.workspace_key='guest' AND json_extract(n.value,'$.title')='{NESTED_PAGE}' \
+         AND json_array_length(n.value,'$.document.blocks')=1 \
+         AND json_extract(n.value,'$.document.blocks[0].text')='{expected}';"
     ))?;
-    Ok(result.trim() == "1")
+    Ok((result.lines().count() == 1).then(|| result.trim().to_owned()))
 }
 
 fn storage_sample(root: &Path, stage: &str) -> Result<(), String> {
@@ -1560,26 +1950,97 @@ fn storage_sample(root: &Path, stage: &str) -> Result<(), String> {
         |script| cmd(&["shell", script]))
 }
 
-fn wait_storage_body(expected: &str, started: std::time::Instant) -> Result<u128, String> {
-    while started.elapsed().as_millis() < EDIT_BUDGET_MS {
-        let xml = dump()?;
-        if append_caret_proven(&xml, expected) &&
-            has_save_state(&xml, "document_save_local_saved") && storage_body_exact(expected)? {
-            let elapsed = started.elapsed().as_millis();
-            if elapsed <= EDIT_BUDGET_MS { return Ok(elapsed); }
-            break;
+fn wait_storage_body(root: &Path, round: usize, expected: &str, started: std::time::Instant,
+                     csv: &mut fs::File, input: Result<String, String>) -> Result<String, String> {
+    let mut trace = android_storage_edit_receipts::Round::default();
+    let result = input.and_then(|_| trace.wait(expected, Duration::from_millis(EDIT_BUDGET_MS as u64),
+        || started.elapsed(), sleep, dump, || storage_receipt(expected)));
+    match result {
+        Ok((elapsed, receipt)) => {
+            trace.record(csv, round, elapsed, expected.len(), "exact_ui_and_sqlite")?;
+            Ok(receipt)
         }
-        sleep(Duration::from_millis(120));
+        Err(error) => {
+            // Record the failed round immediately, before extra diagnostic reads.
+            trace.record(csv, round, started.elapsed(), expected.len(), "failed")?;
+            if let Err(e) = trace.failure(root, round, expected, &error) {
+                eprintln!("Storage failed-round diagnostic unavailable: {e}");
+            }
+            Err(format!("Storage edit round {round}: {error}"))
+        }
     }
-    Err(format!("Fixed-length edit did not achieve exact UI and SQLite receipt within {EDIT_BUDGET_MS}ms"))
 }
 
-fn app_anrs(events: &str) -> Vec<&str> {
+fn application_events<'a>(events: &'a str, tag: &str) -> Vec<&'a str> {
     events.lines().filter(|line| {
-        line.split_once("am_anr").and_then(|(_, entry)| entry.split_once('['))
+        line.split_once(tag).and_then(|(_, entry)| entry.split_once('['))
             .and_then(|(_, fields)| fields.split(',').nth(2))
             .is_some_and(|process| process.trim().split(':').next() == Some(PACKAGE))
     }).collect()
+}
+
+fn app_anrs(events: &str) -> Vec<&str> {
+    application_events(events, "am_anr")
+}
+
+// Do not clear a fixture until a live emulator shell has answered and the
+// app's event buffer has been checked. No operation on application data here.
+fn check_fixture_events(root: &Path) -> Result<(), String> {
+    let events = cmd(&["-e", "logcat", "-d", "-b", "events", "-s", "am_anr:I", "am_crash:I"])?;
+    let summary = FixtureEvents::read(&events);
+    let counts = format!(
+        "app_anr={} app_crash={} pixel_launcher_anr={}",
+        summary.hangs, summary.crashes, summary.launcher_hangs
+    );
+    fs::write(root.join("before_reset.txt"), &counts).map_err(|e| e.to_string())?;
+    println!("{counts}");
+    if !summary.allows_reset() {
+        return Err("Application crash or ANR before scenario reset".into());
+    }
+    Ok(())
+}
+
+struct FixtureEvents {
+    hangs: usize,
+    crashes: usize,
+    launcher_hangs: usize,
+}
+
+impl FixtureEvents {
+    fn read(events: &str) -> Self {
+        Self {
+            hangs: app_anrs(events).len(),
+            crashes: application_events(events, "am_crash").len(),
+            launcher_hangs: events.lines().filter(|line| {
+                line.contains("am_anr") && line.contains(",com.google.android.apps.nexuslauncher,")
+            }).count(),
+        }
+    }
+
+    fn allows_reset(&self) -> bool {
+        self.hangs == 0 && self.crashes == 0
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn create_controls_and_title_fields_are_not_interchangeable() {
+    let node = |text: &str, class: &str| format!(
+        r#"<node package="{PACKAGE}" class="{class}" enabled="true" text="{text}" bounds="[209,543][395,595]" />"#);
+    let label = |text| node(text, "android.widget.TextView");
+    let button = r#"<node package="com.ofairyo.gridtimer" enabled="true" clickable="true" bounds="[74,506][529,632]">"#;
+    let directory = format!("{button}{}</node>{}{}{}", label("新建子页面"), label("新建子文件夹"),
+        label("读取排序"), label("知识设置"));
+    assert!(create_entry(&directory, false).is_some());
+    assert!(create_entry(&directory.replacen("enabled=\"true\"", "enabled=\"false\"", 1), false).is_none());
+    assert!(create_entry(&(directory.clone() + &label("新建子页面")), false).is_none());
+    assert!(title_field(&visible_app_nodes(&directory), false).is_none());
+    let field = node("", "android.widget.EditText");
+    let dialog = format!("{}{field}{}{}", label("新建页面"), label("取消"), label("确定"));
+    assert!(title_field(&visible_app_nodes(&dialog), false).is_some());
+    assert!(title_field(&visible_app_nodes(&dialog), true).is_none());
+    assert!(title_field(&visible_app_nodes(&(dialog.clone() + &field)), false).is_none());
+    assert!(title_field(&visible_app_nodes(&dialog.replace(PACKAGE, "unrelated")), false).is_none());
 }
 
 #[cfg(test)]
@@ -1590,12 +2051,16 @@ mod startup_events {
         let timer = "I am_anr  : [0,47,com.ofairyo.gridtimer,1,Broadcast of Intent { act=android.intent.action.BOOT_COMPLETED }]";
         let events = format!("{launcher}\n{timer}");
         assert_eq!(super::app_anrs(&events), vec![timer]);
+        assert!(super::FixtureEvents::read(launcher).allows_reset());
+        assert!(!super::FixtureEvents::read(&events).allows_reset());
+        let crash = "I am_crash : [0,47,com.ofairyo.gridtimer:worker,1,java.lang.Error]";
+        assert!(!super::FixtureEvents::read(crash).allows_reset());
     }
 }
 
 fn storage_growth(root: &Path) -> Result<String, String> {
     ensure_emulator_root()?;
-    android_launcher_ready::await_home(root)?;
+    android_storage_launcher_diagnostic::await_home(root)?;
     let version = installed_version(&cmd(&["shell", "dumpsys", "package", PACKAGE])?)?;
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(7));
@@ -1604,57 +2069,150 @@ fn storage_growth(root: &Path) -> Result<String, String> {
     create_page(root, NESTED_PAGE, || Ok(()))?;
     ensure_append_caret(root, "", "storage_initial")?;
     let mut body = String::from("7391804025006010");
+    use std::io::Write;
+    let mut csv = fs::File::create(root.join("storage_edit_receipts.csv")).map_err(|e| e.to_string())?;
+    writeln!(csv, "{}", android_storage_edit_receipts::HEADER).map_err(|e| e.to_string())?;
     let started = std::time::Instant::now();
-    cmd(&["shell", "input", "text", &body])?;
-    wait_storage_body(&body, started)?;
+    let input = cmd(&["shell", "input", "text", &body]);
+    let initial = wait_storage_body(root, 0, &body, started, &mut csv, input)?;
     storage_sample(root, "0000")?;
-    let mut elapsed_csv = String::from("round,elapsed_ms,authored_body_bytes\n");
+    let mut original = android_storage_growth_gate::Original::capture(&initial)?;
     for round in 1..=STORAGE_ROUNDS {
         // Only the final digit changes; actual user content does not grow.
         // The cursor was independently confirmed by the previous receipt.
         let digit = if round % 2 == 1 { '1' } else { '0' };
         let started = std::time::Instant::now();
-        cmd(&["shell", &format!("input keyevent KEYCODE_DEL && input text {digit}")])?;
+        let input = cmd(&["shell", &format!("input keyevent KEYCODE_DEL && input text {digit}")]);
         body.pop();
         body.push(digit);
-        let elapsed = wait_storage_body(&body, started)
-            .map_err(|error| format!("Storage edit round {round}: {error}"))?;
-        elapsed_csv.push_str(&format!("{round},{elapsed},{}\n", body.len()));
-        if round % 25 == 0 || STORAGE_CHECKPOINTS.contains(&round) {
-            fs::write(root.join("storage_edit_receipts.csv"), &elapsed_csv).map_err(|e| e.to_string())?;
-        }
+        let receipt = wait_storage_body(root, round, &body, started, &mut csv, input)?;
+        original.rotate(&receipt).map_err(|error| format!("Storage history round {round}: {error}"))?;
         if STORAGE_CHECKPOINTS.contains(&round) {
             storage_sample(root, &format!("{round:04}"))?;
         }
     }
     cmd(&["shell", "am", "force-stop", PACKAGE])?;
     require_stopped_app()?;
-    if !storage_body_exact(&body)? { return Err("Fixed-length authored body lost after process death".into()); }
+    if storage_receipt(&body)?.is_none() { return Err("Fixed-length authored body lost after process death".into()); }
     storage_sample(root, "stopped")?;
+    original.verify(root, "stopped")?;
+    android_storage_page_report::verified_pages(root, "stopped", DATABASE);
     cmd(&["shell", "am", "start", "-W", "-n", ACTIVITY])?;
     sleep(Duration::from_secs(7));
     directory(root)?;
-    if !storage_body_exact(&body)? { return Err("Fixed-length authored body lost after restart".into()); }
+    if storage_receipt(&body)?.is_none() { return Err("Fixed-length authored body lost after restart".into()); }
     storage_sample(root, "restarted")?;
-    Ok(format!("Measured Android {version}: {STORAGE_ROUNDS} real fixed-length edits, exact SQLite and UI receipts, and durable content after process death. Storage samples at 0/100/500/1000/2500/3000 edits and restart. This is measurement evidence, not a claim that storage growth has plateaued."))
+    cmd(&["shell", "am", "force-stop", PACKAGE])?;
+    original.verify(root, "restarted")?;
+    android_storage_page_report::verified_pages(root, "restarted", DATABASE);
+    let size = android_storage_growth_gate::finish(root)?;
+    Ok(format!("Android {version}: {STORAGE_ROUNDS} fixed-length edits with exact SQLite and UI receipts. Durability PASS: 3003 exact history rows and current bytes verified before and after restart. {size}"))
+}
+
+#[cfg(test)]
+mod history_deadline_tests {
+    use super::*;
+
+    #[test]
+    fn seeded_recovery_clock_includes_launch_and_directory_proof() {
+        let dir = env::temp_dir().join(format!("tenrate-recovery-clock-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history_stages.log");
+        fs::write(&path, "").unwrap();
+        let log = || fs::read_to_string(&path).unwrap();
+        timed_seed_recovery(&dir, || {
+            let lines = log();
+            assert_eq!(lines.lines().next(), Some("BEGIN seed.recovered_directory limit_ms=600000"));
+            assert!(lines.contains("BEGIN seed.relaunch"));
+            Ok(())
+        }, || {
+            assert!(log().contains("END seed.relaunch status=ok"));
+            assert!(!log().contains("END seed.recovered_directory"));
+            Ok(())
+        }).unwrap();
+        assert!(log().contains("END seed.recovered_directory status=ok"));
+        fs::write(&path, "").unwrap();
+        let result = timed_seed_recovery(&dir, || Err("launch failed".into()),
+            || panic!("a failed launch must never reach directory proof"));
+        assert!(result.is_err());
+        assert!(!log().contains("END seed.recovered_directory status=ok"));
+        fs::write(&path, "").unwrap();
+        let result = stage(&dir, "short_test_clock", Duration::from_millis(120), || {
+            timed_seed_recovery(&dir, || Ok(()), || { sleep(Duration::from_millis(180)); Ok(()) })
+        });
+        assert!(result.is_err());
+        assert!(log().contains("END seed.recovered_directory status=error"));
+        assert!(!log().contains("END seed.recovered_directory status=ok"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn receipt_is_visible_before_work_and_nested_failure_is_preserved() {
+        let dir = env::temp_dir().join(format!("tenrate-history-receipt-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history_stages.log");
+        fs::write(&path, "").unwrap();
+        let result: Result<(), String> = stage(&dir, "outer", Duration::from_secs(2), || {
+            assert!(fs::read_to_string(&path).unwrap().contains("BEGIN outer"));
+            stage(&dir, "inner", FULL_SCAN, || {
+                assert!(host_budget(FULL_SCAN)? <= Duration::from_secs(2));
+                Err("no exact receipt".to_owned())
+            })
+        });
+        assert_eq!(result.unwrap_err(), "history stage outer: history stage inner: no exact receipt");
+        assert_eq!(host_budget(FULL_SCAN).unwrap(), FULL_SCAN);
+        let log = fs::read_to_string(path).unwrap();
+        assert_eq!(log.lines().map(|l| l.split_whitespace().take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(),
+                   ["BEGIN outer", "BEGIN inner", "END inner", "END outer"]);
+        assert_eq!(log.matches("status=error").count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_process_capture_preserves_legitimate_nonzero_status_and_both_streams() {
+        let output = android_board_adb::platform_output("pidof fixture", "/bin/sh",
+            &["-c", "head -c 524288 /dev/zero & head -c 524288 /dev/zero >&2; wait; exit 1"],
+            Duration::from_secs(5), Duration::from_millis(25)).unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout, vec![0; 524288]);
+        assert_eq!(output.stderr, vec![0; 524288]);
+    }
 }
 
 fn main() {
     let path = env::args_os().nth(1).map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("knowledge_save_evidence"));
     fs::create_dir_all(&path).expect("evidence directory");
+    let mode = env::args().nth(2);
+    if mode.as_deref() == Some("--knowledge-move") {
+        if let Err(error) = android_knowledge_move_acceptance::require_hosted_fixture() {
+            eprintln!("Knowledge move fixture preflight failed: {error}");
+            std::process::exit(1);
+        }
+    }
+    if mode.as_deref() == Some("--before-reset") {
+        if let Err(error) = check_fixture_events(&path) {
+            eprintln!("Cannot verify emulator before reset: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let workload = format!("profile={}\nhistory_rows={HISTORY_ROWS}\nhistory_padding_bytes={HISTORY_PADDING_BYTES}\nedit_rounds={EDIT_ROUNDS}\nburst_rounds={BURST_ROUNDS}\nsticky_rounds={STICKY_ROUNDS}\nsave_budget_ms={SAVE_BUDGET_MS}\nrecovery_budget_seconds={RECOVERY_BUDGET_SECONDS}\n", ACTIVE.name);
     fs::write(path.join("stress_profile.txt"), &workload).expect("workload evidence");
     println!("{workload}");
-    let mode = env::args().nth(2);
     let result = if mode.as_deref() == Some("--storage-growth") {
         storage_growth(&path)
+    } else if mode.as_deref() == Some("--knowledge-move") {
+        android_knowledge_move_acceptance::run(&path)
     } else if mode.as_deref() == Some("--storage-migration") {
         android_storage_migration_probe::run(&path)
     } else if mode.as_deref() == Some("--pdf-attachment") {
-        android_word_acceptance::run_pdf_attachment(&path)
+        android_functional_foreground::await_home(&path)
+            .and_then(|_| android_word_acceptance::run_pdf_attachment(&path))
     } else if mode.as_deref() == Some("--word") {
-        android_word_acceptance::run(&path)
+        android_functional_foreground::await_home(&path)
+            .and_then(|_| android_word_acceptance::run(&path))
     } else if mode.as_deref() == Some("--sticky-newlines") {
         // Standalone signed APK regression on clean state, before heavy load.
         // Still exercises real editing, four version commits (one competing

@@ -1,0 +1,67 @@
+name: Old stable UI fixture diagnostics (non-scoring)
+on:
+  workflow_dispatch:
+  push:
+    branches: ['verify/stable-v5-preflight-*']
+permissions:
+  contents: read
+jobs:
+  old-fixture:
+    if: >-
+      github.repository == 'WehaoColion/TenRate' &&
+      startsWith(github.ref, 'refs/heads/verify/stable-v5-preflight-') &&
+      (github.event_name == 'workflow_dispatch' || contains(format(' {0} ', github.event.head_commit.message), ' [old-v5-ui-preflight] '))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools build-tools;36.0.0'
+      - name: Prepare pinned public release asset; no candidate or signing secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          old="$RUNNER_TEMP/official-3.0.2.14.apk"
+          gh api --header 'Accept: application/octet-stream' repos/WehaoColion/TenRate/releases/assets/787046779 > "$old"
+          printf '%s\n' "OLD_APK=$old" >> "$GITHUB_ENV"
+      - name: Enable accelerator and exact clean emulator image
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -e /dev/kvm
+          bash tools/install_android_storage_test_image.sh '${{ matrix.api }}'
+          python3 tools/test_stable_v5_preflight.py
+      - name: Old UI only; never signifies upgrade acceptance
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 16G
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: bash tools/stable_v5_preflight_ci.sh '${{ matrix.api }}'
+      - name: Keep synthetic structural receipts only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: old-ui-diag-${{ matrix.api }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/old-ui-receipts/*.json
+          if-no-files-found: warn
+          retention-days: 3

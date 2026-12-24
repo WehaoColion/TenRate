@@ -95,6 +95,19 @@ fn render_exporter(base: &str) -> Result<String, String> {
         "        return File(context.cacheDir, \"shared_exports\").apply {\n            check(isDirectory || mkdirs()) { \"Could not create the export directory.\" }\n        }",
         "export directory creation failure",
     )?;
+    // Tag only private working files; final artifact names, verification and atomic publication stay unchanged.
+    replace(&mut rendered,
+        r#"            val temporaryZip = File.createTempFile(".${file.name}.", ".tmp", directory)
+            val databaseBackup = File(directory, ".${file.name}.app_state.db")"#,
+        r#"            com.ofairyo.gridtimer.core.NativeOptimizerBridge.maintainExportCache(appContext)
+            val stageBoot = runCatching {
+                android.provider.Settings.Global.getInt(appContext.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+            }.getOrDefault(-1)
+            val stagePrefix = if (stageBoot >= 0) ".tenfold_dstage1_${stageBoot}_${UUID.randomUUID()}_" else null
+            val temporaryZip = File.createTempFile(stagePrefix?.let { "${it}z." } ?: ".${file.name}.", ".tmp", directory)
+            val databaseBackup = File(directory, stagePrefix?.let { "${it}db" } ?: ".${file.name}.app_state.db")"#,
+        "tag unpublished ZIP and frozen SQLite working files",
+    )?;
     // Optional diagnostics must not prevent a complete, verified data backup.
     replace(
         &mut rendered,
@@ -485,6 +498,22 @@ mod tests {
             .find(|source| source.path == path)
             .expect("canonical generated source")
             .contents
+    }
+
+    #[test]
+    fn marks_only_unpublished_bulk_export_files() {
+        let rendered = render(EXPORTER_PATH, source(EXPORTER_PATH)).unwrap();
+        let (_, body) = rendered.split_once("fun exportAppData(").unwrap();
+        let (body, _) = body.split_once("fun recordDiagnosticLog(").unwrap();
+        let maintenance = body.find("NativeOptimizerBridge.maintainExportCache(appContext)").unwrap();
+        let working = body.find("val temporaryZip = File.createTempFile(stagePrefix?.let").unwrap();
+        let sqlite = body.find("val databaseBackup = File(directory, stagePrefix?.let").unwrap();
+        let verifying = body.find("verifyExportZip(").unwrap();
+        let promoted = body.find("AtomicFileStore.replaceWithSyncedFile(file, temporaryZip)").unwrap();
+        assert!(maintenance < working && working < sqlite && sqlite < verifying && verifying < promoted);
+        assert!(body.contains("if (stageBoot >= 0)"));
+        assert!(body.contains("temporaryZip.delete()") && body.contains("databaseBackup.delete()"));
+        assert!(body.contains("createVerifiedBackup(databaseBackup)"));
     }
 
     #[test]

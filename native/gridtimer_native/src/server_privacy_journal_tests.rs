@@ -532,7 +532,7 @@ fn privacy_journal_initialization_publication_never_replaces_existing_destinatio
     let old_hash = sha256_file(&destination).unwrap();
     let temp_hash = sha256_file(&temporary).unwrap();
     assert!(
-        privacy_journal::publish_initial_journal(&temporary, &destination).is_err(),
+        publish_new_sqlite_file(&temporary, &destination).is_err(),
         "publication replaced existing privacy evidence"
     );
     assert_eq!(old_hash, sha256_file(&destination).unwrap());

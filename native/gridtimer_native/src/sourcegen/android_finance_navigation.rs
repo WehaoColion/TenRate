@@ -126,6 +126,16 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
         replace(&mut output, "            FinanceCategorySettingsCard(\n", "            var showCategorySettings by remember { mutableStateOf(false) }\n            TextButton(onClick = { showCategorySettings = !showCategorySettings }) {\n                Text(if (showCategorySettings) \"收起分类与目标\" else \"分类与目标设置\")\n            }\n            androidx.compose.animation.AnimatedVisibility(visible = showCategorySettings) {\n            FinanceCategorySettingsCard(\n")?;
         replace(&mut output, "                onProfileChange = onProfileChange\n            )\n        }\n    }\n}\n\nprivate data class FinanceMetricItem(",
             "                onProfileChange = onProfileChange\n            )\n            }\n        }\n    }\n}\n\nprivate data class FinanceMetricItem(")?;
+        // Tag the actual editable in the new-income form, not its surrounding label.
+        let start = index(&output, "private fun FinanceIncomeRow(")?;
+        let end = start + index(&output[start..], "private fun FinanceExpenseRow(")?;
+        let mut income = output[start..end].to_owned();
+        for (value, id) in [("draft.name", "finance_income_source"), ("amountDraft", "finance_income_amount")] {
+            let before = format!("            value = {value},\n            onValueChange");
+            let after = format!("            value = {value},\n            fieldModifier = if (isNew) Modifier.financeIncomeField(\"{id}\") else Modifier,\n            onValueChange");
+            replace(&mut income, &before, &after)?;
+        }
+        output.replace_range(start..end, &income);
         output.push_str(QUICK_ENTRY);
     }
     for name in [
@@ -150,6 +160,8 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
             "androidx.compose.foundation.rememberScrollState",
             "androidx.compose.foundation.verticalScroll",
             "androidx.compose.ui.platform.testTag",
+            "androidx.compose.ui.semantics.semantics",
+            "androidx.compose.ui.semantics.testTagsAsResourceId",
         ] {
             let line = format!("import {import}\n");
             if !output.contains(&line) {
@@ -240,6 +252,11 @@ const DAILY_SUMMARY: &str = r####"        var statisticsExpanded by remember(sel
         }"####;
 
 const QUICK_ENTRY: &str = r####"
+
+// This dialog owns its AndroidComposeView: export resource IDs on the editables themselves.
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.financeIncomeField(id: String): Modifier =
+    semantics { testTagsAsResourceId = true }.testTag(id)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
