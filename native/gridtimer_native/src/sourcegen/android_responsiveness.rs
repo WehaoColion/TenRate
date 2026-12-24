@@ -123,7 +123,8 @@ private fun TimerReadout(
     elapsedMillis: State<Long>,
     compact: Boolean,
     style: TextStyle,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    measurer: androidx.compose.ui.text.TextMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
 ) {
     val reading = remember(elapsedMillis, compact) {
         androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
@@ -138,7 +139,6 @@ private fun TimerReadout(
     }
     val instrument = style.instrumentStyle()
     val ink = if (style.color == Color.Unspecified) androidx.compose.material3.LocalContentColor.current else style.color
-    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier) {
         val width = constraints.maxWidth
@@ -430,6 +430,27 @@ mod tests {
         assert!(build.contains("text = androidx.compose.ui.text.AnnotatedString(reading.value)"));
         assert!(build.contains("style = layout.layoutInput.style, softWrap = false, maxLines = 1"));
         assert_eq!(draw.split_once('}').unwrap().0.trim(), "drawText(live, color = ink)");
+    }
+
+    #[test]
+    fn board_tiles_share_a_bounded_measurer_and_keep_their_clock_and_geometry() {
+        let base = crate::kotlin_sources::SOURCES.iter()
+            .find(|s| s.path.ends_with("/GridTimerScreen.kt")).unwrap();
+        let previous = crate::android_performance_override::render(base.path, base.contents).unwrap();
+        let screen = render(base.path, &previous).unwrap();
+        assert_eq!(screen.matches("val tileTextMeasurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 16)").count(), 1);
+        assert_eq!(screen.matches("textMeasurer = tileTextMeasurer,").count(), 2); // cell and drag overlay
+        assert_eq!(screen.matches("textMeasurer = textMeasurer,").count(), 2); // narrow and wide layouts
+        assert_eq!(screen.matches("measurer = textMeasurer,").count(), 1);
+        let icon = screen.split_once("internal fun BalancedIcon(").unwrap().1
+            .split_once("private fun opticalIconScale(").unwrap().0;
+        for token in ["modifier.size(size)", "Modifier.fillMaxSize(0.88f)", "opticalScale == 1f -> Modifier",
+            "contentDescription != null -> Modifier.graphicsLayer", "scaleX = opticalScale", "scaleY = opticalScale",
+            "scale(opticalScale, pivot = center) { this@drawWithContent.drawContent() }",
+            "contentDescription = contentDescription", "imageVector = imageVector", "tint = tint"] {
+            assert!(icon.contains(token), "{token}");
+        }
+        assert_eq!(icon.matches("graphicsLayer").count(), 1);
     }
 
     #[test]

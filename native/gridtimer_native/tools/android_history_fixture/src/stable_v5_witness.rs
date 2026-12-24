@@ -1,10 +1,10 @@
 //! Test-only: compare two frozen copies of a dedicated guest AVD after official stable upgrade.
-//! No seeding, DB writes, process control, or migration. Source must be a genuine v5 old app.
+//! No seeding, DB writes, process control, or migration. Source must be the pinned v3.0.2.14 APK's unmodified v7 store.
 use super::{
     android_snapshot_codec, envelope, header, hex, media_root, readonly, recovered, Connection,
     HashMap, Path, Result, Value, APP_DATA_SCHEMA_VERSION, OWNER, SELECT_ROWS,
 };
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use std::{collections::BTreeSet, fs, path::Component};
 fn current(db: &Connection) -> Result<(Vec<u8>, String)> {
     if db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok"
@@ -147,6 +147,44 @@ fn digest_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
+// For the exact, independently hash-pinned v3.0.2.14 artifact, classes2.dex
+// declares AppStateDatabase.DATABASE_VERSION = 7. History codec itself arrived
+// in v5; release source 1d218a49 adds these guard indexes before shipping.
+// Keep the legacy workflow/receipt name for compatibility; never accept v5
+// or an arbitrary user_version instead of identifying the actual old schema.
+const OFFICIAL_VERSION: i64 = 7;
+const OLD_INDEXES: [(&str, &str); 4] = [
+    ("history_encoding_queue", "(workspace_key,storage_encoding,id)"),
+    ("snapshot_history_schema_guard", "(workspace_key,schema_version)"),
+    ("snapshot_history_digest_guard", "(workspace_key)wheresha256isnullorsha256=''"),
+    ("snapshot_history_envelope_guard", "(workspace_key)whereenvelope_sha256isnullor(envelope_sha256=''andstorage_encoding!=1)"),
+];
+
+fn official_schema(db: &Connection) -> Result<()> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let chunks: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'history_chunk_*'",
+        [], |row| row.get(0),
+    )?;
+    if version != OFFICIAL_VERSION || chunks != 0 {
+        return Err(format!("Expected official v3.0.2.14 v7 pre-chunk store; user_version={version} chunk_objects={chunks}").into());
+    }
+    for (name, suffix) in OLD_INDEXES {
+        let sql: Option<String> = db.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name=? AND type='index' AND tbl_name='snapshot_history'",
+            [name], |row| row.get(0),
+        ).optional()?;
+        // sqlite_schema omits IF NOT EXISTS. These pinned definitions use no
+        // literals with whitespace; the qualified partial predicates matter.
+        let normalized: String = sql.unwrap_or_default().split_ascii_whitespace()
+            .collect::<String>().to_ascii_lowercase();
+        if normalized != format!("createindex{name}onsnapshot_history{suffix}") {
+            return Err(format!("Official v7 history index missing or mismatched: {name}").into());
+        }
+    }
+    Ok(())
+}
+
 pub fn compare(
     before: &Path,
     after: &Path,
@@ -178,18 +216,14 @@ pub fn compare(
     let old = readonly(&a)?;
     let new = readonly(&b)?;
     let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    if version(&old)? != 5
-        || old.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'history_chunk_%'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )? != 0
-    {
-        return Err("Expected actual pre-chunk v5 stable DB".into());
-    }
+    official_schema(&old)?;
     let new_version = version(&new)?;
-    if (stage != "opened" && new_version != 5) || (stage == "opened" && new_version != 11) {
-        return Err("Expected independently observable schema for checkpoint".into());
+    if stage != "opened" {
+        // Both independent copies and the just-replaced, not-yet-launched
+        // install must still have the complete old fingerprint, not just v7.
+        official_schema(&new)?;
+    } else if new_version != 11 {
+        return Err(format!("Expected candidate v11 after launch; user_version={new_version}").into());
     }
     if stage == "opened" {
         let count: i64 = new.query_row("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('history_chunk_manifest','history_chunk_reference','history_chunk_payload')",[],|r|r.get(0))?;
@@ -234,7 +268,7 @@ pub fn compare(
     while let Some(x) = la.next()? {
         let y = lb.next()?.ok_or("Dropped history")?;
         if !matches!(x.get::<_, i32>(8)?, 0 | 1) {
-            return Err("Unexpected v5 encoding".into());
+            return Err("Unexpected official v7 history encoding".into());
         }
         for i in 0..8 {
             if x.get_ref(i)? != y.get_ref(i)? {
@@ -261,7 +295,7 @@ pub fn compare(
             }
         }
     }
-    println!("stable_v5_data_checkpoint={stage} successor_schema={new_version} history_rows={count} exact_current=true exact_history=true live_media_sha={live} exclusive_media_sha={historical}");
+    println!("stable_v5_data_checkpoint={stage} source_schema={OFFICIAL_VERSION} successor_schema={new_version} history_rows={count} exact_current=true exact_history=true live_media_sha={live} exclusive_media_sha={historical}");
     Ok(())
 }
 
@@ -284,10 +318,14 @@ mod tests {
         let x = doc("a.docx", &live);
         let y = doc("b.docx", &hist);
         let db = Connection::open(&p)?;
-        db.execute_batch("PRAGMA user_version=5;
+        db.execute_batch("PRAGMA user_version=7;
         CREATE TABLE current_snapshot(workspace_key TEXT PRIMARY KEY,app_data_json TEXT,schema_version INTEGER,revision INTEGER,item_count INTEGER,updated_at_epoch_millis INTEGER,sha256 TEXT,envelope_sha256 TEXT);
         CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY,workspace_key TEXT,schema_version INTEGER,revision INTEGER,item_count INTEGER,created_at_epoch_millis INTEGER,sha256 TEXT,envelope_sha256 TEXT,storage_encoding INTEGER,app_data_json TEXT);
-        CREATE TABLE snapshot_quarantine(id INTEGER);")?;
+        CREATE TABLE snapshot_quarantine(id INTEGER);
+        CREATE INDEX history_encoding_queue ON snapshot_history(workspace_key,storage_encoding,id);
+        CREATE INDEX snapshot_history_schema_guard ON snapshot_history(workspace_key,schema_version);
+        CREATE INDEX snapshot_history_digest_guard ON snapshot_history(workspace_key) WHERE sha256 IS NULL OR sha256 = '';
+        CREATE INDEX snapshot_history_envelope_guard ON snapshot_history(workspace_key) WHERE envelope_sha256 IS NULL OR (envelope_sha256 = '' AND storage_encoding != 1);")?;
         let cp =
             "gridtimer-snapshot-envelope-v1\0current_snapshot\0guest\0guest\x0015\x002\x001\x002\0";
         let hp = header(1, OWNER, 15, 1, 1, 1);
@@ -300,6 +338,40 @@ mod tests {
             params![hex(&y), envelope(&hp, y.as_bytes()), y],
         )?;
         Ok((p, live, hist))
+    }
+    #[test]
+    fn exact_old_v7_fingerprint_rejects_v5_decoys_and_post_install_schema_drift() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("tenrate-official-schema-{}-{}",
+            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+        let (a, live, past) = build(&root.join("a"))?;
+        let (b, _, _) = build(&root.join("b"))?;
+        for phase in ["before", "installed"] { compare(&a, &b, &live, &past, phase)?; }
+        for path in [&a, &b] {
+            let c = Connection::open(path)?;
+            for other in [0, 4, 5, 6, 8, 11] {
+                c.pragma_update(None, "user_version", other)?;
+                assert!(compare(&a, &b, &live, &past, "installed").is_err());
+            }
+            c.pragma_update(None, "user_version", OFFICIAL_VERSION)?;
+            for mutation in [
+                "CREATE TABLE history_chunk_ref_decoy(id INTEGER)",
+                "DROP INDEX history_encoding_queue",
+                "DROP INDEX snapshot_history_schema_guard; CREATE INDEX snapshot_history_schema_guard ON snapshot_history(schema_version,workspace_key)",
+                "DROP INDEX snapshot_history_digest_guard; CREATE INDEX snapshot_history_digest_guard ON snapshot_history(workspace_key)",
+                "DROP INDEX snapshot_history_envelope_guard; CREATE INDEX snapshot_history_envelope_guard ON snapshot_history(workspace_key) WHERE envelope_sha256 IS NULL OR envelope_sha256=''",
+            ] {
+                c.execute_batch("SAVEPOINT mutation")?;
+                c.execute_batch(mutation)?;
+                assert!(official_schema(&c).is_err(), "{mutation}");
+                c.execute_batch("ROLLBACK TO mutation; RELEASE mutation")?;
+            }
+            official_schema(&c)?;
+        }
+        // Commit a damaged second copy: installed is a real checkpoint too.
+        Connection::open(&b)?.execute_batch("DROP INDEX snapshot_history_schema_guard")?;
+        assert!(compare(&a, &b, &live, &past, "installed").is_err());
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
     #[test]
     fn stable_v5_rejects_incomplete_evidence() -> Result<()> {

@@ -1,3 +1,5 @@
+[Android 3.0.3.136 修复保存回执和旧版升级验收](android/release_notes_v3.0.3.136.md)。
+
 [Android 3.0.3.135 修复长文编辑器异常滚动及连续输入](android/release_notes_v3.0.3.135.md)。
 
 [Android 3.0.3.134 优化知识目录、减少存储增长并加强真实升级与发布校验](android/release_notes_v3.0.3.134.md)。

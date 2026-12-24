@@ -2,7 +2,7 @@ name: Publish Android APK
 
 on:
   workflow_run:
-    workflows: [Android signed APK]
+    workflows: [Android signed APK, Windows parity checks]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -26,7 +26,11 @@ jobs:
     timeout-minutes: 10
     env:
       GH_REPO: ${{ github.repository }}
-      APK_RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+      APK_RUN_ID: ${{ inputs.run_id }}
+      ORIGIN_PATH: ${{ github.event.workflow_run.path }}
+      ORIGIN_ID: ${{ github.event.workflow_run.id }}
+      ORIGIN_SHA: ${{ github.event.workflow_run.head_sha }}
+      ORIGIN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
     steps:
       - name: Ensure Android Build Tools 36.0.0
         shell: bash
@@ -62,9 +66,6 @@ jobs:
               return result
 
           repo = os.environ['GH_REPO']
-          run_id = os.environ['APK_RUN_ID']
-          if not run_id.isdecimal():
-              raise SystemExit('Invalid workflow run ID')
           def api(route):
               return json.loads(gh('api', f'repos/{repo}/{route}').stdout)
 
@@ -74,6 +75,42 @@ jobs:
                       and (r.get('head_repository') or {}).get('full_name') == repo
                       and r.get('head_branch') == 'main' and r.get('head_sha') == sha
                       and r.get('event') in ('push', 'workflow_dispatch'))
+
+          def gate_pair(commit, waiting=False):
+              # Never substitute an older green run for a newer run on the same SHA.
+              pair = {}
+              for path in ('android-release.yml', 'windows-parity.yml'):
+                  page = api(f'actions/workflows/{path}/runs?head_sha={commit}&branch=main&per_page=100')
+                  if len(page['workflow_runs']) != page['total_count']:
+                      raise SystemExit('Incomplete workflow run list: ' + path)
+                  rows = [r for r in page['workflow_runs'] if r.get('event') in ('push', 'workflow_dispatch')]
+                  r = max(rows, key=lambda entry: int(entry['id'])) if rows else None
+                  if waiting and (r is None or r.get('status') in ('queued', 'in_progress', 'waiting', 'requested', 'pending')):
+                      print(f'No release: waiting for {path} on {commit}', flush=True)
+                      return None
+                  if (r is None or not acceptable(r, path, commit)
+                          or type(r.get('id')) is not int or r['id'] <= 0
+                          or type(r.get('run_attempt')) is not int or r['run_attempt'] <= 0):
+                      raise SystemExit('Latest exact-main workflow has not succeeded: ' + path)
+                  pair[path] = r
+              return pair
+
+          def pin(pair):
+              return {path: (r['id'], r['run_attempt'], r['head_sha']) for path, r in pair.items()}
+
+          def origin_matches(pair, commit, env):
+              if env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch':
+                  return env.get('APK_RUN_ID') == str(pair['android-release.yml']['id'])
+              if env.get('GITHUB_EVENT_NAME') != 'workflow_run' or env.get('ORIGIN_SHA') != commit:
+                  return False
+              return any(env.get('ORIGIN_PATH') == '.github/workflows/' + path
+                         and env.get('ORIGIN_ID') == str(r['id'])
+                         and env.get('ORIGIN_ATTEMPT') == str(r['run_attempt']) for path, r in pair.items())
+
+          def require_current_pair(commit, pinned):
+              if (pin(gate_pair(commit)) != pinned
+                      or api('git/ref/heads/main')['object']['sha'] != commit):
+                  raise SystemExit('Build, verification attempt or main changed while staging; refusing promotion')
 
           def require_jobs(r, required):
               # The current attempt and commit must contain every named scoring step.
@@ -102,7 +139,8 @@ jobs:
                   'release': ('Restore signing inputs and verify original certificate',
                               'Build and check release APK', 'Upload APK'),
                   'Android repository contract and historical error replay':
-                      ('Compile and execute the Rust contract before signing',),
+                      ('Compile and execute the Rust contract before signing',
+                       'Replay official release guards offline'),
                   'Build the read-only Android SQLite history verifier':
                       ('Test exact recovery and cross-compile the device verifier',),
                   'Rust SQLite physical reclaim and exact 500000-row history recovery':
@@ -223,24 +261,26 @@ jobs:
                   raise SystemExit('Official release must contain exactly the signed APK and its checksum')
               return seen
 
-          run = api(f'actions/runs/{run_id}')
-          commit = run['head_sha']
+          commit = os.environ['GITHUB_SHA']
           if (not re.fullmatch('[0-9a-f]{40}', commit)
-                  or os.environ.get('GITHUB_SHA') != commit
                   or os.environ.get('GITHUB_REF') != 'refs/heads/main'
-                  or not acceptable(run, 'android-release.yml', commit)
                   or api('git/ref/heads/main')['object']['sha'] != commit):
-              raise SystemExit('Release requires a successful Android run from the current main commit')
+              raise SystemExit('Release requires the current main commit')
+          auto = os.environ.get('GITHUB_EVENT_NAME') == 'workflow_run'
+          if auto and os.environ.get('ORIGIN_SHA') != commit:
+              raise SystemExit('Trigger comes from a different commit')
+          # Only the first automatic completion may wait. The peer completion also
+          # triggers this verifier. No draft, upload or release is created while waiting.
+          pair = gate_pair(commit, waiting=auto)
+          if pair is None:
+              raise SystemExit(0)
+          if not origin_matches(pair, commit, os.environ):
+              raise SystemExit('Dispatch or completion does not identify the latest exact run and attempt')
+          pinned = pin(pair)
+          run = pair['android-release.yml']
+          win = pair['windows-parity.yml']
+          run_id = str(run['id'])
           require_jobs(run, android_scoring_steps())
-          page = api(f'actions/workflows/windows-parity.yml/runs?head_sha={commit}&branch=main&per_page=100')
-          if len(page['workflow_runs']) != page['total_count']:
-              raise SystemExit('Incomplete Windows run list; refusing release')
-          windows = [r for r in page['workflow_runs'] if r.get('event') in ('push', 'workflow_dispatch')]
-          if not windows:
-              raise SystemExit('No main Windows regression for the Android commit')
-          win = max(windows, key=lambda r: int(r['id']))
-          if not acceptable(win, 'windows-parity.yml', commit):
-              raise SystemExit('Latest main Windows regression on this commit did not succeed')
           require_jobs(win, windows_scoring_steps(commit))
           gh('run', 'download', run_id, '--repo', repo, '--name', 'tenrate-signed-apk', '--dir', 'package')
           apks = list(pathlib.Path('package').glob('*.apk'))
@@ -288,8 +328,7 @@ jobs:
               if not staged['draft'] or staged['id'] != meta['id']:
                   raise SystemExit('Draft changed while staging')
               checked_assets(route, manifest, complete=True)
-              if api('git/ref/heads/main')['object']['sha'] != commit:
-                  raise SystemExit('main changed while staging; refusing promotion')
+              require_current_pair(commit, pinned)
               gh('api', '--method', 'PATCH', f'repos/{repo}/{route}', '-F', 'draft=false',
                  '-F', 'prerelease=false', '-f', 'make_latest=true')
           published = api(f'releases/tags/{tag}')

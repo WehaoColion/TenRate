@@ -22,6 +22,8 @@ fn reading(xml: &str, action: &str) -> Result<(u32, [i32; 4]), String> {
 #[derive(Debug)]
 struct FrozenWindow<'a> {
     identity: Vec<&'a str>,
+    header: &'a str,
+    lines: Vec<&'a str>,
     // Capture is re-read only for an outstanding completion. Never remove a row.
     rows: Vec<(u64, u64, u64, u64)>, // timeline ID, intended vsync, flags, FrameCompleted
 }
@@ -38,12 +40,14 @@ impl<'a> FrozenWindow<'a> {
             return None;
         }
         let mut lines = profile.trim().lines();
-        let header: Vec<_> = lines.next()?.split(',').map(str::trim).collect();
+        let raw_header = lines.next()?;
+        let header: Vec<_> = raw_header.split(',').map(str::trim).collect();
         let col = |s: &str| header.iter().position(|v| *v == s);
         let (id, intended, flags, completed) = (col("FrameTimelineVsyncId")?, col("IntendedVsync")?,
                                                 col("Flags")?, col("FrameCompleted")?);
         let mut ids = std::collections::HashSet::new();
         let mut rows = Vec::new();
+        let mut raw_rows = Vec::new();
         for l in lines.filter(|l| !l.trim().is_empty()) {
             let fields: Vec<_> = l.split(',').map(str::trim).collect();
             let n = |c: usize| fields.get(c)?.parse::<u64>().ok();
@@ -51,8 +55,9 @@ impl<'a> FrozenWindow<'a> {
             if id == 0 || id >= i64::MAX as u64 || t == 0 || t >= i64::MAX as u64 ||
                 end >= i64::MAX as u64 || (end != 0 && end < t) || !ids.insert(id) { return None; }
             rows.push((id, t, flags, end));
+            raw_rows.push(l);
         }
-        Some(Self { identity, rows })
+        Some(Self { identity, rows, header: raw_header, lines: raw_rows })
     }
 
     fn one_open(&self, rendered: u32) -> bool {
@@ -60,24 +65,44 @@ impl<'a> FrozenWindow<'a> {
             self.rows.iter().filter(|r| r.3 == 0).count() == 1
     }
 
+    fn prefix_preserved(&self, next: &Self) -> bool {
+        // Never turn an evicted frame into a completed one or substitute a new clock tick.
+        self.identity == next.identity && self.header == next.header && self.rows.len() <= next.rows.len()
+            && self.rows.iter().zip(&next.rows).enumerate().all(|(i,(a,b))|
+                (a.0,a.1,a.2) == (b.0,b.1,b.2) && (a.3 == 0 || self.lines[i] == next.lines[i]))
+            && next.rows[self.rows.len().saturating_sub(1)..].windows(2)
+                .all(|p| p[1].0 > p[0].0 && p[1].1 > p[0].1)
+    }
+
     fn same(&self, next: &Self) -> bool {
-        self.identity == next.identity && self.rows.len() == next.rows.len() &&
-            self.rows.iter().zip(&next.rows).all(|(a,b)| (a.0,a.1,a.2) == (b.0,b.1,b.2) &&
-            (a.3 == 0 || a.3 == b.3))
+        self.rows.len() == next.rows.len() && self.prefix_preserved(next)
+    }
+
+    fn original_budget(&self, settled: &Self) -> Result<(), String> {
+        if !self.prefix_preserved(settled) { return Err("Incomplete scroll capture: original frame sequence changed".into()); }
+        let count = u32::try_from(self.rows.len()).map_err(|e| e.to_string())?;
+        // Original immutable end boundary, including every flagged or previously open row.
+        // A later fast tick must not dilute its P95. The CALLER ALSO scores the full dump.
+        let table = format!("---PROFILEDATA---\n{}\n{}\n---PROFILEDATA---",
+            settled.header, settled.lines[..self.rows.len()].join("\n"));
+        super::android_frame_timings::Samples::parse(&table).whole_scroll_budget(count)
     }
 }
 
 // Accept a settled global counter only for the exact same complete single-window table.
-fn complete_profile(raw: &str) -> Option<&str> {
-    let w = FrozenWindow::parse(raw)?;
-    if w.rows.is_empty() || w.rows.iter().any(|row| row.3 == 0) { return None; }
-    let (before, tail) = raw.split_once("---PROFILEDATA---")?;
+fn local_count(raw: &str) -> Option<usize> {
+    let (before, _) = raw.split_once("---PROFILEDATA---")?;
     let mut lines = before.lines().map(str::trim).skip_while(|l| !l.starts_with("Window:"));
     lines.next()?;
     let mut totals = lines.filter_map(|l| l.strip_prefix("Total frames rendered:"));
     let local = totals.next()?.trim().parse::<usize>().ok()?;
-    if totals.next().is_some() || local != w.rows.len() { return None; }
-    Some(tail.split_once("---PROFILEDATA---")?.0)
+    totals.next().is_none().then_some(local)
+}
+
+fn complete_profile(raw: &str) -> Option<&str> {
+    let w = FrozenWindow::parse(raw)?;
+    if w.rows.is_empty() || w.rows.iter().any(|row| row.3 == 0) || local_count(raw)? != w.rows.len() { return None; }
+    Some(raw.split_once("---PROFILEDATA---")?.1.split_once("---PROFILEDATA---")?.0)
 }
 
 fn counter_lag(w: &FrozenWindow<'_>, raw: &str, global: u32) -> bool {
@@ -129,26 +154,52 @@ pub fn paused(root: &Path, paused: &str) -> Result<(), String> {
 
 fn scroll_metrics(root: &Path) -> Result<(u32, super::android_frame_timings::Samples), String> {
     let (frames, samples, raw) = metrics(root, "timer_scroll")?;
-    if let Some(first) = FrozenWindow::parse(&raw).filter(|w| w.one_open(frames) || counter_lag(w, &raw, frames)) {
+    if let Some(first) = FrozenWindow::parse(&raw).filter(|w| (w.one_open(frames) && local_count(&raw) == Some(frames as usize)) || counter_lag(w, &raw, frames)) {
         let frozen_profile = complete_profile(&raw);
+        let mut previous_raw = raw.clone();
         for i in 1..=3 {
             sleep(Duration::from_millis(60));
             let name = format!("timer_scroll_settle_{i}");
             let (count, next_samples, next_raw) = metrics(root, &name)?;
-            let next = FrozenWindow::parse(&next_raw).filter(|w| first.same(w))
-                .ok_or("Incomplete scroll capture: frame IDs, source/reset, or previously completed timings changed")?;
-            if let Some(profile) = frozen_profile {
-                if complete_profile(&next_raw) != Some(profile) { return Err("Incomplete scroll capture: completed single-window frame table changed".into()); }
+            let next = FrozenWindow::parse(&next_raw).ok_or("Incomplete scroll capture: invalid frame table or window identity")?;
+            let previous = FrozenWindow::parse(&previous_raw).ok_or("Invalid previous capture")?;
+            if !previous.prefix_preserved(&next) || !first.prefix_preserved(&next) {
+                return Err("Incomplete scroll capture: source/reset, ordered original frames or completed timings changed".into());
             }
-            if next.rows.len() as u64 == u64::from(count) && next.rows.iter().all(|r| r.3 != 0) {
+            if let Some(profile) = frozen_profile {
+                if !first.same(&next) || complete_profile(&next_raw) != Some(profile) {
+                    return Err("Incomplete scroll capture: completed single-window frame table changed".into());
+                }
+            }
+            let added = next.rows.len() - first.rows.len();
+            if next.rows.len() as u64 == u64::from(count) && complete_profile(&next_raw).is_some() {
+                if added != 0 {
+                    // Both windows must pass unchanged whole-window scoring. Save the full
+                    // observed dump regardless of either verdict; never retake the gestures.
+                    let original = first.original_budget(&next);
+                    let expanded = next_samples.whole_scroll_budget(count);
+                    let receipt = format!("original_rows={} all_rows={} original={original:?} all={expanded:?}\n", first.rows.len(), count);
+                    fs::write(root.join("timer_scroll_settle_verdict.txt"), &receipt).map_err(|e| e.to_string())?;
+                    println!("{receipt}");
+                    original?;
+                    expanded?;
+                }
                 for suffix in ["frames", "durations"] {
                     let canonical = root.join(format!("timer_scroll_{suffix}.txt"));
                     fs::copy(&canonical, root.join(format!("timer_scroll_initial_{suffix}.txt"))).map_err(|e| e.to_string())?;
                     fs::copy(root.join(format!("{name}_{suffix}.txt")), &canonical).map_err(|e| e.to_string())?;
                 }
-                return Ok((count, next_samples)); // the original whole-window gate still scores these rows
+                return Ok((count, next_samples));
             }
-            if !next.one_open(count) && !(frozen_profile.is_some() && count == frames) { return Err("Incomplete scroll capture: inconsistent completion counters".into()); }
+            if !(next.one_open(count) && local_count(&next_raw) == Some(count as usize)) && !(frozen_profile.is_some() && count == frames) {
+                return Err("Incomplete scroll capture: inconsistent completion counters".into());
+            }
+            let open: Vec<_> = next.rows.iter().filter(|r| r.3 == 0).map(|r| r.0).collect();
+            println!("{name}: append_only={added}, outstanding_vsync_ids={open:?}");
+            if i == 3 {
+                return Err(format!("Incomplete scroll capture: {} original rows, {added} appended, outstanding vsync IDs {open:?}; whole-window P95 not verified", first.rows.len()));
+            }
+            previous_raw = next_raw;
         }
     }
     Ok((frames, samples)) // original gate rejects any unresolved row or count mismatch
@@ -216,6 +267,30 @@ mod frozen_window_tests {
         }
         let different = initial.replace("110,155,", "110,150,");
         assert_ne!(super::complete_profile(&initial), super::complete_profile(&different));
+    }
+
+    #[test]
+    fn added_fast_tick_cannot_dilute_an_original_slow_frame_or_fill_a_hole() {
+        // 18 fast + 1 slow: the original P95 is slow. Adding one fast frame would hide it.
+        let mut rows: Vec<_> = (1..=19).map(|n| format!("0,{n},{},{},", n*100, if n == 7 {0} else {n*100+1})).collect();
+        let a = fixture(&rows.join("\n"));
+        let first = FrozenWindow::parse(&a).unwrap();
+        rows.push("0,20,2000,2001,".into());
+        let open = fixture(&rows.join("\n"));
+        let growing = FrozenWindow::parse(&open).unwrap();
+        assert!(first.prefix_preserved(&growing));
+        assert!(first.original_budget(&growing).is_err());
+        rows[6] = "0,7,700,16700701,".into();
+        let settled = fixture(&rows.join("\n"));
+        let next = FrozenWindow::parse(&settled).unwrap();
+        assert!(super::super::android_frame_timings::Samples::parse(&settled).whole_scroll_budget(20).is_ok());
+        assert!(first.original_budget(&next).unwrap_err().contains("16700001ns"));
+        let completed = settled.replace("16700701", "16700700");
+        assert!(first.original_budget(&FrozenWindow::parse(&completed).unwrap()).is_ok());
+        for broken in [completed.replace("0,8,800,801,", "0,8,800,802,"), completed.replace("0,20,2000", "0,20,1899"),
+            completed.replace("0,8,800", "0,99,800"), completed.replace("0,4,400,401,\n", ""), completed.replace("pid 7", "pid 9")] {
+            assert!(!first.prefix_preserved(&FrozenWindow::parse(&broken).unwrap()));
+        }
     }
 
     #[test]
