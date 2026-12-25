@@ -217,6 +217,41 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.137",
+        updatedAt = "",
+        summary = "改善计时和知识目录绘制，修复真实升级与长文验收阻塞",
+        sections = listOf(
+            AndroidUpdateSection("优化", listOf(
+                "计时表盘减少布局节点，保留独立表盘与指针的绘制缓存及绘制顺序。",
+                "知识目录复用不变标题和子项统计的排版结果，保持原有动效及隐私边界。",
+                "手动存储整理新增有界的已封装历史重压缩，原文、签封及读回一致才提交。"
+            )),
+            AndroidUpdateSection("验收", listOf(
+                "安卓 16 旧版图库识别必须同时核对系统选择器、缩略图和合成样本原始字节。",
+                "长文验收在系统分享窗口准确退出并回到应用后进行，不跳过真实编辑。",
+                "正式发布进一步核对旧版覆盖升级两次冷开回执及同提交 Windows 安装包。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
+        version = "3.0.3.136",
+        updatedAt = "",
+        summary = "修复保存回执、降低存储与绘制开销，校正旧正式版升级验收",
+        sections = listOf(
+            AndroidUpdateSection("修复", listOf(
+                "只报告实际提交的自动保存；保留队列合并与显式保存屏障。",
+                "核对旧正式 APK 的真实数据库结构，严格保留覆盖安装及历史附件验证。",
+                "Word 转 PDF 预览在写入前解除临时目录项，异常终止不再留下 PDF 正文。",
+                "计时工作台复用有界文本布局缓存，装饰图标减少不必要的独立绘制层。",
+                "知识目录复用同尺度图标几何，减少重复图层绑定检查，保留原动效。"
+            )),
+            AndroidUpdateSection("验收", listOf(
+                "Android 和 Windows 以相同提交的最新成功验收及原签名 APK 为正式发布前提。",
+                "保留全部原始设备、性能、持久化与发布门槛。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.135",
         updatedAt = "",
         summary = "修复长文编辑器异常滚动和连续输入，细化升级与性能验收",

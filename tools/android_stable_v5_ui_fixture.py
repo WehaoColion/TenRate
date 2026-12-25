@@ -4,6 +4,7 @@ import hashlib, os, pathlib, re, struct, subprocess, sys, time, uuid, xml.etree.
 
 from stable_v5_gallery_index import image_index
 import stable_v5_fixture_viewport as viewport
+import stable_v5_picker_witness as witness
 
 PKG = "com.ofairyo.gridtimer"
 OLD = "9f568b28e69b95ef3176b2dfef0d97f5127b1069c8fe07b1a5412587089134a3"
@@ -13,7 +14,7 @@ IMAGE = PUBLIC + "/witness.png"
 
 def png(i):
     def chunk(t, b): return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t+b))
-    rgb = bytes(([198, 39, 42], [28, 82, 174])[i])
+    rgb = bytes(witness.RGB[i])
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0"+rgb*32)*32)) + chunk(b"IEND", b"")
 
 def create(d):
@@ -154,18 +155,84 @@ def thumbnail(n):
     pkg=n.get("package","")
     return (pkg in ("com.android.providers.media.module","com.google.android.providers.media.module","com.android.providers.media","com.google.android.photopicker","com.android.photopicker")) and n.get("resource-id","").rsplit("/",1)[-1] in ("icon_thumbnail","media_thumbnail","thumbnail")
 
+def wait_photo(phase, sec=30):
+    idx={PAST:0,LIVE:1}[phase]
+    expected=hashlib.sha256(png(idx)).hexdigest()
+    until=time.monotonic()+sec
+    last="no-system-picker"
+    no_tile=0
+    reopen="available"
+    def input_once(*args):
+        # An input timeout is indeterminate. Never retry a back/tap.
+        try: run("shell","input",*args)
+        except (subprocess.TimeoutExpired,TransientDump) as err:
+            raise RuntimeError("uncertain old-picker input") from err
+    def run(*args):
+        ret=_ui_cmd(until,*args)
+        if ret.returncode: raise RuntimeError("old picker read did not succeed")
+        return ret.stdout
+    while time.monotonic()<until:
+        try:
+            ns=tree(until)
+            _remaining(until)
+            if reopen=="await-editor":
+                # Android 16 may open the picker before its visual index catches
+                # up with MediaStore. Return only to the very same old editor.
+                buttons=[n for n in ns if n.get("package")==PKG and rect(n) and
+                         exact(n,"图片","Image","Photo","图片库","添加图片")]
+                if (len({rect(n) for n in buttons})==1 and any(n.get("package")==PKG and
+                    n.get("class","").endswith("EditText") and exact(n,phase) for n in ns)):
+                    reopen="done"
+                    input_once("tap",*map(str,rect(buttons[0])))
+                time.sleep(min(.3,max(0,until-time.monotonic())))
+                continue
+            pics=[n for n in ns if rect(n) and thumbnail(n)]
+            if pics:
+                if len(pics)!=1: raise ValueError("dedicated picker did not contain exactly one photo")
+                return pics[0],witness.FOUND[0]
+            pkg=witness.package(ns)
+            if pkg and run("shell","getprop","ro.build.version.sdk").strip()==b"36":
+                if not witness.in_focus(run("shell","dumpsys","window"),pkg):
+                    last="picker-not-focused"
+                else:
+                    picks=witness.color_tiles(ns,run("exec-out","screencap"),pkg,idx)
+                    if len(picks)>1: raise ValueError("ambiguous visible fixture color tiles")
+                    if picks:
+                        rows=image_index(expected,run)  # current generation, not an old cached thumbnail
+                        if len(rows)>1: raise ValueError("ambiguous scoped fixture rows")
+                        if rows and rows[0].get("mime")=="image/png" and rows[0].get("matches_expected") is True:
+                            _remaining(until)
+                            return picks[0],witness.FOUND[1]
+                        last="visible-tile-but-source-not-current"
+                    else:
+                        last="no-visible-matching-color-tile"
+                        no_tile+=1
+                        if no_tile>=2 and reopen=="available":
+                            # Re-open once only after a second absent visual scan,
+                            # unchanged source bytes and a last-moment focus check.
+                            rows=image_index(expected,run)
+                            if (len(rows)==1 and rows[0].get("mime")=="image/png" and rows[0].get("matches_expected") is True
+                                and witness.in_focus(run("shell","dumpsys","window"),pkg)):
+                                reopen="await-editor"
+                                input_once("keyevent","KEYCODE_BACK")
+                                last="waiting-for-original-editor"
+        except (FreshUIUnavailable,TransientDump,subprocess.TimeoutExpired):
+            last="transient-read"
+        time.sleep(min(.6,max(0,until-time.monotonic())))
+    raise RuntimeError("expected picker witness unavailable: "+last)
+
+
 def choose(phase, observe=None):
     hit("图片","Image","Photo","图片库","添加图片")
     try:
-        pics=wait_nodes(thumbnail)
-        if len(pics)!=1: raise ValueError("dedicated picker did not contain exactly one photo")
+        pic,event=wait_photo(phase)
     except Exception:
         if observe:
             try: observe(phase, "thumbnail-failure")
             except Exception as err: print("failure capture unavailable:", type(err).__name__, file=sys.stderr)
         raise
-    if observe: observe(phase, "thumbnail-found")
-    provider=pics[0].get("package"); tap(pics[0])
+    if observe: observe(phase, event)
+    provider=pic.get("package"); tap(pic)
     ns=wait_nodes(lambda n:n.get("package")==provider and (n.get("resource-id","").rsplit("/",1)[-1] in ("button_add","button_done","done_button","add_button") or re.fullmatch(r"(?:Add|Done|添加|完成)(?:\s*[\(（]1[\)）])?", n.get("text",""),re.I)))
     if len(set(rect(x) for x in ns))!=1: raise ValueError("ambiguous picker confirmation")
     tap(ns[0])

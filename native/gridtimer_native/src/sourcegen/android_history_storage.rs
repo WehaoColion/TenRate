@@ -337,11 +337,14 @@ const MIGRATION: &str = r####"
             // Native seal validates schema, row digest/envelope and exact inflate by byte.
             if (!largeRaw && NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,
                     stored, raw, prefix, digest, envelope)) return@use true
-            if (manual && SnapshotPayload.isPacked(stored)) return@use false
-            val storedBytes = if (largeRaw) measuredBytes
+            val repacking = manual && SnapshotPayload.isPacked(stored)
+            if (repacking && (cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding")) != 1 ||
+                    stored.length !in 2048..262144 || raw.length > 262144)) return@use false
+            val storedBytes = if (largeRaw || repacking) measuredBytes
                 else if (manual) stored.toByteArray(Charsets.UTF_8).size.toLong() else 0L
             if (manual && !largeRaw && storedBytes > 2L * 1024L * 1024L) return@use false
-            val packed = NativeSnapshotVerifier.seal(raw, prefix, digest, envelope) ?: return@use false
+            val packed = (if (repacking) NativeSnapshotVerifier.repackHistory(stored, prefix, digest, envelope)
+                else NativeSnapshotVerifier.seal(raw, prefix, digest, envelope)) ?: return@use false
             if (manual) {
                 if (packed.length.toLong() >= storedBytes ||
                     (largeRaw && storedBytes - packed.length < 4096L)) return@use false
@@ -356,6 +359,9 @@ const MIGRATION: &str = r####"
             val updated = if (largeRaw) database.update(HISTORY_TABLE, values,
                 "id = ? AND workspace_key = ? AND storage_encoding = 0 AND sha256 = ? AND envelope_sha256 = ?",
                 arrayOf(id.toString(), workspaceKey, digest, envelope))
+            else if (repacking) database.update(HISTORY_TABLE, values,
+                "id=? AND workspace_key=? AND storage_encoding=1 AND sha256=? AND envelope_sha256=? AND app_data_json=?",
+                arrayOf(id.toString(), workspaceKey, digest, envelope, stored))
             else database.update(HISTORY_TABLE, values, "id = ? AND workspace_key = ?", arrayOf(id.toString(), workspaceKey))
             check(updated == 1)
             // Use the shared pinned payload reader directly; no later generator
@@ -367,6 +373,9 @@ const MIGRATION: &str = r####"
             check(roundTrip == packed) { "Compressed history write did not round-trip" }
             if (largeRaw) check(NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 4 * 1024 * 1024) == raw) {
                 "Large history readback did not reproduce the original."
+            }
+            if (repacking) check(NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 256 * 1024) == raw) {
+                "Repacked history readback did not reproduce the original."
             }
             true
         }
@@ -396,6 +405,11 @@ const BRIDGE: &str = r####"
     fun seal(raw: String, prefix: String, digest: String, envelope: String): String? =
         if (!available || key.size != 32) null else runCatching {
             nativeSeal(raw, prefix, digest, envelope, APP_DATA_SCHEMA_VERSION, key)
+        }.getOrNull()
+
+    fun repackHistory(stored: String, prefix: String, digest: String, envelope: String): String? =
+        if (!available || key.size != 32 || stored.length !in 2048..262144) null else runCatching {
+            nativeRepackHistory(stored, prefix, digest, envelope, APP_DATA_SCHEMA_VERSION, key)
         }.getOrNull()
 
     fun decode(packed: String, maxRawBytes: Int = Int.MAX_VALUE): String? = if (!available) null else runCatching {
@@ -640,6 +654,7 @@ const BRIDGE: &str = r####"
         envelope: String, supported: Int): ByteArray?
 
     @JvmStatic private external fun nativeHistoryChunkPlan(raw: ByteArray, prefix: String, expected: String, envelope: String, supported: Int): ByteArray?
+    @JvmStatic private external fun nativeRepackHistory(stored: String, prefix: String, expected: String, envelope: String, supported: Int, key: ByteArray): String?
     @JvmStatic private external fun nativeSeal(raw: String, prefix: String, expected: String, envelope: String, supported: Int, key: ByteArray): String?
     @JvmStatic private external fun nativeDecode(packed: String, supported: Int, key: ByteArray, maxRawBytes: Int): String?
     @JvmStatic private external fun nativeVerifyPacked(raw: ByteArray, length: Int, prefix: String, expected: String, envelope: String, supported: Int, key: ByteArray): Boolean

@@ -11,6 +11,7 @@ on:
       - 'native/gridtimer_native/**'
       - 'tools/android*'
       - 'tools/install_android_storage_test_image.sh'
+      - 'tools/test_android_publish_steps.py'
       - 'documents/releases/README.md'
       - 'documents/releases/android/**'
       - 'gradle/**'
@@ -46,6 +47,9 @@ jobs:
           ./android_document_typing_probe_tests
           rustc +stable --edition=2021 -D warnings --test tools/android_directory_buffer_experiment.rs -o android_directory_buffer_tests
           ./android_directory_buffer_tests
+
+      - name: Replay official release guards offline
+        run: python3 -B -m unittest discover -s tools -p test_android_publish_steps.py -v
 
   history-readback-probe:
     name: Build the read-only Android SQLite history verifier
@@ -1784,6 +1788,7 @@ jobs:
         if: success()
         run: |
           set -euo pipefail
+          python3 tools/android_upgrade_receipt.py "$ART/witness.log" '${{ matrix.api }}' "$NEW_SHA" "$LIVE_SHA" "$HISTORY_SHA" >> "$GITHUB_STEP_SUMMARY"
           for mark in installed opened; do grep -F "stable_v5_data_checkpoint=$mark " "$ART/witness.log" >/dev/null; done
           test "$(grep -c '^stable_v5_data_checkpoint=opened ' "$ART/witness.log")" -eq 2
           grep '^stable_v5_data_checkpoint=' "$ART/witness.log" >> "$GITHUB_STEP_SUMMARY"
