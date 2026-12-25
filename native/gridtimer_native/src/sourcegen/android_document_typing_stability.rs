@@ -16,6 +16,19 @@
 
 pub const SCREEN: &str = "com/ofairyo/gridtimer/ui/NoteDocumentEditor.kt";
 
+// These guards are read-only: never retain text, mutate the active field, or
+// trust a cached index after a reorder, removal, or block-type change.
+const INPUT_GUARDS: &str = r#"internal fun documentAcceptsBodyInput(blocks: List<NoteBlock>, id: String, hint: Int): Boolean {
+    val cached = blocks.getOrNull(hint)
+    if (cached != null && cached.id == id && cached.type == NoteBlockType.TEXT) return true
+    return blocks.any { it.id == id && it.type == NoteBlockType.TEXT }
+}
+
+internal fun documentOpensSlashCommand(previous: CharSequence, updated: String, composing: Boolean): Boolean =
+    updated == "/" && !composing && previous.isBlank()
+
+"#;
+
 fn replace_once(source: &mut String, before: &str, after: &str) -> Result<(), String> {
     let count = source.matches(before).count();
     if count != 1 {
@@ -434,9 +447,15 @@ private fun Modifier.bodyDirectKeys(
     replace_once(source, "                    activeTextBlockId = block.id\n                    val previous = textFieldStates[block.id] ?: TextFieldValue(block.text)",
         r#"                    // A queued IME callback for a removed block cannot recreate
                     // its field or switch the active editor back to a dead block.
-                    if (blocks.none { it.id == block.id && it.type == NoteBlockType.TEXT }) return@textChange
+                    if (!documentAcceptsBodyInput(blocks, block.id, lastTextIndex[0])) return@textChange
                     activeTextBlockId = block.id
                     val previous = textFieldStates[block.id] ?: TextFieldValue(block.text)"#)?;
+    replace_once(source, "private fun committedSingleNewlineEdit(",
+        &format!("{INPUT_GUARDS}private fun committedSingleNewlineEdit("))?;
+    replace_once(source, r#"previous.text.isBlank() &&
+                            updated.composition == null &&
+                            updated.text == "/""#,
+        "documentOpensSlashCommand(previous.text, updated.text, updated.composition != null)")?;
     // Expose only offsets/length, not contents, via the existing semantics ID
     // system. The field itself remains the authority for accessibility text.
     replace_once(source, "                                .onFocusChanged { focusState ->\n                                    caretVisibility.focused = focusState.isFocused",

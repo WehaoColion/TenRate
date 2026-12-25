@@ -3,6 +3,8 @@
 //! and pre-restore snapshots too.
 const BRIDGE: &str = "com/ofairyo/gridtimer/core/NativeOptimizerBridge.kt";
 const TRANSCRIBER: &str = "com/ofairyo/gridtimer/data/NoteMediaTranscription.kt";
+const HTML_UI: &str = "com/ofairyo/gridtimer/ui/NoteHtmlUi.kt";
+const NOTE_UI: &str = "com/ofairyo/gridtimer/ui/NoteMediaUi.kt";
 const SCREEN: &str = "com/ofairyo/gridtimer/ui/GridTimerScreen.kt";
 
 fn unique(source: &str, old: &str, new: &str) -> Result<String, String> {
@@ -21,11 +23,59 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
         ),
         TRANSCRIBER => transcription(source),
         SCREEN => finance(source),
+        NOTE_UI => note_png(source),
+        HTML_UI => note_html(source),
         _ => Ok(source.to_owned()),
     }
 }
 
+fn note_html(source: &str) -> Result<String, String> {
+    unique(source, r#"    val outputDir = NoteMediaStore.shareDirectory(context)
+    val outputFile = outputDir.resolve("note_share_${System.currentTimeMillis()}.html")
+    outputFile.writeText(html)
+    outputFile"#, r#"    val outputFile = com.ofairyo.gridtimer.core.NativeOptimizerBridge.reserveNoteShare(context, "html")
+    try {
+        outputFile.writeText(html)
+        outputFile
+    } catch (failure: Throwable) {
+        // This invocation never returned the freshly reserved file.
+        outputFile.delete()
+        throw failure
+    }"#)
+}
+
+fn note_png(source: &str) -> Result<String, String> {
+    unique(source, r#"                val shareDir = NoteMediaStore.shareDirectory(context)
+                val suffix = java.util.UUID.randomUUID().leastSignificantBits and Long.MAX_VALUE
+                val outputFile = shareDir.resolve("note_share_${System.currentTimeMillis()}${suffix}.png")
+                check(outputFile.createNewFile())"#,
+        r#"                val outputFile = com.ofairyo.gridtimer.core.NativeOptimizerBridge.reserveNoteShare(context, "png")"#)
+}
+
 const CACHE_BRIDGE: &str = r#"internal object NativeOptimizerBridge {
+    fun reserveNoteShare(context: android.content.Context, extension: String): java.io.File {
+        require(extension == "png" || extension == "html")
+        // Android may alias the app data parent (e.g. owner-user paths). Resolve
+        // that trusted parent, but never follow a redirected cache/root child.
+        val supplied = context.cacheDir
+        val cache = java.io.File(checkNotNull(supplied.parentFile).canonicalFile, "cache")
+        check(supplied.name == "cache" && supplied.canonicalFile == cache)
+        if (nativeAvailable) {
+            val boot = runCatching {
+                android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+            }.getOrDefault(-1)
+            val path = nativeReserveNoteShare(cache.absolutePath, boot, java.util.UUID.randomUUID().toString(), extension)
+            return java.io.File(checkNotNull(path) { "Could not reserve the note share." })
+        }
+        // Legacy native-less builds: unique never-swept path, no grant expiry inferred.
+        val root = java.io.File(cache, "note_shares")
+        check((root.isDirectory || root.mkdirs()) && root.canonicalFile == root.absoluteFile)
+        return java.io.File.createTempFile("note_share_", ".$extension", root)
+    }
+
+    @JvmStatic
+    private external fun nativeReserveNoteShare(cache: String, boot: Int, nonce: String, extension: String): String?
+
     // Called on Dispatchers.IO. A missing boot count never authorizes expiry.
     fun maintainExportCache(
         context: android.content.Context,
@@ -234,6 +284,24 @@ mod tests {
         }
         let (render, _) = ui.split_once("private fun decodeBitmap(").unwrap();
         assert!(render.contains("writeImage(bitmap)\n    } finally {\n        bitmap.recycle()"));
+    }
+
+    #[test]
+    fn note_png_and_html_use_exclusive_scratch_only_for_chooser_exports() {
+        let ui = render(NOTE_UI, actual(NOTE_UI)).unwrap();
+        assert_eq!(ui.matches("NativeOptimizerBridge.reserveNoteShare(context, ").count(), 1);
+        assert!(!ui.contains("note_share_${System.currentTimeMillis()}"));
+        let (_, branch) = ui.split_once("internal suspend fun exportNoteAsImage(").unwrap();
+        let (shared, gallery) = branch.split_once("        } else {\n            renderNoteImage(").unwrap();
+        assert!(shared.contains("reserveNoteShare(context, \"png\")"));
+        assert!(shared.contains("shareFileWithChooser(context, renderFile, \"image/png\""));
+        assert!(!gallery.split_once("internal fun toggleChecklistCompletion(").unwrap().0.contains("reserveNoteShare"));
+        let html = render(HTML_UI, actual(HTML_UI)).unwrap();
+        assert!(html.contains("reserveNoteShare(context, \"html\")"));
+        assert!(render(HTML_UI, &html).is_err());
+        let (_, html) = html.split_once("internal suspend fun exportNoteAsHtml(").unwrap();
+        assert!(html.split_once("@Composable").unwrap().0.contains("outputFile.delete()"));
+        assert!(render(NOTE_UI, &ui).is_err());
     }
 
     #[test]

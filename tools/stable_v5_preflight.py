@@ -106,8 +106,13 @@ class Observer:
                 nodes=list(root.iter("node"))
                 pkg=ui.witness.package(nodes)
                 if pkg and any(f.split("/",1)[0]==pkg for f in report.get("focus",[])):
+                    pixel_frame=binary_adb("exec-out","screencap")
                     info["visible_witness_color_tiles"]=len(ui.witness.color_tiles(
-                        nodes,binary_adb("exec-out","screencap"),pkg,int(ph=="live")))
+                        nodes,pixel_frame,pkg,int(ph=="live")))
+                    if failure:
+                        # Structural evidence only; this is not an acceptance fallback.
+                        info["witness_pixel_counts"]=ui.witness.diagnostic_counts(
+                            nodes,pixel_frame,pkg,int(ph=="live"))
             return info
         g=record(report,"screen",screen)
         g=record(report,"focus",focus) and g

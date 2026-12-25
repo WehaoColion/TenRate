@@ -7714,12 +7714,8 @@ fn merge_note_value(account_note: &Value, local_note: &Value) -> Value {
     } else if account_revision > local_revision {
         (account_note.clone(), local_note)
     } else {
-        let chosen = choose_note_current_deterministically(account_note, local_note);
-        if note_without_child_collections(&chosen) == note_without_child_collections(local_note) {
-            (chosen, account_note)
-        } else {
-            (chosen, local_note)
-        }
+        let (winner, losing_current) = note_current_tie_inputs(account_note, local_note);
+        (winner.clone(), losing_current)
     };
 
     if account_knowledge != local_knowledge
@@ -8071,26 +8067,49 @@ fn note_current_revision(note: &Value) -> i64 {
     direct_revision(object, &["createdAtEpochMillis"])
 }
 
-fn choose_note_current_deterministically(account_note: &Value, local_note: &Value) -> Value {
+/// Resolve the current row without copying either side's attachment/history trees.
+/// On equal projections the existing account row supplies both operands; the
+/// separate child collection merge below still sees both complete notes.
+fn note_current_tie_inputs<'a>(
+    account_note: &'a Value,
+    local_note: &'a Value,
+) -> (&'a Value, &'a Value) {
     let account_current = note_without_child_collections(account_note);
     let local_current = note_without_child_collections(local_note);
-    let chosen = choose_deterministic_value(&account_current, &local_current);
-    if chosen == local_current && chosen != account_current {
-        local_note.clone()
+    if account_current == local_current {
+        return (account_note, account_note);
+    }
+    if choose_deterministic_value(&account_current, &local_current) == local_current {
+        (local_note, account_note)
     } else {
-        account_note.clone()
+        (account_note, local_note)
     }
 }
 
 fn note_without_child_collections(note: &Value) -> Value {
-    let mut current = note.clone();
-    if let Some(object) = current.as_object_mut() {
-        object.remove("attachments");
-        object.remove("revisions");
-        object.remove("versions");
-        object.remove("latestVersionId");
+    const CHILD_KEYS: [&str; 4] = ["attachments", "revisions", "versions", "latestVersionId"];
+    let Some(source) = note.as_object() else {
+        return note.clone();
+    };
+    // Placeholders preserve the exact serialization order of the old
+    // clone-then-remove implementation even with serde_json/preserve_order.
+    let mut current: serde_json::Map<String, Value> = source
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                if CHILD_KEYS.contains(&key.as_str()) {
+                    Value::Null
+                } else {
+                    value.clone()
+                },
+            )
+        })
+        .collect();
+    for key in CHILD_KEYS {
+        current.remove(key);
     }
-    current
+    Value::Object(current)
 }
 
 fn merge_note_child_array(
@@ -9282,6 +9301,10 @@ fn encode_result(result: &SyncClientResult) -> String {
         "{\"ok\":false,\"message\":\"Could not encode sync result.\"}".to_string()
     })
 }
+
+#[cfg(test)]
+#[path = "sync_current_tie_tests.rs"]
+mod current_tie_tests;
 
 #[cfg(test)]
 #[path = "sync_core_tests.rs"]

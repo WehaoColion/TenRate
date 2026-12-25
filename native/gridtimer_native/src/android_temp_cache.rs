@@ -641,3 +641,21 @@ mod tests {
         }
     }
 }
+
+#[path = "android_note_share_cache.rs"]
+mod note_share_cache;
+
+#[no_mangle]
+pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeReserveNoteShare(
+    mut env: jni::JNIEnv, _class: jni::objects::JClass, cache: jni::objects::JString,
+    boot: jni::sys::jint, nonce: jni::objects::JString, extension: jni::objects::JString,
+) -> jni::sys::jstring {
+    let result = (|| {
+        let cache = String::from(env.get_string(&cache).ok()?);
+        let nonce = String::from(env.get_string(&nonce).ok()?);
+        let ext = String::from(env.get_string(&extension).ok()?);
+        let path = note_share_cache::reserve(Path::new(&cache), boot, &nonce, &ext)?;
+        Some(env.new_string(path.to_str()?).ok()?.into_raw())
+    })();
+    result.unwrap_or(std::ptr::null_mut())
+}

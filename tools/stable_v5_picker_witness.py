@@ -63,3 +63,52 @@ def color_tiles(nodes, raw, p, idx):
                for off in [4*((b+dy*j//10)*w+a+dx*i//10)]):
             matches[(a,b,c,d)] = n
     return list(matches.values())
+
+
+def diagnostic_counts(nodes, raw, p, idx):
+    """Publish only bounded count evidence; never screenshot pixels, text, or coordinates.
+
+    Distinguishes a missing on-screen witness from a badly shaped accessibility
+    tree or slightly color-transformed thumbnails. Never used for selection.
+    """
+    if p not in PACKAGES or package(nodes) != p:
+        return {}
+    w, h, pixels = frame(raw)
+    expected = RGB[idx]
+
+    def matches(x, y):
+        off = 4 * (y * w + x)
+        rgb = pixels[off:off + 3]
+        return tuple(rgb) == expected, max(abs(a-b) for a,b in zip(rgb,expected)) <= 12
+
+    # The fixed 8px observation lattice is bounded by frame() and contains only
+    # aggregate match counts. It cannot recover the screenshot or any labels.
+    grid_exact = grid_near = 0
+    for y in range(4, h, 8):
+        for x in range(4, w, 8):
+            exact, near = matches(x,y)
+            grid_exact += exact
+            grid_near += near
+
+    square = set()
+    exact_max = near_max = 0
+    for n in nodes:
+        if (n.get("package") != p or n.get("class") != "android.view.View" or
+                n.get("enabled") != "true" or n.get("clickable") != "true" or n.get("resource-id")):
+            continue
+        m = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds", ""))
+        if not m:
+            continue
+        a,b,c,d = map(int,m.groups())
+        dx,dy = c-a,d-b
+        if not (0<=a<c<=w and 0<=b<d<=h and 32<=dx<=w*.60 and dy>=32 and .75<=dx/dy<=1.35):
+            continue
+        square.add((a,b,c,d))
+    for a,b,c,d in square:
+        dx,dy=c-a,d-b
+        counts=[matches(a+dx*i//10,b+dy*j//10) for j in (2,3,5,7,8) for i in (2,3,5,7,8)]
+        exact_max=max(exact_max,sum(x for x,_ in counts))
+        near_max=max(near_max,sum(x for _,x in counts))
+    return {"untagged_eligible_cells":len(square), "grid_exact_matches":grid_exact,
+            "grid_near_matches":grid_near, "cell_exact_max_of_25":exact_max,
+            "cell_near_max_of_25":near_max}

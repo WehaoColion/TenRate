@@ -51,6 +51,29 @@ class PickerWitnessTests(unittest.TestCase):
                 for fmt in (1,2):
                     tile=node()
                     self.assertEqual(w.color_tiles(tabs()+[tile],screen((BOX,idx),fmt=fmt,header=head),P,idx),[tile])
+    def test_failure_diagnostics_distinguish_visibility_from_node_shape_without_selecting(self):
+        active=tabs()+[node()]
+        exact=w.diagnostic_counts(active,screen((BOX,0)),P,0)
+        self.assertEqual(exact["cell_exact_max_of_25"],25)
+        self.assertEqual(exact["untagged_eligible_cells"],1)
+        self.assertGreater(exact["grid_exact_matches"],0)
+        # A visible image lacking an eligible accessibility node cannot be selected.
+        missing=tabs()+[node(clickable="false")]
+        report=w.diagnostic_counts(missing,screen((BOX,0)),P,0)
+        self.assertEqual(report["untagged_eligible_cells"],0)
+        self.assertGreater(report["grid_exact_matches"],0)
+        self.assertEqual(w.color_tiles(missing,screen((BOX,0)),P,0),[])
+        # Approximate colors are diagnostic only; exact selection still refuses them.
+        near=bytearray(screen((BOX,0)))
+        for y in range(BOX[1],BOX[3]):
+            for x in range(BOX[0],BOX[2]):
+                near[16+4*(y*W+x)]+=5
+        report=w.diagnostic_counts(active,near,P,0)
+        self.assertEqual(report["cell_exact_max_of_25"],0)
+        self.assertEqual(report["cell_near_max_of_25"],25)
+        self.assertEqual(w.color_tiles(active,near,P,0),[])
+        self.assertEqual(w.diagnostic_counts(tabs("com.other"),near,P,0),{})
+
     def test_displayed_wrong_generation_absent_or_multiple_never_single(self):
         tile=node(); other=(75,50,135,110); nodes=tabs()+[tile,node(box=other)]
         self.assertEqual(w.color_tiles(nodes,screen((BOX,0)),P,1),[])
