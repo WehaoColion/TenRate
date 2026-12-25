@@ -1077,19 +1077,26 @@ private data class KnowledgeWordPdfPage(
 
 private fun openGeneratedWordPdf(context: android.content.Context, bytes: ByteArray): android.graphics.pdf.PdfRenderer {
     val temporary = java.io.File.createTempFile("word-preview-", ".pdf", context.cacheDir)
+    var linked = true
     try {
-        temporary.outputStream().use { it.write(bytes) }
         val descriptor = android.os.ParcelFileDescriptor.open(temporary, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
         try {
-            // Keep only an open descriptor for the preview. Nothing is exposed to other apps.
-            check(temporary.delete())
+            // Open the existing inode without CREATE. The reader keeps its own offset at zero.
+            val output = android.os.ParcelFileDescriptor.open(temporary, android.os.ParcelFileDescriptor.MODE_WRITE_ONLY)
+            android.os.ParcelFileDescriptor.AutoCloseOutputStream(output).use { writer ->
+                // No document bytes ever reach a named preview. Process death closes both descriptors.
+                check(temporary.delete())
+                linked = false
+                writer.write(bytes)
+            }
             return android.graphics.pdf.PdfRenderer(descriptor)
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
             runCatching { descriptor.close() }
             throw failure
         }
     } finally {
-        if (temporary.exists()) temporary.delete()
+        // After unlink the old path is no longer ours, even if another file appears there.
+        if (linked) temporary.delete()
     }
 }
 
@@ -1839,8 +1846,11 @@ private class KnowledgeDirectoryMotion(
         }
     }
 
+    fun isBoundTo(view: android.view.View, active: Boolean): Boolean =
+        boundView === view && boundActive == active
+
     fun bind(view: android.view.View, active: Boolean) {
-        if (boundView === view && boundActive == active) return
+        if (isBoundTo(view, active)) return
         cancelPendingStart()
         val ticket = ++generation
         view.animate().cancel()
@@ -1911,7 +1921,15 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
     android.view.SurfaceView(context), android.view.SurfaceHolder.Callback {
     private var model: KnowledgeIdentityModel? = null
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    private val path = android.graphics.Path()
+    // Only public icon geometry lives here; no title, count, workspace or route.
+    // Reuse the native paths until their pixel scale or vertical centering changes.
+    private class GlyphOutline(val fold: android.graphics.Path? = null) {
+        val face = android.graphics.Path()
+        var glyphSize = Float.NaN
+        var viewHeight = -1
+    }
+    private val folderOutline = GlyphOutline()
+    private val pageOutline = GlyphOutline(android.graphics.Path())
     private val titleTypeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
     private val subtitleTypeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
 
@@ -2003,24 +2021,43 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
             }
         }
         val textWidth = (width - 58f * spec.density).roundToInt().coerceAtLeast(1)
-        val titlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = current.titleColor
-            textSize = current.titleSizeSp * spec.scaledDensity
-            typeface = titleTypeface
+        // Share only matching individual layouts, never an old frame or model. A
+        // private title cannot cross a route boundary even if two names match.
+        val previous = preparedText?.takeIf {
+            it.spec.width == spec.width && it.spec.density == spec.density &&
+                it.spec.scaledDensity == spec.scaledDensity && it.spec.locales == spec.locales
         }
-        val subtitlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = current.subtitleColor
-            textSize = current.labelSizeSp * spec.scaledDensity
-            typeface = subtitleTypeface
+        val before = previous?.spec?.model
+        val title = if (previous != null && before != null &&
+            before.routeKey == current.routeKey && before.title == current.title &&
+            before.titleColor == current.titleColor && before.titleSizeSp == current.titleSizeSp
+        ) previous.title else {
+            val titlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = current.titleColor
+                textSize = current.titleSizeSp * spec.scaledDensity
+                typeface = titleTypeface
+            }
+            android.text.StaticLayout.Builder.obtain(
+                current.title, 0, current.title.length, titlePaint, textWidth)
+                .setIncludePad(false).setMaxLines(2)
+                .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
         }
-        val title = android.text.StaticLayout.Builder.obtain(
-            current.title, 0, current.title.length, titlePaint, textWidth)
-            .setIncludePad(false).setMaxLines(2)
-            .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
-        val subtitle = android.text.StaticLayout.Builder.obtain(
-            current.itemCount, 0, current.itemCount.length, subtitlePaint, textWidth)
-            .setIncludePad(false).setMaxLines(1)
-            .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+        // The subtitle is only the localized item count. Its layout holds no
+        // reference to the old route, private title, PreparedText, or surface.
+        val subtitle = if (previous != null && before != null &&
+            before.itemCount == current.itemCount && before.subtitleColor == current.subtitleColor &&
+            before.labelSizeSp == current.labelSizeSp
+        ) previous.subtitle else {
+            val subtitlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = current.subtitleColor
+                textSize = current.labelSizeSp * spec.scaledDensity
+                typeface = subtitleTypeface
+            }
+            android.text.StaticLayout.Builder.obtain(
+                current.itemCount, 0, current.itemCount.length, subtitlePaint, textWidth)
+                .setIncludePad(false).setMaxLines(1)
+                .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+        }
         return PreparedText(spec, title, subtitle).also {
             preparedText = it
             if (current.routeKey == null) {
@@ -2083,14 +2120,30 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
         val oy = (height - 32f * unit) / 2f
         fun x(value: Float) = ox + value * unit
         fun y(value: Float) = oy + value * unit
-        path.reset()
+        val outline = if (current.folder) folderOutline else pageOutline
+        val path = outline.face
+        if (outline.glyphSize != glyphSize || outline.viewHeight != height) {
+            path.rewind()
+            if (current.folder) {
+                path.moveTo(x(3f), y(25f)); path.lineTo(x(3f), y(8f))
+                path.quadTo(x(3f), y(6f), x(5.5f), y(6f))
+                path.lineTo(x(12f), y(6f)); path.lineTo(x(15.5f), y(9f))
+                path.lineTo(x(26f), y(9f)); path.quadTo(x(29f), y(9f), x(29f), y(12f))
+                path.lineTo(x(29f), y(25f)); path.close()
+            } else {
+                path.moveTo(x(7f), y(3f)); path.lineTo(x(23f), y(3f))
+                path.lineTo(x(29f), y(9f)); path.lineTo(x(29f), y(26f))
+                path.quadTo(x(29f), y(28f), x(27f), y(28f)); path.lineTo(x(9f), y(28f))
+                path.quadTo(x(7f), y(28f), x(7f), y(26f)); path.close()
+                val fold = requireNotNull(outline.fold)
+                fold.rewind(); fold.moveTo(x(23f), y(3f)); fold.lineTo(x(23f), y(9f))
+                fold.lineTo(x(29f), y(9f)); fold.close()
+            }
+            outline.glyphSize = glyphSize
+            outline.viewHeight = height
+        }
         paint.style = android.graphics.Paint.Style.FILL
         if (current.folder) {
-            path.moveTo(x(3f), y(25f)); path.lineTo(x(3f), y(8f))
-            path.quadTo(x(3f), y(6f), x(5.5f), y(6f))
-            path.lineTo(x(12f), y(6f)); path.lineTo(x(15.5f), y(9f))
-            path.lineTo(x(26f), y(9f)); path.quadTo(x(29f), y(9f), x(29f), y(12f))
-            path.lineTo(x(29f), y(25f)); path.close()
             paint.color = if (current.dark) 0xFF927554.toInt() else 0xFFD6AC74.toInt()
             canvas.drawPath(path, paint)
             paint.color = if (current.dark) 0xFF987951.toInt() else 0xFFDEC18D.toInt()
@@ -2098,15 +2151,10 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
             paint.color = if (current.dark) 0xFFC7A57B.toInt() else 0xFFF4D7A1.toInt()
             canvas.drawRoundRect(x(2f), y(12f), x(30f), y(26f), 3f * unit, 3f * unit, paint)
         } else {
-            path.moveTo(x(7f), y(3f)); path.lineTo(x(23f), y(3f))
-            path.lineTo(x(29f), y(9f)); path.lineTo(x(29f), y(26f))
-            path.quadTo(x(29f), y(28f), x(27f), y(28f)); path.lineTo(x(9f), y(28f))
-            path.quadTo(x(7f), y(28f), x(7f), y(26f)); path.close()
             paint.color = if (current.dark) 0xFF626A74.toInt() else 0xFFFFFFFF.toInt()
             canvas.drawPath(path, paint)
             paint.color = if (current.dark) 0xFFACB4BE.toInt() else 0xFFB8AFA3.toInt()
-            path.reset(); path.moveTo(x(23f), y(3f)); path.lineTo(x(23f), y(9f))
-            path.lineTo(x(29f), y(9f)); path.close(); canvas.drawPath(path, paint)
+            canvas.drawPath(requireNotNull(outline.fold), paint)
             for (row in 0..2) {
                 val top = y(14f + row * 4f)
                 canvas.drawRect(x(11f), top, x(if (row == 2) 21f else 25f), top + unit, paint)
@@ -2142,6 +2190,9 @@ private class KnowledgeIdentityHost(
         val view = surface
         val motion = motion ?: return
         val active = motionActive
+        // A synchronous post already bound this same motion; an unchanged
+        // recompose likewise needs no native Surface.isValid validation.
+        if (motion.isBoundTo(view, active)) return
         if (active && !view.hasPostedCurrentIdentity()) return
         motion.bind(view, active)
     }
@@ -3112,6 +3163,24 @@ mod retained_directory_identity_tests {
     }
 
     #[test]
+    fn independent_layouts_remain_metric_style_text_and_privacy_exact() {
+        let prepare = section(CONTENTS, "    private fun prepareText(", "    fun hasPostedCurrentIdentity()");
+        let metrics = section(prepare, "val previous = preparedText?.takeIf", "val before = ");
+        for key in ["width", "density", "scaledDensity", "locales"] {
+            assert!(metrics.contains(&format!("it.spec.{key} == spec.{key}")));
+        }
+        let title = section(prepare, "val title = if (", ") previous.title else {");
+        for key in ["routeKey", "title", "titleColor", "titleSizeSp"] {
+            assert!(title.contains(&format!("before.{key} == current.{key}")));
+        }
+        let count = section(prepare, "val subtitle = if (", ") previous.subtitle else {");
+        for key in ["itemCount", "subtitleColor", "labelSizeSp"] {
+            assert!(count.contains(&format!("before.{key} == current.{key}")));
+        }
+        assert!(prepare.contains("return PreparedText(spec, title, subtitle)"));
+    }
+
+    #[test]
     fn only_root_layout_can_survive_a_route_switch_and_it_is_never_a_post_receipt() {
         let surface = section(CONTENTS, "private class KnowledgeIdentitySurface(", "private class KnowledgeIdentityHost(");
         let prepare = section(surface, "    private fun prepareText(", "    fun hasPostedCurrentIdentity()");
@@ -3163,6 +3232,21 @@ mod retained_directory_identity_tests {
     }
 
     #[test]
+    fn only_geometry_is_reused_and_rebinding_still_requires_an_exact_post() {
+        let draw = section(CONTENTS, "    private fun drawGlyph(", "private class KnowledgeIdentityHost(");
+        assert!(draw.contains("val outline = if (current.folder) folderOutline else pageOutline"));
+        let build = section(draw, "if (outline.glyphSize != glyphSize || outline.viewHeight != height) {", "        paint.style =");
+        assert!(build.contains("path.rewind()") && build.contains("fold.rewind()"));
+        assert!(build.contains("outline.glyphSize = glyphSize") && build.contains("outline.viewHeight = height"));
+        assert!(!build.contains("current.title") && !build.contains("drawPath("));
+        let bind = section(CONTENTS, "    private fun bindPostedMotion()", "    fun release()");
+        assert!(bind.find("motion.isBoundTo(view, active)").unwrap() < bind.find("view.hasPostedCurrentIdentity()").unwrap());
+        let motion = section(CONTENTS, "private class KnowledgeDirectoryMotion(", "private data class KnowledgeIdentityModel(");
+        assert!(motion.contains("boundView === view && boundActive == active"));
+        assert!(motion.contains("if (isBoundTo(view, active)) return"));
+    }
+
+    #[test]
     fn active_motion_waits_for_exact_identity_post_even_after_initial_layout() {
         let surface = section(CONTENTS, "private class KnowledgeIdentitySurface(", "private class KnowledgeIdentityHost(");
         let ready = section(surface, "    fun hasPostedCurrentIdentity()", "    private fun clearPostedFrame()");
@@ -3184,6 +3268,30 @@ mod retained_directory_identity_tests {
         let animate = bind.find("motion.bind(view, active)").unwrap();
         assert!(wait < animate);
         assert_eq!(CONTENTS.matches("motion.bind(view, active)").count(), 1);
+    }
+}
+
+
+#[cfg(test)]
+mod pdf_preview_storage_tests {
+    use super::{render, CONTENTS, PATH};
+
+    #[test]
+    fn preview_opens_then_unlinks_before_the_only_payload_write() {
+        let generated = render(PATH, CONTENTS).unwrap();
+        let body = generated.split_once("private fun openGeneratedWordPdf(").unwrap().1
+            .split_once("@Composable").unwrap().0;
+        let mut last = 0;
+        for step in [
+            "createTempFile(", "MODE_READ_ONLY)", "MODE_WRITE_ONLY)", "AutoCloseOutputStream(output).use",
+            "check(temporary.delete())", "linked = false", "writer.write(bytes)",
+            "PdfRenderer(descriptor)", "descriptor.close()", "if (linked) temporary.delete()",
+        ] {
+            last += body[last..].find(step).unwrap_or_else(|| panic!("missing or reordered: {step}")) + step.len();
+        }
+        assert_eq!(body.matches("write(bytes)").count(), 1);
+        assert!(!body.contains("temporary.outputStream()"));
+        assert!(!body.contains("MODE_CREATE") && !body.contains("MODE_TRUNCATE"));
     }
 }
 

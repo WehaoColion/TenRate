@@ -133,6 +133,45 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
 
+class DocumentInputGuardTest {
+    @Test fun hintIsOnlyAFastPathAndNeverOwnsFocus() {
+        val a = NoteBlock(id = "a", type = NoteBlockType.TEXT)
+        val b = NoteBlock(id = "b", type = NoteBlockType.TEXT)
+        val image = a.copy(type = NoteBlockType.IMAGE)
+        for (blocks in listOf(emptyList(), listOf(a, b), listOf(b, a), listOf(b),
+                listOf(image), listOf(image, a), listOf(a, image))) {
+            for (id in listOf("a", "b", "gone")) for (hint in -2..4) {
+                assertEquals(blocks.any { it.id == id && it.type == NoteBlockType.TEXT },
+                    documentAcceptsBodyInput(blocks, id, hint))
+            }
+        }
+        var reads = 0
+        val many = object : AbstractList<NoteBlock>() {
+            override val size = 50000
+            override fun get(index: Int): NoteBlock { reads++; return if (index == size - 1) a else b }
+        }
+        repeat(256) { assertTrue(documentAcceptsBodyInput(many, "a", many.lastIndex)) }
+        assertEquals(256, reads)
+    }
+
+    @Test fun slashPreservesWhitespaceAndCompositionWithoutReadingOtherInput() {
+        val blank = " \t\n\u3000\u00a0"
+        for (previous in listOf("", blank, "字", blank + "字"))
+            for (updated in listOf("", "/", "／", "字", "/1"))
+                for (composing in listOf(false, true)) {
+                    assertEquals(previous.isBlank() && !composing && updated == "/",
+                        documentOpensSlashCommand(previous, updated, composing))
+                }
+        val unread = object : CharSequence {
+            override val length: Int get() = error("previous paragraph must not be read")
+            override fun get(index: Int): Char = error("unexpected read")
+            override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = error("unexpected slice")
+        }
+        assertFalse(documentOpensSlashCommand(unread, "x", false))
+        assertFalse(documentOpensSlashCommand(unread, "/", true))
+    }
+}
+
 class NoteDraftJournalWriteReceiptTest {
     @Test fun writtenDraftIsReadBackWithExactUtf8Bytes() {
         val target = java.io.File.createTempFile("note-draft", ".json")

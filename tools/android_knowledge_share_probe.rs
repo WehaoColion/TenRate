@@ -3,6 +3,8 @@
 mod android_heading_ink;
 #[path = "android_document_ime_snapshot.rs"]
 mod android_document_ime_snapshot;
+#[path = "android_document_share_return.rs"]
+mod android_document_share_return;
 use android_heading_ink::select_heading_ink_sequence;
 use super::{adb, command, evidence, key, seek, tap, tap_label, write_text, NO_JUMP_TEXT, PARAGRAPH_TEXT};
 use std::{fs, path::Path, process::Command, str, thread::sleep, time::Duration};
@@ -72,7 +74,9 @@ pub(super) fn export_and_check(out: &Path) -> Result<String, String> {
             {
                 fs::write(&png, file.stdout).map_err(|error| error.to_string())?;
                 evidence(out, "10_android_share_sheet");
-                return check_heading_hierarchy(&png);
+                let report = check_heading_hierarchy(&png)?;
+                android_document_share_return::restore(out)?;
+                return Ok(report);
             }
         }
         sleep(Duration::from_millis(500));

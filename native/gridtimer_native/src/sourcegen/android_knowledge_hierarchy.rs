@@ -124,9 +124,42 @@ internal class KnowledgeHierarchy private constructor(
         nodes.containsKey(id) && (parentId == null || ancestors(id).any { it.id == parentId })
     fun moveTargets(id: String): List<KnowledgeHierarchyNode> {
         if (nodes[id]?.writable != true) return emptyList()
+        if (normalizedProjection) return normalizedMoveTargets(id)
         val forbidden = descendantIds(id) + id
         return nodes.values.filter { mayCreateInside(it.id) && it.id !in forbidden }
     }
+    // Only the sealed factory projection guarantees acyclic, canonical parents.
+    // Cache a verdict only for parents actually followed by this single picker
+    // request. A flat workspace needs no cached entries. Do not carry rights
+    // across a new source, workspace, or hierarchy snapshot.
+    private fun normalizedMoveTargets(sourceId: String): List<KnowledgeHierarchyNode> {
+        val parentAllowed = HashMap<String, Boolean>()
+        val path = ArrayList<String>()
+        fun allowsParent(parent: String?): Boolean {
+            if (parent == null) return true
+            var cursor: String? = parent
+            var allowed = true
+            while (cursor != null) {
+                val known = parentAllowed[cursor]
+                if (known != null) { allowed = known; break }
+                path.add(cursor)
+                val node = nodes[cursor]
+                if (node == null || cursor == sourceId || !node.writable || cursor in issues) {
+                    allowed = false
+                    break
+                }
+                cursor = node.parentId
+            }
+            for (ancestor in path) parentAllowed[ancestor] = allowed
+            path.clear()
+            return allowed
+        }
+        // Iterate in presentation order, not traversal order; results are
+        // references to the original nodes, never copies of document content.
+        return nodes.values.filter { it.id != sourceId && it.writable &&
+            it.id !in issues && allowsParent(it.parentId) }
+    }
+
     fun canMoveTo(id: String, parentId: String?): Boolean {
         val node = nodes[id] ?: return false
         if (!node.writable) return false
@@ -572,6 +605,33 @@ class KnowledgeHierarchyTest {
         assertFalse(snapshots[0].canMoveTo("root", "child"))
         assertTrue(snapshots[1].canMoveTo("root", "child"))
         assertFalse(snapshots[1].canMoveTo("root", "under-lock"))
+    }
+
+    @Test fun movePickerMatchesIndependentEnumerationAcrossBrokenTreesAndProtectedBranches() {
+        // 1,296 distinct four-node parent assignments, each with a varying
+        // locked mask. Exercise root repair, cycles, missing ancestors,
+        // overlapping protected branches and ordering independent of depth.
+        val ids = listOf("d", "c", "b", "a")
+        val choices = listOf(null, "missing") + ids
+        repeat(1296) { code ->
+            var digits = code
+            val notes = ids.mapIndexed { i, id ->
+                val parent = choices[digits % choices.size]
+                digits /= choices.size
+                val row = page(id, parent).copy(updatedAtEpochMillis = i.toLong())
+                if ((code and (1 shl i)) == 0) row else row.copy(
+                    document = row.document.copy(knowledge = JsonObject(
+                        row.document.knowledge.orEmpty() + ("locked" to JsonPrimitive(true)))))
+            } + page("outside").copy(updatedAtEpochMillis = -1L)
+            val index = buildKnowledgeHierarchy(notes, emptyList())
+            val raw = KnowledgeHierarchy(index.nodes, index.issues)
+            for (source in ids + "outside") {
+                val expected = raw.moveTargets(source)
+                val actual = index.moveTargets(source)
+                assertEquals("graph=$code source=$source", expected.map { it.id }, actual.map { it.id })
+                actual.forEachIndexed { i, node -> assertSame(expected[i], node) }
+            }
+        }
     }
 
     @Test fun noncanonicalIndexRetainsEnumerationAndFactoryMapsAreSealed() {

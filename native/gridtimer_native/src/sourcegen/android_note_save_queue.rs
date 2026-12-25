@@ -231,17 +231,16 @@ const AUTOSAVE: &str = r####"    // Only the editor debounce uses replacement se
             return
         }
         var admittedEpoch: Long? = null
-        val completion = noteMutationController.enqueueAutosave(expectedWorkspaceKey, note.id,
+        val awaitOwnCommit = noteMutationController.enqueueEditorAutosave(expectedWorkspaceKey, note.id,
             onAcceptedEpoch = { admittedEpoch = it }) {
             // Only a surviving draft reaches SQLite. Its UI receipt belongs to
             // this exact write, including storage and workspace failures.
             val persistedNote = noteForPersistence(note, expectedWorkspaceKey)
-                ?: return@enqueueAutosave NoteSaveResult.failed(NoteSaveFailure.SERIALIZATION_FAILED)
+                ?: return@enqueueEditorAutosave NoteSaveResult.failed(NoteSaveFailure.SERIALIZATION_FAILED)
             repository.upsertNoteDurablyResult(persistedNote, expectedWorkspaceKey, reason = "document_autosave")
         }
         viewModelScope.launch {
-            val result = completion.await()
-            val saved = result.committed && currentWorkspaceKey() == expectedWorkspaceKey
+            val saved = awaitOwnCommit() && currentWorkspaceKey() == expectedWorkspaceKey
             if (saved) admittedEpoch?.let { epoch -> onDurableEpoch?.invoke(epoch) }
             onComplete(saved)
         }
@@ -518,6 +517,22 @@ pub const CONTROLLER: &str = r####"internal class NoteMutationDrainController(
         return result
     }
 
+    // Queue waiters intentionally follow a replacement. An editor's "saved"
+    // label and exit receipt, however, belong only to its own durable write.
+    // Admit synchronously to preserve barrier ordering; no extra worker or IO.
+    fun enqueueEditorAutosave(
+        workspaceKey: String,
+        noteId: String,
+        onAcceptedEpoch: ((Long) -> Unit)? = null,
+        operation: suspend () -> NoteSaveResult
+    ): suspend () -> Boolean {
+        val ownCommit = AtomicBoolean(false)
+        val shared = enqueueAutosave(workspaceKey, noteId, onAcceptedEpoch) {
+            operation().also { ownCommit.set(it.committed) }
+        }
+        return { shared.await().committed && ownCommit.get() }
+    }
+
     fun enqueueAutosave(
         workspaceKey: String,
         noteId: String,
@@ -649,6 +664,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NoteSaveQueueTest {
+    @Test fun editorReceiptsBelongOnlyToTheirOwnDurableWrite() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val controller = NoteMutationDrainController(scope) { throw it }
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            controller.enqueue { started.complete(Unit); release.await(); NoteSaveResult.committed() }
+            withTimeout(5_000L) { started.await() }
+            val events = mutableListOf<String>()
+            fun save(id: String, body: String, failWrite: Boolean = false) =
+                controller.enqueueEditorAutosave("w", id) {
+                    events.add(body)
+                    if (failWrite) NoteSaveResult.failed(NoteSaveFailure.DATABASE_WRITE_FAILED)
+                    else NoteSaveResult.committed()
+                }
+            val adjacent = save("A", "never-written-1")
+            val interleaved = save("A", "never-written-2")
+            val other = save("B", "B-body")
+            val beforeBarrier = save("A", "A-body-1")
+            val barrier = controller.enqueue { events.add("barrier"); NoteSaveResult.committed() }
+            val afterBarrier = save("A", "A-body-2")
+            val failed = save("C", "C-attempt", failWrite = true)
+            release.complete(Unit)
+            withTimeout(5_000L) {
+                assertFalse(adjacent())
+                assertFalse(interleaved())
+                assertTrue(other())
+                assertTrue(beforeBarrier())
+                assertTrue(barrier.await().committed)
+                assertTrue(afterBarrier())
+                assertFalse(failed())
+            }
+            assertEquals(listOf("B-body", "A-body-1", "barrier", "A-body-2", "C-attempt"), events)
+        } finally { release.complete(Unit); scope.cancel() }
+    }
+
     @Test fun shutdownAfterOwnerCancellationClosesOnceAndReturnsFailure() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scope.cancel()

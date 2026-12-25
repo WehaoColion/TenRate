@@ -83,7 +83,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             replace(&mut source, &old, &new)?;
             replace(&mut source,
                 "    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()",
-                &format!("{WORKSPACE_READ}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()"))?;
+                &format!("{}\n    private val snapshotReadWindow = ThreadLocal<SnapshotVerificationWindow>()", WORKSPACE_READ.replace("__SOLE_HISTORY_OWNER__", SOLE_HISTORY_OWNER).replace("__SOLE_HISTORY_COUNT__", SOLE_HISTORY_COUNT)))?;
             replace(&mut source,
                 "internal class SnapshotVerificationWindow {",
                 "internal class SnapshotVerificationWindow {\n    private var nativeHistoryReceipt: Pair<String, Any>? = null\n    private var nativeCurrentReceipt: Pair<String, Any>? = null\n\n    fun recordNativeHistory(workspace: String, stamp: Any) {\n        record(workspace, true, stamp)\n        nativeHistoryReceipt = workspace to stamp\n    }\n\n    fun recordNativeCurrent(workspace: String, stamp: Any) {\n        record(workspace, false, stamp)\n        nativeCurrentReceipt = workspace to stamp\n    }\n\n    fun hasFullHistoryReceipt(workspace: String, stamp: Any): Boolean =\n        nativeHistoryReceipt == (workspace to stamp) && covers(workspace, true, stamp)\n\n    fun hasCurrentOnlyReceipt(workspace: String, stamp: Any): Boolean =\n        nativeCurrentReceipt == (workspace to stamp) && covers(workspace, false, stamp)\n\n    fun canSkipVerifiedHistory(workspace: String, stamp: Any, acceptedCurrent: Boolean): Boolean =\n        acceptedCurrent && (hasFullHistoryReceipt(workspace, stamp) ||\n            nativeCurrentReceipt == (workspace to stamp) && covers(workspace, false, stamp))\n")?;
@@ -95,6 +95,12 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     }
     Ok(source)
 }
+
+// This is only a physical access-plan hint for the API 35+ pinned scan.
+// Read the two ends of the existing (workspace_key, encoding, id) B-tree;
+// an empty table, NULL owner or any other owner cannot select the dense path.
+const SOLE_HISTORY_OWNER: &str = "SELECT ?1 = (SELECT workspace_key FROM snapshot_history INDEXED BY history_encoding_queue ORDER BY workspace_key ASC LIMIT 1) AND ?1 = (SELECT workspace_key FROM snapshot_history INDEXED BY history_encoding_queue ORDER BY workspace_key DESC LIMIT 1)";
+const SOLE_HISTORY_COUNT: &str = "SELECT COUNT(*) FROM snapshot_history INDEXED BY history_encoding_queue";
 
 const WORKSPACE_READ: &str = r####"    // A current-only receipt must never become a save-preflight receipt.
     fun verifiedReadHasFullHistoryReceipt(workspaceKey: String): Boolean =
@@ -167,9 +173,18 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
         val database = writableDatabase
         check(database.inTransaction())
         val tables = if (currentOnly) arrayOf(CURRENT_TABLE) else arrayOf(CURRENT_TABLE, HISTORY_TABLE)
+        // A single-workspace history can be counted directly from a compact index
+        // and read in physical row-id order. This entire probe/count/scan shares
+        // the existing pinned transaction; it grants no authentication receipt.
+        val soleHistoryOwner = !currentOnly && android.os.Build.VERSION.SDK_INT >= 35 &&
+            database.rawQuery("__SOLE_HISTORY_OWNER__", arrayOf(workspaceKey)).use {
+                it.moveToFirst() && !it.isNull(0) && it.getInt(0) == 1
+            }
         val expectedRows = tables.sumOf { table ->
-            database.rawQuery("SELECT COUNT(*) FROM $table WHERE workspace_key = ?",
-                arrayOf(workspaceKey)).use { cursor ->
+            val dense = table == HISTORY_TABLE && soleHistoryOwner
+            val countSql = if (dense) "__SOLE_HISTORY_COUNT__"
+                else "SELECT COUNT(*) FROM $table WHERE workspace_key = ?"
+            database.rawQuery(countSql, if (dense) null else arrayOf(workspaceKey)).use { cursor ->
                 check(cursor.moveToFirst())
                 cursor.getLong(0)
             }
@@ -183,7 +198,7 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
         val verified = verifySnapshotPipeline(workers, expectedRows) { submit ->
             for (table in tables) {
                 if (android.os.Build.VERSION.SDK_INT >= 35) {
-                    payloadBytes += visitRawSnapshots(database, table, workspaceKey, buffers, submit, nativeNanos)
+                    payloadBytes += visitRawSnapshots(database, table, workspaceKey, soleHistoryOwner, buffers, submit, nativeNanos)
                     continue
                 }
                 // CursorWindow.getBlob(TEXT) includes the internal string terminator.
@@ -232,7 +247,7 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
 
     @androidx.annotation.RequiresApi(35)
     private fun visitRawSnapshots(
-        database: SQLiteDatabase, table: String, workspaceKey: String,
+        database: SQLiteDatabase, table: String, workspaceKey: String, soleHistoryOwner: Boolean,
         buffers: SnapshotBufferPool, submit: (() -> Boolean) -> Unit,
         nativeNanos: java.util.concurrent.atomic.AtomicLong
     ): Long {
@@ -241,12 +256,20 @@ const WORKSPACE_READ: &str = r####"    // A current-only receipt must never beco
         val identity = if (table == CURRENT_TABLE) "workspace_key" else "id"
         // Verification is an order-independent proof of EVERY matching row.
         // The separately ordered recovery candidate reader still picks newest first.
-        // The existing v5 encoding queue gives an ascending row-id walk within
-        // each encoding group, avoiding the backwards time-index walk over large
-        // legacy payload pages. It also avoids scanning any other workspace.
-        val indexedTable = if (table == HISTORY_TABLE)
-            "$HISTORY_TABLE INDEXED BY history_encoding_queue" else CURRENT_TABLE
-        val rowOrder = if (table == HISTORY_TABLE) "storage_encoding ASC, id ASC" else "workspace_key"
+        // With multiple owners retain the selective encoding-index seek. With
+        // exactly this owner use a forward table cursor instead of a secondary
+        // index lookup per payload. The SQL predicate and per-row owner check
+        // still apply in both paths, including legacy and mixed encodings.
+        val indexedTable = when {
+            table != HISTORY_TABLE -> CURRENT_TABLE
+            soleHistoryOwner -> "$HISTORY_TABLE NOT INDEXED"
+            else -> "$HISTORY_TABLE INDEXED BY history_encoding_queue"
+        }
+        val rowOrder = when {
+            table != HISTORY_TABLE -> "workspace_key"
+            soleHistoryOwner -> "id ASC"
+            else -> "storage_encoding ASC, id ASC"
+        }
         val sql = "SELECT $identity, workspace_key, schema_version, revision, item_count, $timestamp, " +
             "CAST(app_data_json AS BLOB) AS app_data_json, sha256, envelope_sha256 " +
             "FROM $indexedTable WHERE workspace_key = ? ORDER BY $rowOrder"
@@ -537,6 +560,47 @@ mod tests {
             || line.contains("USE TEMP B-TREE")), "{details:?}");
     }
 
+
+    #[test]
+    fn dense_full_verification_scan_requires_the_only_owner_in_the_same_snapshot() {
+        use rusqlite::{Connection, params};
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY,workspace_key TEXT,storage_encoding INTEGER,payload BLOB);
+            CREATE INDEX history_encoding_queue ON snapshot_history(workspace_key,storage_encoding,id)").unwrap();
+        let sole = |c: &Connection, owner: &str| {
+            c.query_row(SOLE_HISTORY_OWNER, [owner], |r| r.get::<_, Option<bool>>(0)).unwrap() == Some(true)
+        };
+        assert!(!sole(&db, "guest"));
+        let rows = |c: &Connection, from: &str, order: &str| {
+            let mut q = c.prepare(&format!("SELECT id,storage_encoding,payload FROM snapshot_history {from} WHERE workspace_key = ? ORDER BY {order}")).unwrap();
+            let it = q.query_map(["guest"], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Vec<u8>>(2)?))).unwrap();
+            it.collect::<Result<std::collections::BTreeSet<_>,_>>().unwrap()
+        };
+        let tx = db.transaction().unwrap();
+        for i in 0..257_i64 {
+            tx.execute("INSERT INTO snapshot_history VALUES(?1,'guest',?2,?3)", params![i*3,i%3,i.to_le_bytes().as_slice()]).unwrap();
+        }
+        assert!(sole(&tx, "guest")); assert!(!sole(&tx, "GUEST"));
+        let dense = rows(&tx,"NOT INDEXED","id");
+        assert_eq!(dense, rows(&tx,"INDEXED BY history_encoding_queue","storage_encoding,id"));
+        assert_eq!(tx.query_row(SOLE_HISTORY_COUNT, [], |r| r.get::<_, i64>(0)).unwrap(), dense.len() as i64);
+        for other in [Some("a"),Some("z"),None] {
+            tx.execute("INSERT INTO snapshot_history VALUES(-1,?1,0,X'EE')", [other]).unwrap();
+            assert!(!sole(&tx,"guest"));
+            assert_eq!(rows(&tx,"INDEXED BY history_encoding_queue","storage_encoding,id"), dense);
+            tx.execute("DELETE FROM snapshot_history WHERE id=-1", []).unwrap();
+        }
+        // The multitenant fallback and dense payload query retain their owner predicate;
+        // the single-owner preflight count uses SQLite's dedicated Count opcode.
+        let mut explain = tx.prepare(&format!("EXPLAIN {SOLE_HISTORY_COUNT}")).unwrap();
+        let ops = explain.query_map([], |r| r.get::<_,String>(1)).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+        assert!(ops.iter().any(|s| s == "Count") && !ops.iter().any(|s| s == "Next"), "{ops:?}");
+        assert!(WORKSPACE_READ.contains("check(database.inTransaction())"));
+        assert!(WORKSPACE_READ.contains("FROM $indexedTable WHERE workspace_key = ? ORDER BY $rowOrder"));
+        assert!(WORKSPACE_READ.contains("check(owner == workspaceKey)"));
+        assert!(WORKSPACE_READ.contains(r#"soleHistoryOwner -> "$HISTORY_TABLE NOT INDEXED""#));
+        assert!(WORKSPACE_READ.contains("table == HISTORY_TABLE && soleHistoryOwner"));
+    }
 
     #[test]
     fn bounded_buffers_and_completion_order_are_used_by_generated_android() {

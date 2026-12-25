@@ -123,7 +123,8 @@ private fun TimerReadout(
     elapsedMillis: State<Long>,
     compact: Boolean,
     style: TextStyle,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    measurer: androidx.compose.ui.text.TextMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
 ) {
     val reading = remember(elapsedMillis, compact) {
         androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
@@ -138,7 +139,6 @@ private fun TimerReadout(
     }
     val instrument = style.instrumentStyle()
     val ink = if (style.color == Color.Unspecified) androidx.compose.material3.LocalContentColor.current else style.color
-    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier) {
         val width = constraints.maxWidth
@@ -274,49 +274,65 @@ private fun TimerDial(
     val dialTick = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isRunning) 0.36f else 0.24f)
     val dialBright = MaterialTheme.colorScheme.surfaceBright
     val dialHighlight = MaterialTheme.colorScheme.topHighlight
-    Box(modifier = modifier) {
-        TimerDialFace(accent, isRunning, Modifier.matchParentSize())
-        Spacer(modifier = Modifier.matchParentSize().drawWithCache {
-            val radius = min(size.width, size.height) / 2f
-            val arcRadius = radius * 0.73f
-            val dialCenter = Offset(size.width / 2f, size.height / 2f)
-            val arcStroke = Stroke(width = radius * 0.082f, cap = StrokeCap.Round)
-            // Keep the live clock in the draw phase. A paused slot only rebuilds
-            // its geometry when its saved elapsed value or the dial size changes.
-            val pausedFraction = if (isRunning) 0f else timerDialSecondFraction(elapsedMillis.value)
-            val pausedSweep = pausedFraction * 360f
-            val pausedOrbit = if (isRunning) Offset.Zero else timerDialOrbit(dialCenter, arcRadius, pausedSweep)
-            onDrawBehind {
-                val secondFraction = if (isRunning) timerDialSecondFraction(elapsedMillis.value) else pausedFraction
-                val sweepAngle = if (isRunning) secondFraction * 360f else pausedSweep
-                val orbitCenter = if (isRunning) timerDialOrbit(dialCenter, arcRadius, sweepAngle) else pausedOrbit
-                drawArc(
-                    color = accent.copy(alpha = if (isRunning) 0.62f else 0.16f),
-                    startAngle = -90f, sweepAngle = sweepAngle, useCenter = false,
-                    topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
-                    size = Size(arcRadius * 2f, arcRadius * 2f),
-                    style = arcStroke
-                )
-                drawCircle(accent.copy(alpha = if (isRunning) 0.90f else 0.42f), radius * 0.044f, orbitCenter)
-                drawCircle(dialBright.copy(alpha = 0.82f), radius * 0.018f, orbitCenter)
-                rotate(degrees = -90f + secondFraction * 360f, pivot = center) {
-                    drawLine(if (isRunning) accent else dialTick.copy(alpha = 0.56f), center,
-                        Offset(center.x, center.y - radius * 0.50f), radius * 0.046f, StrokeCap.Round)
-                    drawLine(dialTick.copy(alpha = 0.28f), center,
-                        Offset(center.x, center.y + radius * 0.22f), radius * 0.022f, StrokeCap.Round)
-                    drawLine(dialHighlight.copy(alpha = 0.46f), Offset(center.x, center.y - radius * 0.08f),
-                        Offset(center.x, center.y - radius * 0.46f), radius * 0.012f, StrokeCap.Round)
-                }
-                drawCircle(accent.copy(alpha = 0.20f), radius * 0.17f)
-                drawCircle(dialBright.copy(alpha = 0.62f), radius * 0.11f)
-                drawCircle(if (isRunning) accent else dialTick.copy(alpha = 0.45f), radius * 0.075f)
+    // Both drawings filled the exact same Box. An empty Box has the same minimum-
+    // constraint size as a Box with only matchParentSize children. Keep the two
+    // draw caches (face then hands) but do not measure or place those children.
+    Box(modifier = TimerDialFace(accent, isRunning, modifier).drawWithCache {
+        val radius = min(size.width, size.height) / 2f
+        val arcRadius = radius * 0.73f
+        val dialCenter = Offset(size.width / 2f, size.height / 2f)
+        val arcStroke = Stroke(width = radius * 0.082f, cap = StrokeCap.Round)
+        // Keep the live clock in the draw phase. A paused slot only rebuilds
+        // its geometry when its saved elapsed value or the dial size changes.
+        val pausedFraction = if (isRunning) 0f else timerDialSecondFraction(elapsedMillis.value)
+        val pausedSweep = pausedFraction * 360f
+        val pausedOrbit = if (isRunning) Offset.Zero else timerDialOrbit(dialCenter, arcRadius, pausedSweep)
+        // Palette, state and dimensions can only change when this cache rebuilds.
+        val arcInk = accent.copy(alpha = if (isRunning) 0.62f else 0.16f)
+        val orbitInk = accent.copy(alpha = if (isRunning) 0.90f else 0.42f)
+        val orbitGlint = dialBright.copy(alpha = 0.82f)
+        val handInk = if (isRunning) accent else dialTick.copy(alpha = 0.56f)
+        val counterweightInk = dialTick.copy(alpha = 0.28f)
+        val handGlint = dialHighlight.copy(alpha = 0.46f)
+        val hubShadow = accent.copy(alpha = 0.20f)
+        val hubGlint = dialBright.copy(alpha = 0.62f)
+        val hubInk = if (isRunning) accent else dialTick.copy(alpha = 0.45f)
+        val arcOrigin = Offset(dialCenter.x - arcRadius, dialCenter.y - arcRadius)
+        val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
+        val longTip = Offset(dialCenter.x, dialCenter.y - radius * 0.50f)
+        val shortTip = Offset(dialCenter.x, dialCenter.y + radius * 0.22f)
+        val glintBase = Offset(dialCenter.x, dialCenter.y - radius * 0.08f)
+        val glintTip = Offset(dialCenter.x, dialCenter.y - radius * 0.46f)
+        onDrawBehind {
+            val secondFraction = if (isRunning) timerDialSecondFraction(elapsedMillis.value) else pausedFraction
+            val sweepAngle = if (isRunning) secondFraction * 360f else pausedSweep
+            val orbitCenter = if (isRunning) timerDialOrbit(dialCenter, arcRadius, sweepAngle) else pausedOrbit
+            drawArc(
+                color = arcInk,
+                startAngle = -90f, sweepAngle = sweepAngle, useCenter = false,
+                topLeft = arcOrigin,
+                size = arcSize,
+                style = arcStroke
+            )
+            drawCircle(orbitInk, radius * 0.044f, orbitCenter)
+            drawCircle(orbitGlint, radius * 0.018f, orbitCenter)
+            rotate(degrees = -90f + secondFraction * 360f, pivot = center) {
+                drawLine(handInk, center,
+                    longTip, radius * 0.046f, StrokeCap.Round)
+                drawLine(counterweightInk, center,
+                    shortTip, radius * 0.022f, StrokeCap.Round)
+                drawLine(handGlint, glintBase,
+                    glintTip, radius * 0.012f, StrokeCap.Round)
             }
-        })
-    }
+            drawCircle(hubShadow, radius * 0.17f)
+            drawCircle(hubGlint, radius * 0.11f)
+            drawCircle(hubInk, radius * 0.075f)
+        }
+    })
 }
 
 @Composable
-private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier) {
+private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier): Modifier {
     val colors = MaterialTheme.colorScheme
     val outer = if (isRunning) accent.copy(alpha = 0.18f) else colors.outline.copy(alpha = 0.10f)
     val tickColor = colors.onSurface.copy(alpha = if (isRunning) 0.36f else 0.24f)
@@ -326,7 +342,7 @@ private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier)
     val highlight = colors.topHighlight
     val chrome = colors.chrome
     val shadow = colors.depthShadow.copy(alpha = if (isRunning) 0.16f else 0.10f)
-    Spacer(modifier = modifier.drawWithCache {
+    return modifier.drawWithCache {
         val radius = size.minDimension / 2f
         val center = Offset(size.width / 2f, size.height / 2f)
         val bezel = Brush.radialGradient(
@@ -345,17 +361,22 @@ private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier)
         val outerRingStroke = Stroke(radius * 0.11f)
         val innerRimStroke = Stroke(radius * 0.012f)
         val minuteRingStroke = Stroke(radius * 0.07f)
+        val rimGlint = highlight.copy(alpha = 0.32f)
+        val faceSurface = surface.copy(alpha = 0.98f)
+        val faceInner = inner.copy(alpha = 0.92f)
+        val rimShade = shadow.copy(alpha = 0.16f)
+        val minuteTrack = tickColor.copy(alpha = 0.08f)
         onDrawBehind {
             drawCircle(bezel, radius * 0.94f)
-            drawCircle(highlight.copy(alpha = 0.32f), radius * 0.94f, style = bezelRimStroke)
+            drawCircle(rimGlint, radius * 0.94f, style = bezelRimStroke)
             drawCircle(outer, radius * 0.82f, style = outerRingStroke)
-            drawCircle(surface.copy(alpha = 0.98f), radius * 0.62f)
-            drawCircle(inner.copy(alpha = 0.92f), radius * 0.62f * 0.82f)
-            drawCircle(shadow.copy(alpha = 0.16f), radius * 0.62f, style = innerRimStroke)
+            drawCircle(faceSurface, radius * 0.62f)
+            drawCircle(faceInner, radius * 0.62f * 0.82f)
+            drawCircle(rimShade, radius * 0.62f, style = innerRimStroke)
             tickGeometry?.draw(this, tickColors, strokes)
-            drawCircle(tickColor.copy(alpha = 0.08f), radius * 0.73f, style = minuteRingStroke)
+            drawCircle(minuteTrack, radius * 0.73f, style = minuteRingStroke)
         }
-    })
+    }
 }
 
 "####;
@@ -430,6 +451,91 @@ mod tests {
         assert!(build.contains("text = androidx.compose.ui.text.AnnotatedString(reading.value)"));
         assert!(build.contains("style = layout.layoutInput.style, softWrap = false, maxLines = 1"));
         assert_eq!(draw.split_once('}').unwrap().0.trim(), "drawText(live, color = ink)");
+    }
+
+    #[test]
+    fn board_tiles_share_a_bounded_measurer_and_keep_their_clock_and_geometry() {
+        let base = crate::kotlin_sources::SOURCES.iter()
+            .find(|s| s.path.ends_with("/GridTimerScreen.kt")).unwrap();
+        let previous = crate::android_performance_override::render(base.path, base.contents).unwrap();
+        let screen = render(base.path, &previous).unwrap();
+        assert_eq!(screen.matches("val tileTextMeasurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 16)").count(), 1);
+        assert_eq!(screen.matches("textMeasurer = tileTextMeasurer,").count(), 2); // cell and drag overlay
+        assert_eq!(screen.matches("textMeasurer = textMeasurer,").count(), 2); // narrow and wide layouts
+        assert_eq!(screen.matches("measurer = textMeasurer,").count(), 1);
+        let icon = screen.split_once("internal fun BalancedIcon(").unwrap().1
+            .split_once("private fun opticalIconScale(").unwrap().0;
+        for token in ["modifier.size(size)", "Modifier.fillMaxSize(0.88f)", "opticalScale == 1f -> Modifier",
+            "contentDescription != null -> Modifier.graphicsLayer", "scaleX = opticalScale", "scaleY = opticalScale",
+            "scale(opticalScale, pivot = center) { this@drawWithContent.drawContent() }",
+            "contentDescription = contentDescription", "imageVector = imageVector", "tint = tint"] {
+            assert!(icon.contains(token), "{token}");
+        }
+        assert_eq!(icon.matches("graphicsLayer").count(), 1);
+    }
+
+    #[test]
+    fn dial_draws_both_cached_passes_on_one_empty_box_in_painter_order() {
+        let (_, component) = TIMER_DIAL.split_once("private fun TimerDial(\n").unwrap();
+        let (hands, face) = component.split_once("private fun TimerDialFace(").unwrap();
+        // Empty Box and the old Box containing only matchParentSize children both
+        // occupy the incoming minimum width and height. Caller layout modifiers
+        // are outermost; the face must draw its content (the hands) afterwards.
+        assert_eq!(hands.matches("Box(modifier = ").count(), 1);
+        assert!(hands.contains("Box(modifier = TimerDialFace(accent, isRunning, modifier).drawWithCache {"));
+        assert!(hands.trim_end().ends_with("@Composable"));
+        assert!(hands.contains("\n    })\n}"));
+        assert!(!hands.contains("Modifier.matchParentSize()") && !hands.contains("Spacer("));
+        assert!(face.contains("modifier: Modifier): Modifier {"));
+        assert!(face.contains("return modifier.drawWithCache {"));
+        for pass in [hands, face] {
+            assert_eq!(pass.matches(".drawWithCache {").count(), 1);
+            assert_eq!(pass.matches("onDrawBehind {").count(), 1);
+            assert!(!pass.contains("graphicsLayer") && !pass.contains("drawWithContent"));
+        }
+    }
+
+
+    #[test]
+    fn dial_redraw_reuses_exact_palette_and_local_hand_endpoints() {
+        let (_, component) = TIMER_DIAL.split_once("private fun TimerDial(\n").unwrap();
+        let (hands, face) = component.split_once("private fun TimerDialFace(").unwrap();
+        let (hand_cache, hand_draw) = hands.split_once("onDrawBehind {").unwrap();
+        let (face_cache, face_draw) = face.split_once("onDrawBehind {").unwrap();
+        for (cache, draw, bindings) in [
+            (hand_cache, hand_draw, &[
+                ("arcInk", "accent.copy(alpha = if (isRunning) 0.62f else 0.16f)"),
+                ("orbitInk", "accent.copy(alpha = if (isRunning) 0.90f else 0.42f)"),
+                ("orbitGlint", "dialBright.copy(alpha = 0.82f)"),
+                ("handInk", "if (isRunning) accent else dialTick.copy(alpha = 0.56f)"),
+                ("counterweightInk", "dialTick.copy(alpha = 0.28f)"),
+                ("handGlint", "dialHighlight.copy(alpha = 0.46f)"),
+                ("hubShadow", "accent.copy(alpha = 0.20f)"),
+                ("hubGlint", "dialBright.copy(alpha = 0.62f)"),
+                ("hubInk", "if (isRunning) accent else dialTick.copy(alpha = 0.45f)"),
+                ("arcOrigin", "Offset(dialCenter.x - arcRadius, dialCenter.y - arcRadius)"),
+                ("arcSize", "Size(arcRadius * 2f, arcRadius * 2f)"),
+                ("longTip", "Offset(dialCenter.x, dialCenter.y - radius * 0.50f)"),
+                ("shortTip", "Offset(dialCenter.x, dialCenter.y + radius * 0.22f)"),
+                ("glintBase", "Offset(dialCenter.x, dialCenter.y - radius * 0.08f)"),
+                ("glintTip", "Offset(dialCenter.x, dialCenter.y - radius * 0.46f)"),
+            ][..]),
+            (face_cache, face_draw, &[
+                ("rimGlint", "highlight.copy(alpha = 0.32f)"),
+                ("faceSurface", "surface.copy(alpha = 0.98f)"),
+                ("faceInner", "inner.copy(alpha = 0.92f)"),
+                ("rimShade", "shadow.copy(alpha = 0.16f)"),
+                ("minuteTrack", "tickColor.copy(alpha = 0.08f)"),
+            ][..]),
+        ] {
+            assert!(!draw.contains(".copy(alpha"));
+            for (name, value) in bindings {
+                assert!(cache.contains(&format!("val {name} = {value}")), "{name} palette or geometry");
+                assert_eq!(draw.matches(name).count(), 1, "{name} should be consumed once");
+            }
+        }
+        assert!(hand_draw.contains("if (isRunning) timerDialSecondFraction(elapsedMillis.value)"));
+        assert!(hand_draw.contains("rotate(degrees = -90f + secondFraction * 360f, pivot = center)"));
     }
 
     #[test]
