@@ -223,6 +223,18 @@ pub fn seal(
     supported: i32,
     key: &[u8],
 ) -> Option<String> {
+    seal_at_level(raw, prefix, expected, envelope, supported, key, Compression::fast())
+}
+
+fn seal_at_level(
+    raw: &[u8],
+    prefix: &str,
+    expected: &str,
+    envelope: &str,
+    supported: i32,
+    key: &[u8],
+    level: Compression,
+) -> Option<String> {
     if key.len() != 32
         || raw.is_empty()
         || raw.len() > MAX_RAW
@@ -244,7 +256,7 @@ pub fn seal(
     bytes.extend_from_slice(prefix.as_bytes());
     bytes.extend_from_slice(expected.as_bytes());
     bytes.extend_from_slice(envelope.as_bytes());
-    let mut encoder = ZlibEncoder::new(bytes, Compression::fast());
+    let mut encoder = ZlibEncoder::new(bytes, level);
     encoder.write_all(raw).ok()?;
     let mut bytes = encoder.finish().ok()?;
     let payload_len = bytes.len() - payload_start;
@@ -336,6 +348,26 @@ fn seal_for_storage(
     seal(raw, prefix, expected, envelope, supported, key).filter(|packed| packed.len() < raw.len())
 }
 
+// Explicit storage maintenance only. Refuse oversized, unsealed, mismatched,
+// or already densely encoded rows rather than spending CPU on the save path.
+fn repack_for_maintenance(stored: &str, prefix: &str, expected: &str, envelope: &str,
+    supported: i32, key: &[u8]) -> Option<String> {
+    if !(2048..=256 * 1024).contains(&stored.len()) || !valid_digest(envelope) { return None; }
+    let old = Packed::parse(stored.as_bytes())?;
+    if old.raw_len > 256 * 1024 || old.sealed_supported > supported
+        || !old.matches_row(prefix, expected, envelope) || !old.authenticated(key) { return None; }
+    // RFC 1950 FLEVEL is solely a skip hint on an authenticated frame.
+    // It must never authorize reading or rewriting content.
+    if old.bytes().get(old.envelope_end..old.payload_end)?.get(1)? >> 6 >= 2 { return None; }
+    let raw = old.decode_verified(supported)?;
+    let packed = seal_at_level(raw.as_bytes(), prefix, expected, envelope,
+        old.sealed_supported, key, Compression::default())?;
+    // No replacement unless the actual ASCII frame (marker, metadata, tag and
+    // Base64 included) saves at least 1 KiB and one eighth of its old size.
+    let saving = stored.len().checked_sub(packed.len())?;
+    (saving >= 1024 && saving >= stored.len().div_ceil(8)).then_some(packed)
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_nativeSeal(
     mut env: JNIEnv,
@@ -355,6 +387,40 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
         let key = env.convert_byte_array(&key).ok()?;
         let packed = seal_for_storage(
             raw.as_bytes(),
+            &prefix,
+            &expected,
+            &envelope,
+            supported,
+            &key,
+        )?;
+        env.new_string(packed).ok().map(JString::into_raw)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null_mut());
+    clear_jni_exception(&mut env);
+    result
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_nativeRepackHistory(
+    mut env: JNIEnv,
+    _class: JClass,
+    stored: JString,
+    prefix: JString,
+    expected: JString,
+    envelope: JString,
+    supported: i32,
+    key: JByteArray,
+) -> jstring {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let stored = env.get_string(&stored).map(String::from).ok()?;
+        let prefix = env.get_string(&prefix).map(String::from).ok()?;
+        let expected = env.get_string(&expected).map(String::from).ok()?;
+        let envelope = env.get_string(&envelope).map(String::from).ok()?;
+        let key = env.convert_byte_array(&key).ok()?;
+        let packed = repack_for_maintenance(
+            &stored,
             &prefix,
             &expected,
             &envelope,
@@ -461,6 +527,93 @@ mod tests {
         let (prefix, expected, envelope) = metadata(raw, 15);
         let packed = seal(raw, &prefix, &expected, &envelope, 15, &KEY).unwrap();
         (packed, prefix, expected, envelope)
+    }
+
+    // A synthetic, highly repetitive note. Exercise the *existing* chunk cost
+    // gate: otherwise a codec-only saving need never reach the Android adapter.
+    fn manual_fixture() -> String {
+        let common = (0..9).map(|i| format!("{i:03}-{:x}:", (i * 3 + 17) % 31)).collect::<String>();
+        format!(r#"{{"schemaVersion":15,"notes":[{{"id":"n1","title":"复盘","text":"{}"}}]}}"#,
+            vec![common.as_str(); 3703].join(" / "))
+    }
+
+    #[test]
+    fn manual_repacking_uses_existing_format_and_preserves_security_and_limits() {
+        let raw = manual_fixture();
+        let (stored, prefix, expected, envelope) = fixture(raw.as_bytes());
+        let candidate = |s: &str,p: &str,e: &str,f: &str,key: &[u8]| repack_for_maintenance(s,p,e,f,15,key);
+        let compact = candidate(&stored, &prefix,&expected,&envelope,&KEY).unwrap();
+        let chunk_plan = crate::android_history_chunks::authenticated_chunk_plan(
+            raw.as_bytes(), &prefix, &expected, &envelope, 15).unwrap();
+        assert!(stored.len() <= chunk_plan.len()+128, "existing chunk representation must be rejected");
+        assert!(stored.len() >= compact.len() + 1024 && compact.len() * 8 <= stored.len() * 7);
+        assert!(verify(compact.as_bytes(), &prefix, &expected, &envelope, 15, &KEY));
+        assert_eq!(decode(&compact, &[], 15).as_deref(), Some(raw.as_str()));
+        assert!(candidate(&compact,&prefix,&expected,&envelope,&KEY).is_none());
+        assert!(candidate(&stored,&prefix.replace("owner","other"),&expected,&envelope,&KEY).is_none());
+        assert!(candidate(&stored,&prefix,&expected,&"0".repeat(64),&KEY).is_none());
+        assert!(candidate(&stored,&prefix,&expected,&envelope,&[15;32]).is_none());
+        assert!(candidate(&stored,&prefix,&expected,"",&KEY).is_none());
+        assert!(repack_for_maintenance(&stored,&prefix,&expected,&envelope,14,&KEY).is_none());
+        let tiny = fixture(br#"{"schemaVersion":15,"notes":[]}"#);
+        assert!(candidate(&tiny.0,&tiny.1,&tiny.2,&tiny.3,&KEY).is_none());
+        let mut bytes = Packed::parse(stored.as_bytes()).unwrap().bytes().to_vec();
+        *bytes.last_mut().unwrap() ^= 1;
+        assert!(candidate(&encoded(&bytes),&prefix,&expected,&envelope,&KEY).is_none());
+        let too_large = format!(r#"{{"schemaVersion":15,"padding":"{}"}}"#,raw.repeat(2).replace('"',"x"));
+        let (s,p,e,f) = fixture(too_large.as_bytes());
+        assert!(candidate(&s,&p,&e,&f,&KEY).is_none());
+    }
+
+    #[test]
+    fn maintenance_sqlite_keeps_every_version_and_rolls_back_before_commit() {
+        use rusqlite::{params, Connection};
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA page_size=4096; CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY, workspace_key TEXT NOT NULL, sha256 TEXT, envelope_sha256 TEXT, storage_encoding INTEGER, app_data_json TEXT);CREATE TABLE current_snapshot(payload BLOB);INSERT INTO current_snapshot VALUES(X'010203');CREATE TABLE attachments(payload BLOB);INSERT INTO attachments VALUES(X'FF0011');").unwrap();
+        let raw = manual_fixture();
+        let digest = hex(ring::digest::digest(&SHA256,raw.as_bytes()).as_ref());
+        let mut rows=Vec::new();
+        for id in 1..=32 {
+            let owner=if id%2==0 {"owner-a"} else {"owner-b"};
+            let p=format!("gridtimer-snapshot-envelope-v1\0snapshot_history\0{id}\0{owner}\x0015\x007\x002\x0099\0");
+            let f=hex(ring::digest::digest(&SHA256,&[p.as_bytes(),raw.as_bytes()].concat()).as_ref());
+            let old=seal(raw.as_bytes(),&p,&digest,&f,15,&KEY).unwrap();
+            db.execute("INSERT INTO snapshot_history VALUES(?1,?2,?3,?4,1,?5)",params![id,owner,digest,f,old]).unwrap();
+            rows.push((id,owner,p,f,old));
+        }
+        db.execute_batch("VACUUM").unwrap();
+        let pages=|c:&Connection| c.query_row("PRAGMA page_count",[],|r|r.get::<_,i64>(0)).unwrap();
+        let before=pages(&db);
+        let start=std::time::Instant::now();
+        let mut old_bytes=0;
+        let mut new_bytes=0;
+        const UPDATE:&str="UPDATE snapshot_history SET app_data_json=?1 WHERE id=?2 AND workspace_key=?3 AND storage_encoding=1 AND sha256=?4 AND envelope_sha256=?5 AND app_data_json=?6";
+        for (id,owner,p,f,old) in &rows {
+            let new=repack_for_maintenance(old,p,&digest,f,15,&KEY).unwrap();
+            old_bytes+=old.len(); new_bytes+=new.len();
+            if *id==1 {
+                let tx=db.transaction().unwrap();
+                assert_eq!(tx.execute(UPDATE,params![new,id,"other",digest,f,old]).unwrap(),0);
+                assert_eq!(tx.execute(UPDATE,params![new,id,owner,digest,f,old]).unwrap(),1);
+                tx.rollback().unwrap();
+            }
+            let tx=db.transaction().unwrap();
+            assert_eq!(tx.execute(UPDATE,params![new,id,owner,digest,f,old]).unwrap(),1);
+            let data=tx.query_row("SELECT app_data_json FROM snapshot_history WHERE id=?1 AND workspace_key=?2",
+                params![id,owner],|r|r.get::<_,String>(0)).unwrap();
+            assert_eq!(new,data);
+            assert_eq!(decode(&data,&[],15).as_deref(),Some(raw.as_str()));
+            tx.commit().unwrap();
+        }
+        let elapsed=start.elapsed();
+        db.execute_batch("VACUUM").unwrap();
+        let after=pages(&db);
+        assert!(after<before);
+        assert_eq!(db.query_row("SELECT count(*) FROM snapshot_history",[],|r|r.get::<_,i64>(0)).unwrap(),32);
+        assert_eq!(db.query_row("SELECT hex(payload) FROM current_snapshot",[],|r|r.get::<_,String>(0)).unwrap(),"010203");
+        assert_eq!(db.query_row("SELECT hex(payload) FROM attachments",[],|r|r.get::<_,String>(0)).unwrap(),"FF0011");
+        assert_eq!(db.query_row("PRAGMA integrity_check",[],|r|r.get::<_,String>(0)).unwrap(),"ok");
+        println!("manual packed rows=32 raw per row={} total frame bytes {old_bytes}->{new_bytes}, compacted DB pages {before}->{after}, rewrite + readback {elapsed:?}",raw.len());
     }
 
     #[test]

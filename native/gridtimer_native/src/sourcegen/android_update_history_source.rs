@@ -217,6 +217,23 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.137",
+        updatedAt = "",
+        summary = "改善计时和知识目录绘制，修复真实升级与长文验收阻塞",
+        sections = listOf(
+            AndroidUpdateSection("优化", listOf(
+                "计时表盘减少布局节点，保留独立表盘与指针的绘制缓存及绘制顺序。",
+                "知识目录复用不变标题和子项统计的排版结果，保持原有动效及隐私边界。",
+                "手动存储整理新增有界的已封装历史重压缩，原文、签封及读回一致才提交。"
+            )),
+            AndroidUpdateSection("验收", listOf(
+                "安卓 16 旧版图库识别必须同时核对系统选择器、缩略图和合成样本原始字节。",
+                "长文验收在系统分享窗口准确退出并回到应用后进行，不跳过真实编辑。",
+                "正式发布进一步核对旧版覆盖升级两次冷开回执及同提交 Windows 安装包。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.136",
         updatedAt = "",
         summary = "修复保存回执、降低存储与绘制开销，校正旧正式版升级验收",

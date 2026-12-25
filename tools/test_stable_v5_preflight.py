@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 import android_stable_v5_ui_fixture as f
 import stable_v5_preflight as diag
 from test_stable_v5_fixture_actions import ViewportTests, RootReadinessTests
+from test_stable_v5_picker_witness import PickerWitnessTests
 
 XML=b'<hierarchy rotation="0"><node package="com.android.photopicker" resource-id="x:id/icon_thumbnail" class="Image" bounds="[0,1][21,24]" text="secret" content-desc="private"/></hierarchy>'
 def proc(o=b"",e=b"",rc=0):
@@ -72,7 +73,7 @@ class Receipts(unittest.TestCase):
             n=ET.fromstring(ET.tostring(node)); n.set(attr,value)
             self.assertFalse(f.thumbnail(n))
     def test_ambiguity_never_taps(self):
-        with patch.object(f,"hit"),patch.object(f,"wait_nodes",return_value=[1,2]),patch.object(f,"tap") as t:
+        with patch.object(f,"hit"),patch.object(f,"tree",return_value=[ET.fromstring(XML)[0],ET.fromstring(XML)[0]]),patch.object(f,"tap") as t:
             with self.assertRaisesRegex(ValueError,"exactly one"): f.choose(f.LIVE)
             t.assert_not_called()
     def test_shape_omits_text_and_desc(self):

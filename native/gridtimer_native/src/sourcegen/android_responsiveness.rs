@@ -274,49 +274,49 @@ private fun TimerDial(
     val dialTick = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isRunning) 0.36f else 0.24f)
     val dialBright = MaterialTheme.colorScheme.surfaceBright
     val dialHighlight = MaterialTheme.colorScheme.topHighlight
-    Box(modifier = modifier) {
-        TimerDialFace(accent, isRunning, Modifier.matchParentSize())
-        Spacer(modifier = Modifier.matchParentSize().drawWithCache {
-            val radius = min(size.width, size.height) / 2f
-            val arcRadius = radius * 0.73f
-            val dialCenter = Offset(size.width / 2f, size.height / 2f)
-            val arcStroke = Stroke(width = radius * 0.082f, cap = StrokeCap.Round)
-            // Keep the live clock in the draw phase. A paused slot only rebuilds
-            // its geometry when its saved elapsed value or the dial size changes.
-            val pausedFraction = if (isRunning) 0f else timerDialSecondFraction(elapsedMillis.value)
-            val pausedSweep = pausedFraction * 360f
-            val pausedOrbit = if (isRunning) Offset.Zero else timerDialOrbit(dialCenter, arcRadius, pausedSweep)
-            onDrawBehind {
-                val secondFraction = if (isRunning) timerDialSecondFraction(elapsedMillis.value) else pausedFraction
-                val sweepAngle = if (isRunning) secondFraction * 360f else pausedSweep
-                val orbitCenter = if (isRunning) timerDialOrbit(dialCenter, arcRadius, sweepAngle) else pausedOrbit
-                drawArc(
-                    color = accent.copy(alpha = if (isRunning) 0.62f else 0.16f),
-                    startAngle = -90f, sweepAngle = sweepAngle, useCenter = false,
-                    topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
-                    size = Size(arcRadius * 2f, arcRadius * 2f),
-                    style = arcStroke
-                )
-                drawCircle(accent.copy(alpha = if (isRunning) 0.90f else 0.42f), radius * 0.044f, orbitCenter)
-                drawCircle(dialBright.copy(alpha = 0.82f), radius * 0.018f, orbitCenter)
-                rotate(degrees = -90f + secondFraction * 360f, pivot = center) {
-                    drawLine(if (isRunning) accent else dialTick.copy(alpha = 0.56f), center,
-                        Offset(center.x, center.y - radius * 0.50f), radius * 0.046f, StrokeCap.Round)
-                    drawLine(dialTick.copy(alpha = 0.28f), center,
-                        Offset(center.x, center.y + radius * 0.22f), radius * 0.022f, StrokeCap.Round)
-                    drawLine(dialHighlight.copy(alpha = 0.46f), Offset(center.x, center.y - radius * 0.08f),
-                        Offset(center.x, center.y - radius * 0.46f), radius * 0.012f, StrokeCap.Round)
-                }
-                drawCircle(accent.copy(alpha = 0.20f), radius * 0.17f)
-                drawCircle(dialBright.copy(alpha = 0.62f), radius * 0.11f)
-                drawCircle(if (isRunning) accent else dialTick.copy(alpha = 0.45f), radius * 0.075f)
+    // Both drawings filled the exact same Box. An empty Box has the same minimum-
+    // constraint size as a Box with only matchParentSize children. Keep the two
+    // draw caches (face then hands) but do not measure or place those children.
+    Box(modifier = TimerDialFace(accent, isRunning, modifier).drawWithCache {
+        val radius = min(size.width, size.height) / 2f
+        val arcRadius = radius * 0.73f
+        val dialCenter = Offset(size.width / 2f, size.height / 2f)
+        val arcStroke = Stroke(width = radius * 0.082f, cap = StrokeCap.Round)
+        // Keep the live clock in the draw phase. A paused slot only rebuilds
+        // its geometry when its saved elapsed value or the dial size changes.
+        val pausedFraction = if (isRunning) 0f else timerDialSecondFraction(elapsedMillis.value)
+        val pausedSweep = pausedFraction * 360f
+        val pausedOrbit = if (isRunning) Offset.Zero else timerDialOrbit(dialCenter, arcRadius, pausedSweep)
+        onDrawBehind {
+            val secondFraction = if (isRunning) timerDialSecondFraction(elapsedMillis.value) else pausedFraction
+            val sweepAngle = if (isRunning) secondFraction * 360f else pausedSweep
+            val orbitCenter = if (isRunning) timerDialOrbit(dialCenter, arcRadius, sweepAngle) else pausedOrbit
+            drawArc(
+                color = accent.copy(alpha = if (isRunning) 0.62f else 0.16f),
+                startAngle = -90f, sweepAngle = sweepAngle, useCenter = false,
+                topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
+                size = Size(arcRadius * 2f, arcRadius * 2f),
+                style = arcStroke
+            )
+            drawCircle(accent.copy(alpha = if (isRunning) 0.90f else 0.42f), radius * 0.044f, orbitCenter)
+            drawCircle(dialBright.copy(alpha = 0.82f), radius * 0.018f, orbitCenter)
+            rotate(degrees = -90f + secondFraction * 360f, pivot = center) {
+                drawLine(if (isRunning) accent else dialTick.copy(alpha = 0.56f), center,
+                    Offset(center.x, center.y - radius * 0.50f), radius * 0.046f, StrokeCap.Round)
+                drawLine(dialTick.copy(alpha = 0.28f), center,
+                    Offset(center.x, center.y + radius * 0.22f), radius * 0.022f, StrokeCap.Round)
+                drawLine(dialHighlight.copy(alpha = 0.46f), Offset(center.x, center.y - radius * 0.08f),
+                    Offset(center.x, center.y - radius * 0.46f), radius * 0.012f, StrokeCap.Round)
             }
-        })
-    }
+            drawCircle(accent.copy(alpha = 0.20f), radius * 0.17f)
+            drawCircle(dialBright.copy(alpha = 0.62f), radius * 0.11f)
+            drawCircle(if (isRunning) accent else dialTick.copy(alpha = 0.45f), radius * 0.075f)
+        }
+    })
 }
 
 @Composable
-private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier) {
+private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier): Modifier {
     val colors = MaterialTheme.colorScheme
     val outer = if (isRunning) accent.copy(alpha = 0.18f) else colors.outline.copy(alpha = 0.10f)
     val tickColor = colors.onSurface.copy(alpha = if (isRunning) 0.36f else 0.24f)
@@ -326,7 +326,7 @@ private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier)
     val highlight = colors.topHighlight
     val chrome = colors.chrome
     val shadow = colors.depthShadow.copy(alpha = if (isRunning) 0.16f else 0.10f)
-    Spacer(modifier = modifier.drawWithCache {
+    return modifier.drawWithCache {
         val radius = size.minDimension / 2f
         val center = Offset(size.width / 2f, size.height / 2f)
         val bezel = Brush.radialGradient(
@@ -355,7 +355,7 @@ private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier)
             tickGeometry?.draw(this, tickColors, strokes)
             drawCircle(tickColor.copy(alpha = 0.08f), radius * 0.73f, style = minuteRingStroke)
         }
-    })
+    }
 }
 
 "####;
@@ -451,6 +451,27 @@ mod tests {
             assert!(icon.contains(token), "{token}");
         }
         assert_eq!(icon.matches("graphicsLayer").count(), 1);
+    }
+
+    #[test]
+    fn dial_draws_both_cached_passes_on_one_empty_box_in_painter_order() {
+        let (_, component) = TIMER_DIAL.split_once("private fun TimerDial(\n").unwrap();
+        let (hands, face) = component.split_once("private fun TimerDialFace(").unwrap();
+        // Empty Box and the old Box containing only matchParentSize children both
+        // occupy the incoming minimum width and height. Caller layout modifiers
+        // are outermost; the face must draw its content (the hands) afterwards.
+        assert_eq!(hands.matches("Box(modifier = ").count(), 1);
+        assert!(hands.contains("Box(modifier = TimerDialFace(accent, isRunning, modifier).drawWithCache {"));
+        assert!(hands.trim_end().ends_with("@Composable"));
+        assert!(hands.contains("\n    })\n}"));
+        assert!(!hands.contains("Modifier.matchParentSize()") && !hands.contains("Spacer("));
+        assert!(face.contains("modifier: Modifier): Modifier {"));
+        assert!(face.contains("return modifier.drawWithCache {"));
+        for pass in [hands, face] {
+            assert_eq!(pass.matches(".drawWithCache {").count(), 1);
+            assert_eq!(pass.matches("onDrawBehind {").count(), 1);
+            assert!(!pass.contains("graphicsLayer") && !pass.contains("drawWithContent"));
+        }
     }
 
     #[test]

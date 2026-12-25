@@ -85,7 +85,7 @@ class Observer:
         if failure:self.failure_started=True
         ui.guard()
         ph={ui.PAST:"historical",ui.LIVE:"live","fixture":"fixture"}[phase]
-        assert event in ("thumbnail-found","thumbnail-failure","failure") or (ph=="fixture" and specific)
+        assert event in (*ui.witness.FOUND,"thumbnail-failure","failure") or (ph=="fixture" and specific)
         stem=ph+"-"+event
         report={"phase":ph,"event":event,"api":ui.sh("getprop","ro.build.version.sdk"),
                 "old_sha256":ui.OLD,"source":os.environ["GITHUB_SHA"],
@@ -98,10 +98,17 @@ class Observer:
             root=ui.fresh_root()
             # A parsed snapshot of this fresh UI only. Keep text/screen on the scratch runner.
             (self.raw/(stem+".xml")).write_bytes(ET.tostring(root,encoding="utf-8"))
-            return {"shape":public_shape(root),
+            info={"shape":public_shape(root),
                     "fixture_markers":ui.viewport.marker_ids(root,ui.PKG),
                     "picker_semantics":picker_semantics(root),
                     "visible_exact_thumbnails":sum(bool(ui.rect(x) and ui.thumbnail(x)) for x in root.iter("node"))}
+            if report["api"]=="36" and ph in ("historical","live"):
+                nodes=list(root.iter("node"))
+                pkg=ui.witness.package(nodes)
+                if pkg and any(f.split("/",1)[0]==pkg for f in report.get("focus",[])):
+                    info["visible_witness_color_tiles"]=len(ui.witness.color_tiles(
+                        nodes,binary_adb("exec-out","screencap"),pkg,int(ph=="live")))
+            return info
         g=record(report,"screen",screen)
         g=record(report,"focus",focus) and g
         g=record(report,"hierarchy",hierarchy) and g
@@ -110,8 +117,9 @@ class Observer:
             report["expected_image_sha256"]=expected
             g=record(report,"index",lambda: image_index(expected)) and g
             index=report.get("index",[])
-            self.good[ph]=(g and bool(report.get("focus")) and event=="thumbnail-found" and
-                           report["hierarchy"]["visible_exact_thumbnails"]==1 and
+            self.good[ph]=(g and bool(report.get("focus")) and ((event=="thumbnail-found" and
+                           report["hierarchy"]["visible_exact_thumbnails"]==1) or
+                           (event=="color-thumbnail-found" and report["hierarchy"].get("visible_witness_color_tiles")==1)) and
                            len(index)==1 and index[0].get("matches_expected") is True and index[0].get("mime")=="image/png")
         (self.out/(stem+".json")).write_text(json.dumps(report,sort_keys=True,indent=2)+"\n")
         if failure:print("old_v5_first_failure_receipt="+json.dumps(report,sort_keys=True,separators=(",",":")),flush=True)
@@ -133,7 +141,7 @@ def main():
     try:
         # In the scored run observe only a failure, never insert capture latency in
         # the actions or evidence for a passing seed.
-        ui.seed(d,(lambda phase,event: None if event=="thumbnail-found" else observer(phase,event)) if scored else observer)
+        ui.seed(d,(lambda phase,event: None if event in ui.witness.FOUND else observer(phase,event)) if scored else observer)
     except Exception:
         # Best-effort evidence for a failure before the picker, too. Never convert failure to success.
         try: observer("fixture","failure")

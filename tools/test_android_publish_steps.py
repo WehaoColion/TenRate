@@ -84,6 +84,29 @@ class PublishStepTests(unittest.TestCase):
         self.assertIn('Verify Windows checkout ' + SHA, win['Desktop build and regression'])
         self.check(win, self.fixture(win))
 
+
+    def test_windows_installer_job_must_succeed_on_this_run_attempt_and_sha(self):
+        required = self.ns['windows_scoring_steps'](SHA)
+        name = 'Package Windows 1.1.0.20 preview installer'
+        steps = ('Verify Windows checkout ' + SHA, 'Compile release Windows client',
+                 'Build isolated preview setup and portable ZIP', 'Upload Windows preview installers')
+        self.assertEqual(required.get(name),steps)
+        wf = (ROOT / '.github/workflows/windows-parity.yml').read_text()
+        for label in (name,*steps[1:]):
+            self.assertIn('name: ' + label,wf)
+        for mode in ('absent','duplicate','skipped','wrong_run','wrong_attempt','wrong_sha'):
+            page = self.fixture(required)
+            row, = [r for r in page['jobs'] if r['name'] == name]
+            if mode == 'absent': page['jobs'].remove(row)
+            elif mode == 'duplicate': page['jobs'].append(row.copy())
+            elif mode == 'skipped': row['conclusion'] = 'skipped'
+            elif mode == 'wrong_run': row['run_id'] += 1
+            elif mode == 'wrong_attempt': row['run_attempt'] += 1
+            else: row['head_sha'] = 'b'*40
+            page['total_count'] = len(page['jobs'])
+            with self.subTest(mode=mode), self.assertRaises(SystemExit):
+                self.check(required,page)
+
     def test_each_scoring_step_required(self):
         for required in (self.required, self.ns['windows_scoring_steps'](SHA)):
             baseline = self.fixture(required)
@@ -124,6 +147,78 @@ class PublishStepTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.check(self.required, page)
 
+
+
+
+class StableReceiptReportTests(unittest.TestCase):
+    # Normalized from the actual .136 API35 old-release UI/overwrite/two-open run.
+    template = """stable_v5_step_completed=install-old api={api} candidate_sha={apk}
+stable_v5_data_checkpoint=before source_schema=7 successor_schema=7 history_rows=9 exact_current=true exact_history=true live_media_sha={live} exclusive_media_sha={history}
+stable_v5_step_completed=baseline api={api} candidate_sha={apk}
+stable_v5_data_checkpoint=before source_schema=7 successor_schema=7 history_rows=9 exact_current=true exact_history=true live_media_sha={live} exclusive_media_sha={history}
+stable_v5_data_checkpoint=installed source_schema=7 successor_schema=7 history_rows=9 exact_current=true exact_history=true live_media_sha={live} exclusive_media_sha={history}
+stable_v5_step_completed=upgrade api={api} candidate_sha={apk}
+stable_v5_note_home=verified candidate_sha={apk} same_process=true
+stable_v5_data_checkpoint=opened source_schema=7 successor_schema=11 history_rows=9 exact_current=true exact_history=true live_media_sha={live} exclusive_media_sha={history}
+stable_v5_step_completed=open-check api={api} candidate_sha={apk}
+stable_v5_note_home=verified candidate_sha={apk} same_process=true
+stable_v5_data_checkpoint=opened source_schema=7 successor_schema=11 history_rows=9 exact_current=true exact_history=true live_media_sha={live} exclusive_media_sha={history}
+stable_v5_step_completed=open-check api={api} candidate_sha={apk}"""
+    apk, live, history = "a"*64, "b"*64, "c"*64
+
+    def setUp(self):
+        import runpy
+        self.validate = runpy.run_path(str(ROOT / 'tools/android_upgrade_receipt.py'))['validate']
+
+    def rows(self, api):
+        return self.template.format(api=api, apk=self.apk, live=self.live, history=self.history).splitlines()
+
+    def check(self, rows, api='35'):
+        return self.validate(rows, api, self.apk, self.live, self.history)
+
+    def test_complete_ordered_receipts_on_both_apis_and_workflow_wiring(self):
+        for api in ('35', '36'):
+            self.assertIn(self.apk, self.check(['not a receipt', *self.rows(api), 'log end'], api))
+        wf = (ROOT / '.github/workflows/android-release.yml').read_text()
+        report = wf.split('- name: Report verified stages only', 1)[1]
+        self.assertIn('if: success()', report)
+        self.assertIn('tools/android_upgrade_receipt.py "$ART/witness.log"', report)
+        self.assertIn('"$NEW_SHA" "$LIVE_SHA" "$HISTORY_SHA"', report)
+
+    def test_missing_duplicate_and_reordered_receipts(self):
+        rows = self.rows('35')
+        for i, row in enumerate(rows):
+            with self.subTest(i=i):
+                for candidate in (rows[:i]+rows[i+1:], rows[:i]+[row]+rows[i:]):
+                    with self.assertRaises(ValueError):
+                        self.check(candidate)
+                if i+1 < len(rows):
+                    bad = rows[:]
+                    bad[i:i+2] = bad[i:i+2][::-1]
+                    with self.assertRaises(ValueError):
+                        self.check(bad)
+
+    def test_wrong_api_apk_schema_bytes_counts_cold_proof_rejected(self):
+        rows = self.rows('35')
+        for i, old, new in (
+                (0, self.apk, self.history), (3, 'history_rows=9', 'history_rows=8'),
+                (4, 'successor_schema=7','successor_schema=11'), (4, self.history,self.live),
+                (5, 'api=35', 'api=36'), (6, 'same_process=true', 'same_process=false'),
+                (7, 'exact_current=true', 'exact_current=false'), (7,self.live,self.apk),
+                (8,self.apk,self.live), (9,self.apk,self.history), (10,'exact_history=true','exact_history=false'),
+                (10,'successor_schema=11','successor_schema=7'), (10, self.history,self.apk),
+                (11,'open-check','upgrade')):
+            bad = rows[:]
+            bad[i] = bad[i].replace(old,new)
+            self.assertNotEqual(bad[i],rows[i])
+            with self.subTest(i=i, old=old), self.assertRaises(ValueError):
+                self.check(bad)
+        for objects in ((rows,'35',self.live,self.live,self.history),
+                        (rows,'35',self.apk,self.history,self.live),
+                        (rows,'35',self.apk,self.live,self.live),
+                        (rows,'34',self.apk,self.live,self.history)):
+            with self.assertRaises(ValueError):
+                self.validate(*objects)
 
 
 class PublishGatePairTests(unittest.TestCase):

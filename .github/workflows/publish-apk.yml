@@ -171,9 +171,13 @@ jobs:
               return required
 
           def windows_scoring_steps(commit):
-              return {'Desktop build and regression': ('Verify Windows checkout ' + commit,
-                      'Compile Windows client', 'Launch real Windows GUI and inspect captures',
-                      'Test Windows client', 'Test shared core')}
+              proof = 'Verify Windows checkout ' + commit
+              return {
+                  'Desktop build and regression': (proof, 'Compile Windows client',
+                      'Launch real Windows GUI and inspect captures', 'Test Windows client', 'Test shared core'),
+                  'Package Windows 1.1.0.20 preview installer': (proof, 'Compile release Windows client',
+                      'Build isolated preview setup and portable ZIP', 'Upload Windows preview installers'),
+              }
 
           def verify_apk_identity(apk, version, commit):
               # Verify the actual download independently of the name of the build job.

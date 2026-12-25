@@ -2021,24 +2021,43 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
             }
         }
         val textWidth = (width - 58f * spec.density).roundToInt().coerceAtLeast(1)
-        val titlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = current.titleColor
-            textSize = current.titleSizeSp * spec.scaledDensity
-            typeface = titleTypeface
+        // Share only matching individual layouts, never an old frame or model. A
+        // private title cannot cross a route boundary even if two names match.
+        val previous = preparedText?.takeIf {
+            it.spec.width == spec.width && it.spec.density == spec.density &&
+                it.spec.scaledDensity == spec.scaledDensity && it.spec.locales == spec.locales
         }
-        val subtitlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = current.subtitleColor
-            textSize = current.labelSizeSp * spec.scaledDensity
-            typeface = subtitleTypeface
+        val before = previous?.spec?.model
+        val title = if (previous != null && before != null &&
+            before.routeKey == current.routeKey && before.title == current.title &&
+            before.titleColor == current.titleColor && before.titleSizeSp == current.titleSizeSp
+        ) previous.title else {
+            val titlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = current.titleColor
+                textSize = current.titleSizeSp * spec.scaledDensity
+                typeface = titleTypeface
+            }
+            android.text.StaticLayout.Builder.obtain(
+                current.title, 0, current.title.length, titlePaint, textWidth)
+                .setIncludePad(false).setMaxLines(2)
+                .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
         }
-        val title = android.text.StaticLayout.Builder.obtain(
-            current.title, 0, current.title.length, titlePaint, textWidth)
-            .setIncludePad(false).setMaxLines(2)
-            .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
-        val subtitle = android.text.StaticLayout.Builder.obtain(
-            current.itemCount, 0, current.itemCount.length, subtitlePaint, textWidth)
-            .setIncludePad(false).setMaxLines(1)
-            .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+        // The subtitle is only the localized item count. Its layout holds no
+        // reference to the old route, private title, PreparedText, or surface.
+        val subtitle = if (previous != null && before != null &&
+            before.itemCount == current.itemCount && before.subtitleColor == current.subtitleColor &&
+            before.labelSizeSp == current.labelSizeSp
+        ) previous.subtitle else {
+            val subtitlePaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = current.subtitleColor
+                textSize = current.labelSizeSp * spec.scaledDensity
+                typeface = subtitleTypeface
+            }
+            android.text.StaticLayout.Builder.obtain(
+                current.itemCount, 0, current.itemCount.length, subtitlePaint, textWidth)
+                .setIncludePad(false).setMaxLines(1)
+                .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+        }
         return PreparedText(spec, title, subtitle).also {
             preparedText = it
             if (current.routeKey == null) {
@@ -3141,6 +3160,24 @@ mod retained_directory_identity_tests {
         assert!(reuse < draw);
         assert!(surface.contains(".setIncludePad(false).setMaxLines(2)"));
         assert!(surface.contains(".setIncludePad(false).setMaxLines(1)"));
+    }
+
+    #[test]
+    fn independent_layouts_remain_metric_style_text_and_privacy_exact() {
+        let prepare = section(CONTENTS, "    private fun prepareText(", "    fun hasPostedCurrentIdentity()");
+        let metrics = section(prepare, "val previous = preparedText?.takeIf", "val before = ");
+        for key in ["width", "density", "scaledDensity", "locales"] {
+            assert!(metrics.contains(&format!("it.spec.{key} == spec.{key}")));
+        }
+        let title = section(prepare, "val title = if (", ") previous.title else {");
+        for key in ["routeKey", "title", "titleColor", "titleSizeSp"] {
+            assert!(title.contains(&format!("before.{key} == current.{key}")));
+        }
+        let count = section(prepare, "val subtitle = if (", ") previous.subtitle else {");
+        for key in ["itemCount", "subtitleColor", "labelSizeSp"] {
+            assert!(count.contains(&format!("before.{key} == current.{key}")));
+        }
+        assert!(prepare.contains("return PreparedText(spec, title, subtitle)"));
     }
 
     #[test]
