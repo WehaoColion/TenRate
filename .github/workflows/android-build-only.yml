@@ -44,6 +44,11 @@ jobs:
           sed -i '/^        "com.android.intentresolver\/com.android.intentresolver.ChooserActivityLauncher" |$/d' tools/android_document_share_return.rs
           rustc +stable --edition=2021 --test tools/android_document_typing_probe.rs -o "$RUNNER_TEMP/no_launcher"
           if "$RUNNER_TEMP/no_launcher" true_image_chooser_and_true_app_only; then exit 1; fi
+      - name: Check Android share file lifetime
+        run: |
+          cd native/gridtimer_native/src
+          echo 'mod android_note_share_cache;' | rustc +stable --edition=2021 --test - -o "$RUNNER_TEMP/share_cache"
+          "$RUNNER_TEMP/share_cache" --test-threads=1
       - name: Replay official release guards offline
         run: python3 -B -m unittest discover -s tools -p test_android_publish_steps.py -v
 
@@ -116,6 +121,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Source generator tests failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib product_identity::tests
           if ($LASTEXITCODE -ne 0) { throw 'Product identity tests failed' }
+          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib sync_current_tie_ | Tee-Object -Variable tieTests
+          if ($LASTEXITCODE -ne 0 -or !($tieTests -match 'sync_current_tie_keeps_both_histories_and_attachments_on_repeat ... ok')) { throw 'Sync conflict regression checks failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib note_documents::tests
           if ($LASTEXITCODE -ne 0) { throw 'Document storage compatibility failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib knowledge_word::

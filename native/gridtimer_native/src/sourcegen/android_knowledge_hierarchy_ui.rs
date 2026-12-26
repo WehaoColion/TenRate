@@ -2800,7 +2800,7 @@ internal fun KnowledgeHierarchyActionDialog(request: KnowledgeHierarchyRequest, 
                             }
                         }
                     }
-                    if (search.isNotEmpty() && matches.isEmpty()) item {
+                    if (search.isNotEmpty() && groups.all { it.second.isEmpty() }) item {
                         Text(com.ofairyo.gridtimer.i18n.localizedUiText("未找到匹配的位置"))
                     }
                 }
