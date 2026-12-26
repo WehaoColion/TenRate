@@ -498,7 +498,13 @@ mod tests {
         let screen = render(base.path, &previous).unwrap();
         assert_eq!(screen.matches("val tileTextMeasurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 16)").count(), 1);
         assert_eq!(screen.matches("textMeasurer = tileTextMeasurer,").count(), 2); // cell and drag overlay
-        assert_eq!(screen.matches("textMeasurer = textMeasurer,").count(), 2); // narrow and wide layouts
+        // Both widths place the same measured text and live dial. Check that
+        // neither path constructs a separate measurer or drops the clock.
+        let body = screen.split_once("private fun TimerTile(").unwrap().1
+            .split_once("private fun TimerTileBodyText(").unwrap().0;
+        assert_eq!(body.matches("textMeasurer = textMeasurer,").count(), 1);
+        assert_eq!(body.matches("elapsedMillis = elapsedMillis").count(), 2); // text and dial
+        assert!(!body.contains("rememberTextMeasurer("));
         assert_eq!(screen.matches("measurer = textMeasurer,").count(), 1);
         let icon = screen.split_once("internal fun BalancedIcon(").unwrap().1
             .split_once("private fun opticalIconScale(").unwrap().0;

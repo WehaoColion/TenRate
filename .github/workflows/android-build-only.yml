@@ -246,6 +246,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $helper = 'app/build/generated/source/rustAndroid/main/com/ofairyo/gridtimer/data/KnowledgeDirectoryOrder.kt'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $apk = (Get-Item app/build/outputs/apk/release/*.apk).FullName
+          $hash = (Get-FileHash $apk -Algorithm SHA256).Hash
           $original = [IO.File]::ReadAllText($helper)
           $package = 'com.ofairyo.gridtimer.data.KnowledgeDirectoryOrderTest'
           $case = 'canonicalDragRejectsChangedAccessAndWorkspaceEvenWithIdenticalRows'
@@ -275,6 +278,7 @@ jobs:
           } finally {
             [IO.File]::WriteAllText($helper, $original)
           }
+          if ((Get-FileHash $apk -Algorithm SHA256).Hash -ne $hash) { throw 'Candidate bytes changed during mutation tests' }
           exit 0
       - name: Upload APK
         uses: actions/upload-artifact@v4
