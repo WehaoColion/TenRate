@@ -76,6 +76,11 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
         "    val quickFilter = knowledgeFilters.quickFilter",
     )?;
     replace(&mut studio, "    var collectionView by rememberSaveable { mutableStateOf(NoteCollectionView.RECENT) }", "    val collectionView = knowledgeFilters.collectionView\n    val selectedSortMode = knowledgeFilters.effectiveSortMode(appData.notePreferences.sortMode)")?;
+    replace(
+        &mut studio,
+        "    val latestActiveNote = remember(appData.notes) {\n        appData.activeNotebookDocuments().maxByOrNull(NoteEntry::updatedAtEpochMillis)\n    }",
+        "    val latestActiveNote = remember(workspaceKey, appData.notes, trashMode) {\n        knowledgeFilters.recentDocument(appData)\n    }",
+    )?;
     // Dialogs, editor selection, and filters must not leak from a previous account.
     studio = studio.replace(
         "by rememberSaveable {",
@@ -226,6 +231,10 @@ internal data class KnowledgeFilterState(
 ) {
     fun forWorkspace(currentWorkspaceKey: String): KnowledgeFilterState =
         if (workspaceKey == currentWorkspaceKey) this else KnowledgeFilterState(currentWorkspaceKey)
+
+    // The header covers the whole workspace even when the list is filtered.
+    fun recentDocument(data: AppData): NoteEntry? =
+        if (trashMode) null else data.activeNotebookDocuments().maxByOrNull(NoteEntry::updatedAtEpochMillis)
 
     fun resolvedFolderId(folders: List<NoteFolder>): String? =
         folderId?.takeIf { id -> folders.any { it.id == id } }
@@ -482,6 +491,17 @@ class KnowledgeFilterStateTest {
         NoteEntry(id = "removed", title = "Removed", kind = NoteEntryKind.DOCUMENT, deletedAtEpochMillis = 1L),
         NoteEntry(id = "sticky", title = "Sticky", kind = NoteEntryKind.STICKY)
     )
+
+    @Test fun recentDocumentUsesLatestLivePageOnlyOutsideTrash() {
+        val state = KnowledgeFilterState("account-a", query = "Alpha", folderId = "work")
+        val data = AppData(notes = notes.mapIndexed { i, note ->
+            note.copy(updatedAtEpochMillis = (i + 1).toLong())
+        })
+        assertSame(data.notes[1], state.recentDocument(data))
+        assertNull(state.copy(trashMode = true).recentDocument(data))
+        assertNull(state.recentDocument(data.copy(notes = data.notes.drop(2))))
+        assertNull(state.recentDocument(AppData(notes = emptyList())))
+    }
 
     @Test fun showAllAtomicallyRestoresExistingDocumentsAndKeepsSortChoice() {
         val selected = KnowledgeFilterState("account-a", query = "missing", folderId = "empty", quickFilter = NoteQuickFilter.IMAGE, trashMode = true, sortMode = NoteSortMode.TITLE_ASC)

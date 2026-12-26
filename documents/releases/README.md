@@ -1,3 +1,5 @@
+[Android 3.0.3.141 点按最近编辑打开知识页](android/release_notes_v3.0.3.141.md)。
+
 [Android 3.0.3.140 减少计时卡片和知识目录重复计算](android/release_notes_v3.0.3.140.md)。
 
 [Android 3.0.3.139 复用静态表盘与目录分组，修正分享面板识别](android/release_notes_v3.0.3.139.md)。

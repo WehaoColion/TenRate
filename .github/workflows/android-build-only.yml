@@ -1,8 +1,8 @@
-# 3.0.3.140 - Compile and sign only. No device or publishing jobs.
-name: Android build only 3.0.3.140
+# 3.0.3.141 - Compile and sign only. No device or publishing jobs.
+name: Android build only 3.0.3.141
 on:
   push:
-    branches: ['fix/android-3.0.3.140']
+    branches: ['fix/android-3.0.3.141']
 
 permissions:
   contents: read
@@ -242,7 +242,7 @@ jobs:
             app/build/test-results/
           if-no-files-found: ignore
           retention-days: 14
-      - name: Validate directory drag boundaries against the compiled candidate
+      - name: Check recent page and directory guards against the compiled candidate
         run: |
           $ErrorActionPreference = 'Stop'
           $helper = 'app/build/generated/source/rustAndroid/main/com/ofairyo/gridtimer/data/KnowledgeDirectoryOrder.kt'
@@ -253,6 +253,14 @@ jobs:
           $package = 'com.ofairyo.gridtimer.data.KnowledgeDirectoryOrderTest'
           $case = 'canonicalDragRejectsChangedAccessAndWorkspaceEvenWithIdenticalRows'
           $result = "app/build/test-results/testReleaseUnitTest/TEST-$package.xml"
+          $ui = 'app/build/generated/source/rustAndroid/main/com/ofairyo/gridtimer/ui'
+          $filterFile = "$ui/KnowledgeFilterState.kt"
+          $studioFile = "$ui/NoteStudioSheet.kt"
+          $filters = [IO.File]::ReadAllText($filterFile)
+          $studio = [IO.File]::ReadAllText($studioFile)
+          $recentPackage = 'com.ofairyo.gridtimer.ui.KnowledgeFilterStateTest'
+          $recentCase = 'recentDocumentUsesLatestLivePageOnlyOutsideTrash'
+          $recentResult = "app/build/test-results/testReleaseUnitTest/TEST-$recentPackage.xml"
           $variants = @(
             @{old='长按拖动排序'; new='拖动调整顺序'; accepted=$true},
             @{old='workspaceKey == other.workspaceKey && parentId == other.parentId'; new='parentId == other.parentId'; accepted=$false}
@@ -262,8 +270,19 @@ jobs:
               $candidate = $original.Replace($variant.old, $variant.new)
               if ($candidate -ceq $original) { throw 'Mutation anchor missing' }
               [IO.File]::WriteAllText($helper, $candidate)
-              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
+              $screen = $studio.Replace('.testTag("knowledge_header_recent")', '.testTag("knowledge_header_recent").padding(end = 1.dp)')
+              $policy = $filters.Replace('if (trashMode) null else data.activeNotebookDocuments()', 'data.activeNotebookDocuments()')
+              if ($screen -ceq $studio -or $policy -ceq $filters) { throw 'Missing recent page mutation anchor' }
+              [IO.File]::WriteAllText($studioFile, $(if ($variant.accepted) { $screen } else { $studio }))
+              [IO.File]::WriteAllText($filterFile, $(if ($variant.accepted) { $filters } else { $policy }))
+              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" --tests "$recentPackage.$recentCase" -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
               $code = $LASTEXITCODE
+              [xml]$recentReport = [IO.File]::ReadAllText($recentResult)
+              $recentTests = @($recentReport.testsuite.testcase | Where-Object name -eq $recentCase)
+              if ($recentTests.Count -ne 1 -or $recentTests[0].skipped) { throw 'Recent page test did not run' }
+              if ($variant.accepted) {
+                if ($recentTests[0].failure) { throw 'Style changed recent page selection' }
+              } elseif ($recentTests[0].failure.type -ne 'java.lang.AssertionError') { throw 'Missing trash guard went undetected' }
               [xml]$report = [IO.File]::ReadAllText($result)
               $tests = @($report.testsuite.testcase | Where-Object name -eq $case)
               if ($tests.Count -ne 1 -or $tests[0].skipped) { throw 'Directory test did not run' }
@@ -276,6 +295,8 @@ jobs:
               }
             }
           } finally {
+            [IO.File]::WriteAllText($studioFile, $studio)
+            [IO.File]::WriteAllText($filterFile, $filters)
             [IO.File]::WriteAllText($helper, $original)
           }
           if ((Get-FileHash $apk -Algorithm SHA256).Hash -ne $hash) { throw 'Candidate bytes changed during mutation tests' }

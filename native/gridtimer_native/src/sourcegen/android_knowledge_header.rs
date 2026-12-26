@@ -17,12 +17,13 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
     replace_once(
         &mut result,
         "                noteCount = notebookDocuments.size,\n",
-        "                noteCount = notebookDocuments.size,\n                visibleCount = if (trashMode) filteredTrashedNotes.size else filteredActiveNotes.size,\n",
+        "                noteCount = notebookDocuments.size,\n                visibleCount = if (trashMode) filteredTrashedNotes.size else filteredActiveNotes.size,\n                onOpenRecent = onOpenNote,\n",
     )?;
     replace_once(&mut result, OLD_SUMMARY, COMPACT_SUMMARY)?;
     remove_unused_header(&mut result)?;
     for import in [
         "androidx.compose.foundation.layout.heightIn",
+        "androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight",
         "androidx.compose.ui.platform.testTag",
         "androidx.compose.ui.semantics.contentDescription",
         "androidx.compose.ui.semantics.semantics",
@@ -158,6 +159,7 @@ private fun NoteSummaryCard(
     accent: Color,
     noteCount: Int,
     visibleCount: Int,
+    onOpenRecent: (NoteEntry) -> Unit,
     trashCount: Int,
     folderCount: Int,
     pinnedCount: Int,
@@ -174,7 +176,9 @@ private fun NoteSummaryCard(
     val archive = knowledgeArchivePalette()
     FlowusPanel(modifier = Modifier.testTag("knowledge_compact_header"), accent = accent) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            modifier = Modifier.fillMaxWidth().padding(
+                start = 14.dp, top = 14.dp, end = 14.dp, bottom = if (latestNote == null) 14.dp else 4.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // FlowRow also accommodates large fonts and long filtered counts.
@@ -235,17 +239,32 @@ private fun NoteSummaryCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            // Keep the useful recent-page preview, but never let it expand the header.
-            // Reuse the original privacy-aware preview accessor, not raw note content.
             latestNote?.let { note ->
-                Text(
-                    text = "最近编辑：${noteUpdatedLabel(note, now)} · ${note.previewBody()}",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                    )
-                )
+                androidx.compose.runtime.key(note.id) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .testTag("knowledge_header_recent")
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button) { onOpenRecent(note) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "最近编辑：${noteUpdatedLabel(note, now)} · ${note.previewBody()}",
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = archive.ink
+                        )
+                        Icon(
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = archive.ink
+                        )
+                    }
+                }
             }
         }
     }

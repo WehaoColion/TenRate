@@ -99,7 +99,7 @@ try {
     $env:CARGO_INCREMENTAL = '0'
 
     # Mutate the real module in the complete Cargo crate; no substitute module is compiled.
-    $headerCosmetic = Replace-HeaderMutationAnchor $headerOriginalText 'modifier = Modifier.fillMaxWidth().padding(14.dp),' 'modifier = Modifier.fillMaxWidth().padding(15.dp),'
+    $headerCosmetic = Replace-HeaderMutationAnchor $headerOriginalText 'start = 14.dp, top = 14.dp, end = 14.dp,' 'start = 14.dp, top = 15.dp, end = 14.dp,'
     $headerGuard = '    if source.matches("FlowusWorkspaceHeader(").count() != 2 {' + [char]10 + '        return Err("unexpected document workspace header usage".into());' + [char]10 + '    }'
     if ($headerOriginalText.Contains("`r`n")) { $headerGuard = $headerGuard.Replace("`n", "`r`n") }
     $headerMissingGuard = Replace-HeaderMutationAnchor $headerOriginalText $headerGuard ''

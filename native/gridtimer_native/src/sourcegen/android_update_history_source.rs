@@ -217,6 +217,16 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.141",
+        updatedAt = "",
+        summary = "点按「最近编辑」直接回到上次编辑的知识页",
+        sections = listOf(
+            AndroidUpdateSection("知识", listOf(
+                "时间、摘要和右侧箭头都能点。加密页面仍需解锁。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.140",
         updatedAt = "",
         summary = "减少计时卡片滑动和知识目录切换时的重复计算",
