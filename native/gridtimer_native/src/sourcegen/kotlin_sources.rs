@@ -38034,7 +38034,13 @@ private fun TimerTile(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SlotBadge(id = displayIndex)
+                        InstrumentText(
+                            text = displayIndex.toString().padStart(2, '0'),
+                            modifier = Modifier.timerTilePill(MaterialTheme.colorScheme.chrome,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1
+                        )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -38051,64 +38057,47 @@ private fun TimerTile(
                         }
                     }
 
-                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                        val useStackedTileBody = maxWidth < 156.dp || LocalDensity.current.fontScale > 1.15f
-                        if (useStackedTileBody) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
+                    // One composition for both phone widths. Measure the dial and
+                    // text once, then place them using the actual tile constraints.
+                    androidx.compose.ui.layout.Layout(
+                        modifier = Modifier.fillMaxWidth(),
+                        content = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 TimerTileBodyText(
                                     textMeasurer = textMeasurer,
                                     title = timerDialTitle,
                                     categoryLabel = category?.name ?: "未分类",
-                                    categoryAccent = if (isRunning) {
-                                        categoryAccent
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
-                                    },
+                                    categoryAccent = if (isRunning) categoryAccent
+                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
                                     elapsedMillis = elapsedMillis
                                 )
-                                Box(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    TimerDial(
-                                        accent = homeAccent,
-                                        elapsedMillis = elapsedMillis,
-                                        isRunning = isRunning,
-                                        modifier = timerDialModifier
-                                    )
-                                }
                             }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    TimerTileBodyText(
-                                        textMeasurer = textMeasurer,
-                                        title = timerDialTitle,
-                                        categoryLabel = category?.name ?: "未分类",
-                                        categoryAccent = if (isRunning) {
-                                            categoryAccent
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
-                                        },
-                                        elapsedMillis = elapsedMillis
-                                    )
-                                }
-                                TimerDial(
-                                    accent = homeAccent,
-                                    elapsedMillis = elapsedMillis,
-                                    isRunning = isRunning,
-                                    modifier = timerDialModifier
-                                )
+                            TimerDial(
+                                accent = homeAccent,
+                                elapsedMillis = elapsedMillis,
+                                isRunning = isRunning,
+                                modifier = timerDialModifier
+                            )
+                        }
+                    ) { children, limits ->
+                        val loose = limits.copy(minWidth = 0, minHeight = 0)
+                        val dial = children[1].measure(loose)
+                        val stacked = !limits.hasBoundedWidth || limits.maxWidth.toDp() < 156.dp || fontScale > 1.15f
+                        val gap = if (stacked) 10.dp.roundToPx() else 12.dp.roundToPx()
+                        val available = if (stacked) limits.maxWidth
+                            else (limits.maxWidth - dial.width - gap).coerceAtLeast(0)
+                        val body = children[0].measure(loose.copy(maxWidth = available))
+                        val width = if (limits.hasBoundedWidth) limits.maxWidth
+                            else maxOf(limits.minWidth, body.width, dial.width)
+                        val height = if (stacked) body.height + gap + dial.height
+                            else maxOf(body.height, dial.height)
+                        layout(width, height.coerceIn(limits.minHeight, limits.maxHeight)) {
+                            if (stacked) {
+                                body.placeRelative(0, 0)
+                                dial.placeRelative((width - dial.width) / 2, body.height + gap)
+                            } else {
+                                body.placeRelative(0, (height - body.height) / 2)
+                                dial.placeRelative(width - dial.width, (height - dial.height) / 2)
                             }
                         }
                     }
@@ -38151,6 +38140,21 @@ private fun TimerTile(
     }
 }
 
+// Both labels are noninteractive and inset; no shadow, ripple or mask layer is needed.
+private fun Modifier.timerTilePill(fill: Color, edge: Color): Modifier = drawWithCache {
+    val stroke = 1.dp.toPx()
+    val inset = stroke / 2f
+    val outerRadius = size.minDimension / 2f
+    val innerRadius = (outerRadius - inset).coerceAtLeast(0f)
+    val border = Stroke(width = stroke)
+    val borderSize = Size((size.width - stroke).coerceAtLeast(0f), (size.height - stroke).coerceAtLeast(0f))
+    onDrawBehind {
+        drawRoundRect(color = fill, cornerRadius = CornerRadius(outerRadius, outerRadius))
+        drawRoundRect(color = edge, topLeft = Offset(inset, inset), size = borderSize,
+            cornerRadius = CornerRadius(innerRadius, innerRadius), style = border)
+    }
+}.padding(horizontal = 12.dp, vertical = 8.dp)
+
 @Composable
 private fun TimerTileBodyText(
     textMeasurer: androidx.compose.ui.text.TextMeasurer,
@@ -38159,7 +38163,11 @@ private fun TimerTileBodyText(
     categoryAccent: Color,
     elapsedMillis: State<Long>
 ) {
-    MiniChromeBadge(label = categoryLabel, accent = categoryAccent)
+    Text(
+        text = categoryLabel,
+        modifier = Modifier.timerTilePill(categoryAccent.copy(alpha = 0.08f), categoryAccent.copy(alpha = 0.15f)),
+        style = MaterialTheme.typography.labelMedium.copy(color = categoryAccent, fontWeight = FontWeight.Medium)
+    )
     Text(
         text = title,
         style = MaterialTheme.typography.titleMedium.copy(
@@ -61750,7 +61758,7 @@ mod tests {
         assert!(!tile.contains(".aspectRatio(1f)"));
         assert!(!tile.contains("maxLines = 3"));
         assert!(screen.contains(".wrapContentHeight(align = Alignment.Top, unbounded = true)"));
-        assert!(tile.contains("maxWidth < 156.dp || LocalDensity.current.fontScale > 1.15f"));
+        assert!(tile.contains("limits.maxWidth.toDp() < 156.dp || fontScale > 1.15f"));
         assert!(tile.contains("private fun TimerTileBodyText("));
         assert!(!tile.contains("val tileBodyTextContent: @Composable ColumnScope.() -> Unit"));
         assert!(tile.contains("verticalArrangement = Arrangement.spacedBy(14.dp)"));
@@ -61816,7 +61824,7 @@ mod tests {
         assert!(tile.contains("onClickLabel = \"${startLabel}计时\""));
         assert!(tile.contains("role = Role.Button"));
         assert!(tile.contains("contentDescription = \"$timerDialTitle 时钟\""));
-        assert_eq!(tile.matches("modifier = timerDialModifier").count(), 2);
+        assert_eq!(tile.matches("modifier = timerDialModifier").count(), 1);
         assert_eq!(tile.matches("onToggle()").count(), 1);
         assert!(!tile.contains("PhysicalButton("));
     }

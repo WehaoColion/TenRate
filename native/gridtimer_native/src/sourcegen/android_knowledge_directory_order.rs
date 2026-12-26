@@ -31,6 +31,28 @@ internal fun knowledgeDirectoryCollectionMayInteract(
 
 internal data class KnowledgeDirectoryOrderItem(val id: String, val canDrag: Boolean)
 
+// No sibling-wide map is needed to open an unsorted folder. This view
+// belongs to one sealed index only, never a global cache of workspace data.
+private class DirectoryRows(
+    private val index: KnowledgeHierarchy,
+    private val parent: String?,
+    private val pathClear: Boolean
+) : AbstractList<KnowledgeDirectoryOrderItem>(), java.util.RandomAccess {
+    private val nodes = index.children(parent)
+    override val size: Int get() = nodes.size
+    override fun get(index: Int): KnowledgeDirectoryOrderItem {
+        val node = nodes[index]
+        return KnowledgeDirectoryOrderItem(node.id, pathClear && node.isWritableDirectoryRow(this.index))
+    }
+    val ids: List<String> = object : AbstractList<String>(), java.util.RandomAccess {
+        override val size: Int get() = nodes.size
+        override fun get(index: Int): String = nodes[index].id
+    }
+    val validIds by lazy { ids.all { it.isNotBlank() } && ids.toHashSet().size == ids.size }
+    fun sharesSource(other: DirectoryRows): Boolean =
+        index === other.index && parent == other.parent && pathClear == other.pathClear
+}
+
 internal data class KnowledgeDirectoryOrderScope(
     val workspaceKey: String,
     val parentId: String?,
@@ -47,14 +69,16 @@ internal data class KnowledgeDirectoryOrderScope(
         workspaceKey == other.workspaceKey && parentId == other.parentId &&
             parentPathIds == other.parentPathIds && canReorder == other.canReorder &&
             items.size == other.items.size &&
-            items.associate { it.id to it.canDrag } == other.items.associate { it.id to it.canDrag }
+            ((items is DirectoryRows && other.items is DirectoryRows && items.sharesSource(other.items)) ||
+                items.associate { it.id to it.canDrag } == other.items.associate { it.id to it.canDrag })
 
     internal fun frozen(): KnowledgeDirectoryOrderScope = copy(
-        parentPathIds = parentPathIds.toList(), items = items.toList())
+        parentPathIds = parentPathIds.toList(), items = if (items is DirectoryRows) items else items.toList())
 
     internal fun valid(): Boolean = workspaceKey.isNotBlank() &&
-        (parentId == null || parentId.isNotBlank()) && items.all { it.id.isNotBlank() } &&
-        items.map { it.id }.distinct().size == items.size &&
+        (parentId == null || parentId.isNotBlank()) &&
+        (if (items is DirectoryRows) items.validIds else
+            items.all { it.id.isNotBlank() } && items.map { it.id }.distinct().size == items.size) &&
         parentPathIds.all { it.isNotBlank() } && parentPathIds.distinct().size == parentPathIds.size
 }
 
@@ -91,7 +115,8 @@ internal fun knowledgeDirectoryOrderScope(
         parentId = parentId,
         parentPathIds = pathIds,
         canReorder = canInteract && validParent && parentWritable,
-        items = index.children(parentId).map { node ->
+        items = if (index.hasCanonicalChildren) DirectoryRows(index, parentId, parentPathClear)
+        else index.children(parentId).map { node ->
             KnowledgeDirectoryOrderItem(node.id,
                 parentPathClear && node.isWritableDirectoryRow(index))
         }
@@ -100,8 +125,10 @@ internal fun knowledgeDirectoryOrderScope(
 
 /** Deleted or moved IDs disappear from this projection; new siblings are appended. */
 internal fun knowledgeDirectoryOrderedIds(scope: KnowledgeDirectoryOrderScope, savedIds: List<String>): List<String> {
-    if (!scope.requiresStoredOrder) return scope.items.map { it.id }
-    val remaining = scope.items.mapTo(LinkedHashSet<String>()) { it.id }
+    val rows = scope.items
+    val original = if (rows is DirectoryRows) rows.ids else rows.map { it.id }
+    if (!scope.requiresStoredOrder || (savedIds.isEmpty() && rows is DirectoryRows)) return original
+    val remaining = original.toCollection(LinkedHashSet<String>())
     val ordered = ArrayList<String>(remaining.size)
     savedIds.forEach { if (remaining.remove(it)) ordered.add(it) }
     remaining.forEach { ordered.add(it) }
@@ -314,6 +341,23 @@ class KnowledgeDirectoryOrderTest {
         blocked.forEach { mayInteract ->
             val scope = knowledgeDirectoryOrderScope(index, "workspace-a", null, canInteract = mayInteract)
             assertNull(KnowledgeDirectoryDragSession.start(scope, scope.items.map { it.id }, "page"))
+        }
+    }
+
+    @Test fun canonicalDragRejectsChangedAccessAndWorkspaceEvenWithIdenticalRows() {
+        val index = buildKnowledgeHierarchy(listOf(
+            NoteEntry(id = "one", kind = NoteEntryKind.DOCUMENT),
+            NoteEntry(id = "two", kind = NoteEntryKind.DOCUMENT)), emptyList())
+        val start = knowledgeDirectoryOrderScope(index, "owner", null)
+        val ids = knowledgeDirectoryOrderedIds(start, emptyList())
+        assertEquals(setOf("one", "two"), ids.toSet())
+        assertEquals(ids.reversed(), knowledgeDirectoryOrderedIds(start, ids.reversed()))
+        for (stale in listOf(knowledgeDirectoryOrderScope(index, "other", null),
+                knowledgeDirectoryOrderScope(index, "owner", null, canInteract = false))) {
+            val drag = requireNotNull(KnowledgeDirectoryDragSession.start(start, ids, ids.first()))
+            assertTrue(drag.move(knowledgeDirectoryOrderScope(index, "owner", null), ids.last()))
+            assertNull(drag.finish(stale))
+            assertFalse(drag.isActive)
         }
     }
 

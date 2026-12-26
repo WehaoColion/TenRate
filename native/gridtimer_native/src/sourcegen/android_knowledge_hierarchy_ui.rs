@@ -750,7 +750,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
 import com.ofairyo.gridtimer.data.*
 import kotlinx.coroutines.CancellationException
@@ -1800,7 +1799,7 @@ internal fun KnowledgeHierarchyPanel(index: KnowledgeHierarchy, parentId: String
 private data class KnowledgeDirectoryDragVisual(
     val session: KnowledgeDirectoryDragSession,
     val node: KnowledgeHierarchyNode,
-    val pointerY: Float,
+    val pointerY: androidx.compose.runtime.MutableFloatState,
     val pointerOffsetY: Float,
     val heightPx: Int
 )
@@ -2301,7 +2300,9 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         knowledgeDirectoryOrderScope(index, workspace, parentId, active && !busy)
     }
     val latestIndex by rememberUpdatedState(index)
-    val latestScope by rememberUpdatedState(directoryScope)
+    val latestScope by remember {
+        mutableStateOf(directoryScope, androidx.compose.runtime.referentialEqualityPolicy())
+    }.apply { value = directoryScope }
     val latestFreshScope by rememberUpdatedState(currentScope)
     val latestInteractive by rememberUpdatedState(active && !busy)
     // Empty and singleton directories have exactly one possible visible order.
@@ -2327,11 +2328,17 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     // Avoid a snapshot write from layout while the translated layer animates.
     val viewport = remember(workspace, parentId) { java.util.concurrent.atomic.AtomicReference<LayoutCoordinates?>(null) }
     val handleBounds = remember(workspace, parentId) { mutableMapOf<String, Rect>() }
-    val normalIds = remember(directoryScope, savedIds) { knowledgeDirectoryOrderedIds(directoryScope, savedIds) }
+    // Active/busy changes affect write access only. Never compare sibling
+    // lists or retain a previous index to detect such a transition.
+    val normalIds = remember(index, workspace, parentId, savedIds) {
+        knowledgeDirectoryOrderedIds(directoryScope, savedIds)
+    }
     val displayedIds = pendingIds ?: previewIds ?: normalIds
     // Admission rejects both active dragging and pending saves, so only
     // the normal order is needed here; do not compare preview Lists in State.
-    val latestNormalIds by rememberUpdatedState(normalIds)
+    val latestNormalIds by remember {
+        mutableStateOf(normalIds, androidx.compose.runtime.referentialEqualityPolicy())
+    }.apply { value = normalIds }
     val edgePx = with(density) { 64.dp.toPx() }
     val maxScrollPx = with(density) { 18.dp.toPx() }
     val hysteresisPx = with(density) { 5.dp.toPx() }
@@ -2415,7 +2422,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         if (target != null) visual.session.move(current, target.key as String)
         if (!visual.session.isActive) { cancelDrag(); return }
         previewIds = visual.session.previewIds
-        dragging = visual.copy(pointerY = pointerY)
+        visual.pointerY.floatValue = pointerY
     }
     fun autoScrollStep(pointerY: Float): Float {
         val layout = listState.layoutInfo
@@ -2432,7 +2439,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     }
     fun updateAutoScroll() {
         val visual = dragging ?: return
-        if (autoScrollStep(visual.pointerY) == 0f) { stopAutoScroll(); return }
+        if (autoScrollStep(visual.pointerY.floatValue) == 0f) { stopAutoScroll(); return }
         if (autoScrollJob?.isActive == true) return
         val generation = ++autoScrollGeneration
         autoScrollJob = workerScope.launch {
@@ -2441,13 +2448,13 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                     val current = dragging ?: break
                     if (!latestInteractive ||
                         !current.session.expectedScope.isSameSnapshot(latestScope)) { cancelDrag(); break }
-                    val step = autoScrollStep(current.pointerY)
+                    val step = autoScrollStep(current.pointerY.floatValue)
                     if (step == 0f) break
                     val consumed = listState.scrollBy(step)
                     // scrollBy may suspend while a newer pointer event updates the drag.
                     val latest = dragging ?: break
                     if (generation != autoScrollGeneration || latest.session !== current.session) break
-                    updateDrag(latest.pointerY)
+                    updateDrag(latest.pointerY.floatValue)
                     if (consumed == 0f) break
                     delay(16)
                 }
@@ -2463,7 +2470,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         val session = KnowledgeDirectoryDragSession.start(current, latestNormalIds, id) ?: return false
         val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id } ?: return false
         val node = latestIndex.nodes[id] ?: return false
-        dragging = KnowledgeDirectoryDragVisual(session, node, pointer.y,
+        dragging = KnowledgeDirectoryDragVisual(session, node, androidx.compose.runtime.mutableFloatStateOf(pointer.y),
             (pointer.y - item.offset).coerceIn(0f, item.size.toFloat()), item.size)
         previewIds = session.previewIds
         orderMessage = ""
@@ -2512,7 +2519,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             }
         }
     }
-    LaunchedEffect(directoryScope, active, busy) {
+    LaunchedEffect(index, workspace, parentId, active, busy) {
         val session = dragging?.session
         if (session != null && (!active || busy || !session.expectedScope.isSameSnapshot(directoryScope))) {
             cancelDrag()
@@ -2694,8 +2701,10 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
         }
         dragging?.let { visual ->
             Surface(modifier = Modifier.fillMaxWidth().height(with(density) { visual.heightPx.toDp() })
-                .offset { IntOffset(0, (visual.pointerY - visual.pointerOffsetY).roundToInt()) }
-                .graphicsLayer { scaleX = 1.015f; scaleY = 1.015f }
+                .graphicsLayer {
+                    translationY = (visual.pointerY.floatValue - visual.pointerOffsetY).roundToInt().toFloat()
+                    scaleX = 1.015f; scaleY = 1.015f
+                }
                 .zIndex(1f).clearAndSetSemantics { }, shape = RoundedCornerShape(12.dp),
                 tonalElevation = 3.dp, shadowElevation = 10.dp) {
                 KnowledgeHierarchyRow(visual.node, index, enabled = false,
@@ -2896,13 +2905,16 @@ private fun KnowledgeLegalExclusionAction(
     val policy = loaded?.getOrNull()
     val ids = policy?.ids.orEmpty()
     val direct = if (nodeId == null) policy?.rootExcluded == true else nodeId in ids
-    val inherited = remember(index, nodeId, policy) {
+    var menuOpen by remember(workspaceKey, nodeId, revision) { mutableStateOf(false) }
+    var confirmation by remember(workspaceKey, nodeId, revision) { mutableStateOf(false) }
+    // Compact rows only show a menu launcher. Resolve ancestry when an action
+    // becomes visible and keep checking it through the confirmation dialog.
+    val reviewing = !compact || menuOpen || confirmation
+    val inherited = if (!reviewing) true else remember(index, nodeId, policy) {
         nodeId != null && policy != null && (
             policy.rootExcluded || (ids.isNotEmpty() && index.ancestors(nodeId).any { ancestor -> ancestor.id in ids })
         )
     }
-    var menuOpen by remember(workspaceKey, nodeId, revision) { mutableStateOf(false) }
-    var confirmation by remember(workspaceKey, nodeId, revision) { mutableStateOf(false) }
     var failure by remember(workspaceKey, nodeId) { mutableStateOf<String?>(null) }
     val nextExcluded = !direct
     val caption = when {
@@ -3329,7 +3341,7 @@ mod directory_drag_preview_contract_tests {
         assert!(update.contains(".minByOrNull { abs(center - (it.offset + it.size / 2f)) }"));
         assert!(!update.contains(".associate") && !update.contains(".withIndex"));
         assert!(CONTENTS.contains("mutableStateOf<List<String>?>(null, androidx.compose.runtime.referentialEqualityPolicy())"));
-        assert!(CONTENTS.contains("val latestNormalIds by rememberUpdatedState(normalIds)"));
+        assert!(CONTENTS.contains("mutableStateOf(normalIds, androidx.compose.runtime.referentialEqualityPolicy())"));
         assert!(!CONTENTS.contains("rememberUpdatedState(displayedIds)"));
         assert!(CONTENTS.contains("KnowledgeDirectoryDragSession.start(current, latestNormalIds, id)"));
         assert!(CONTENTS.contains("val proposed = visual.session.finish(current) ?: return"));

@@ -1,8 +1,8 @@
-# 3.0.3.139 - Compile and sign only. No device or publishing jobs.
-name: Android build only 3.0.3.139
+# 3.0.3.140 - Compile and sign only. No device or publishing jobs.
+name: Android build only 3.0.3.140
 on:
   push:
-    branches: ['fix/android-3.0.3.139']
+    branches: ['fix/android-3.0.3.140']
 
 permissions:
   contents: read
@@ -232,15 +232,6 @@ jobs:
           Copy-Item $apk "APK/tenfold_v$version.apk"
           "Built Android $version from $env:GITHUB_SHA; SHA256 $hash" >> $env:GITHUB_STEP_SUMMARY
           'Device installation, UI appearance and live account synchronization have not been verified by this workflow.' >> $env:GITHUB_STEP_SUMMARY
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: tenrate-signed-apk
-          path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/apk/release/*.sha256
-          if-no-files-found: error
-          retention-days: 30
       - name: Upload check reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -251,6 +242,49 @@ jobs:
             app/build/test-results/
           if-no-files-found: ignore
           retention-days: 14
+      - name: Validate directory drag boundaries against the compiled candidate
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $helper = 'app/build/generated/source/rustAndroid/main/com/ofairyo/gridtimer/data/KnowledgeDirectoryOrder.kt'
+          $original = [IO.File]::ReadAllText($helper)
+          $package = 'com.ofairyo.gridtimer.data.KnowledgeDirectoryOrderTest'
+          $case = 'canonicalDragRejectsChangedAccessAndWorkspaceEvenWithIdenticalRows'
+          $result = "app/build/test-results/testReleaseUnitTest/TEST-$package.xml"
+          $variants = @(
+            @{old='长按拖动排序'; new='拖动调整顺序'; accepted=$true},
+            @{old='workspaceKey == other.workspaceKey && parentId == other.parentId'; new='parentId == other.parentId'; accepted=$false}
+          )
+          try {
+            foreach ($variant in $variants) {
+              $candidate = $original.Replace($variant.old, $variant.new)
+              if ($candidate -ceq $original) { throw 'Mutation anchor missing' }
+              [IO.File]::WriteAllText($helper, $candidate)
+              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
+              $code = $LASTEXITCODE
+              [xml]$report = [IO.File]::ReadAllText($result)
+              $tests = @($report.testsuite.testcase | Where-Object name -eq $case)
+              if ($tests.Count -ne 1 -or $tests[0].skipped) { throw 'Directory test did not run' }
+              if ($variant.accepted) {
+                if ($code -ne 0 -or $tests[0].failure) { throw 'Text change affected drag permissions' }
+                'Cosmetic change passed'
+              } else {
+                if ($code -eq 0 -or $tests[0].failure.type -ne 'java.lang.AssertionError') { throw 'Missing workspace guard went undetected' }
+                'Removed workspace guard rejected by domain assertion'
+              }
+            }
+          } finally {
+            [IO.File]::WriteAllText($helper, $original)
+          }
+          exit 0
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tenrate-signed-apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/*.sha256
+          if-no-files-found: error
+          retention-days: 30
       - name: Save Rust build cache
         if: always()
         uses: actions/cache/save@v4

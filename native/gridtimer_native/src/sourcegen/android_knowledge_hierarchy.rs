@@ -94,7 +94,13 @@ internal class KnowledgeHierarchy private constructor(
     }
 
     private val byParent = nodes.values.groupBy(KnowledgeHierarchyNode::parentId)
-    fun children(parentId: String?): List<KnowledgeHierarchyNode> = byParent[parentId].orEmpty()
+    // Only the normalized workspace builder owns immutable, unique node identities.
+    // Seal its sibling lists before giving lazy directory views access to them.
+    internal val hasCanonicalChildren: Boolean get() = normalizedProjection
+    fun children(parentId: String?): List<KnowledgeHierarchyNode> {
+        val siblings = byParent[parentId] ?: return emptyList()
+        return if (normalizedProjection) java.util.Collections.unmodifiableList(siblings) else siblings
+    }
     fun parentOf(id: String): String? = nodes[id]?.parentId
     fun location(id: String): KnowledgeLocation {
         val node = nodes[id] ?: return KnowledgeLocation(null, emptyList(), null, false, false)

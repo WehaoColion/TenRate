@@ -85,6 +85,16 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 r####"    testTag: String? = null,
     releaseIdleLiftLayer: Boolean = false,"####,
             )?;
+            // Grid quick actions already have a press lift. Avoid computing
+            // and rasterizing another shadow on every resting tile.
+            replace(button,
+                "    val shadow by animateDpAsState(",
+                "    val shadow = if (releaseIdleLiftLayer) 0.dp else animateDpAsState(",
+            )?;
+            replace(button,
+                "label = \"chrome-icon-button-shadow\"\n    )",
+                "label = \"chrome-icon-button-shadow\"\n    ).value",
+            )?;
             replace(button,
                 r####"    val lift by animateFloatAsState("####,
                 r####"    val lift = animateFloatAsState("####,
