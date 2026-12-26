@@ -217,6 +217,37 @@ private fun timerDialOrbit(center: Offset, radius: Float, sweep: Float): Offset 
     return Offset(center.x + cos(radians) * radius, center.y + sin(radians) * radius)
 }
 
+// Four static ARGB faces at most, bounded to 2.25 MiB. Hands and clock
+// reads remain on each tile. Only pixel geometry and the palette affect this layer.
+private data class DialFaceKey(val bounds: Size, val inks: List<Color>)
+
+private object DialFaceImages {
+    private val images = android.util.LruCache<DialFaceKey, androidx.compose.ui.graphics.ImageBitmap>(4)
+
+    fun paint(
+        scope: androidx.compose.ui.graphics.drawscope.DrawScope,
+        key: DialFaceKey,
+        render: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit
+    ) {
+        val bounds = key.bounds
+        val w = bounds.width.toInt()
+        val h = bounds.height.toInt()
+        if (w !in 1..384 || h !in 1..384 || w.toFloat() != bounds.width ||
+            h.toFloat() != bounds.height || android.os.Looper.myLooper() == null ||
+            android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            scope.render()
+            return
+        }
+        val image = images.get(key) ?: androidx.compose.ui.graphics.ImageBitmap(w, h).also { target ->
+            androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
+                scope, scope.layoutDirection, androidx.compose.ui.graphics.Canvas(target), bounds, render
+            )
+            images.put(key, target)
+        }
+        scope.drawImage(image)
+    }
+}
+
 private class TimerDialTickGeometry(private val paths: List<Path>) {
     fun draw(
         scope: androidx.compose.ui.graphics.drawscope.DrawScope,
@@ -366,15 +397,21 @@ private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier)
         val faceInner = inner.copy(alpha = 0.92f)
         val rimShade = shadow.copy(alpha = 0.16f)
         val minuteTrack = tickColor.copy(alpha = 0.08f)
+        val faceKey = DialFaceKey(size, listOf(
+            bright, surface, chrome, shadow, outer, rimGlint, faceSurface,
+            faceInner, rimShade, minuteTrack
+        ) + tickColors)
         onDrawBehind {
-            drawCircle(bezel, radius * 0.94f)
-            drawCircle(rimGlint, radius * 0.94f, style = bezelRimStroke)
-            drawCircle(outer, radius * 0.82f, style = outerRingStroke)
-            drawCircle(faceSurface, radius * 0.62f)
-            drawCircle(faceInner, radius * 0.62f * 0.82f)
-            drawCircle(rimShade, radius * 0.62f, style = innerRimStroke)
-            tickGeometry?.draw(this, tickColors, strokes)
-            drawCircle(minuteTrack, radius * 0.73f, style = minuteRingStroke)
+            DialFaceImages.paint(this, faceKey) {
+                drawCircle(bezel, radius * 0.94f)
+                drawCircle(rimGlint, radius * 0.94f, style = bezelRimStroke)
+                drawCircle(outer, radius * 0.82f, style = outerRingStroke)
+                drawCircle(faceSurface, radius * 0.62f)
+                drawCircle(faceInner, radius * 0.62f * 0.82f)
+                drawCircle(rimShade, radius * 0.62f, style = innerRimStroke)
+                tickGeometry?.draw(this, tickColors, strokes)
+                drawCircle(minuteTrack, radius * 0.73f, style = minuteRingStroke)
+            }
         }
     }
 }

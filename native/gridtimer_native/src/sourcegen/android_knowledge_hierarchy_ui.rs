@@ -891,6 +891,7 @@ private fun Modifier.archiveRowChrome(fill: Color, edge: Color): Modifier = draw
     val stroke = 1.dp.toPx()
     val inset = stroke / 2f
     val borderRadius = (radius - inset).coerceAtLeast(0f)
+    val borderStroke = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
     onDrawWithContent {
         drawRoundRect(color = fill, cornerRadius = corners)
         clipPath(outline) { this@onDrawWithContent.drawContent() }
@@ -899,7 +900,7 @@ private fun Modifier.archiveRowChrome(fill: Color, edge: Color): Modifier = draw
                 topLeft = Offset(inset, inset),
                 size = Size(size.width - stroke, size.height - stroke),
                 cornerRadius = CornerRadius(borderRadius, borderRadius),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+                style = borderStroke)
         }
     }
 }
@@ -2764,19 +2765,22 @@ internal fun KnowledgeHierarchyActionDialog(request: KnowledgeHierarchyRequest, 
                 val history = remember(context, workspaceKey, request) {
                     readKnowledgeMoveHistory(context, workspaceKey)
                 }
-                val eligible = destinations.toHashSet()
-                val frequent = rankKnowledgeMoveHistory(history, System.currentTimeMillis())
-                    .map { it.id }.filter { it in eligible }.take(5)
-                val recent = recentKnowledgeMoveHistory(history)
-                    .map { it.id }.filter { it in eligible && it !in frequent }.take(3)
-                val other = destinations.filter { it !in frequent && it !in recent }
-                val search = query.trim()
-                val matches = if (search.isEmpty()) emptyList() else destinations.filter { id ->
-                    if (id == null) "知识目录（根级） root directory".contains(search, ignoreCase = true)
-                    else index.pathLabel(id).contains(search, ignoreCase = true)
+                val defaultGroups = remember(workspaceKey, destinations, history) {
+                    val eligible = destinations.toHashSet()
+                    val frequent = rankKnowledgeMoveHistory(history, System.currentTimeMillis())
+                        .map { it.id }.filter { it in eligible }.take(5)
+                    val recent = recentKnowledgeMoveHistory(history)
+                        .map { it.id }.filter { it in eligible && it !in frequent }.take(3)
+                    val other = destinations.filter { it !in frequent && it !in recent }
+                    listOf("常用位置" to frequent, "最近使用" to recent, "全部位置" to other)
                 }
-                val groups = if (search.isNotEmpty()) listOf("搜索结果" to matches)
-                    else listOf("常用位置" to frequent, "最近使用" to recent, "全部位置" to other)
+                val search = query.trim()
+                val groups = remember(workspaceKey, index, destinations, defaultGroups, search) {
+                    if (search.isEmpty()) defaultGroups else listOf("搜索结果" to destinations.filter { id ->
+                        if (id == null) "知识目录（根级） root directory".contains(search, ignoreCase = true)
+                        else index.pathLabel(id).contains(search, ignoreCase = true)
+                    })
+                }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
                     groups.forEach { (heading, targetIds) ->
                         if (targetIds.isNotEmpty()) {

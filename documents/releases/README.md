@@ -1,3 +1,5 @@
+[Android 3.0.3.139 复用静态表盘与目录分组，修正分享面板识别](android/release_notes_v3.0.3.139.md)。
+
 [Android 3.0.3.138 优化同步、历史恢复与长文目录交互](android/release_notes_v3.0.3.138.md)。
 
 [Android 3.0.3.137 改善计时与目录绘制并修复验收阻塞](android/release_notes_v3.0.3.137.md)。

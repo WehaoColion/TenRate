@@ -17,6 +17,7 @@ fn classify(xml: &str, focus: &str) -> Screen {
     if lines.next().is_some() || fields.len() != 3 || fields[1] != "u0" ||
         !xml.contains("<hierarchy") || !xml.trim_end().ends_with("</hierarchy>") {return Screen::Other;}
     let (owner, screen) = match fields[2] {
+        "com.android.intentresolver/com.android.intentresolver.ChooserActivityLauncher" |
         "com.android.intentresolver/.ChooserActivity" |
         "com.android.intentresolver/com.android.intentresolver.ChooserActivity" |
         "com.android.intentresolver/com.android.internal.app.ChooserActivity" =>
@@ -86,6 +87,10 @@ mod tests {
         let chooser=xml(RESOLVER,&["android:id/chooser_header","com.android.intentresolver:id/scrollable_image_preview","android:id/resolver_list"]);
         let f=focus("com.android.intentresolver/.ChooserActivity");
         assert_eq!(classify(&chooser,&f),Screen::ImageChooser);
+        let launcher=focus("com.android.intentresolver/com.android.intentresolver.ChooserActivityLauncher");
+        assert_eq!(classify(&chooser,&launcher),Screen::ImageChooser);
+        assert_eq!(classify(&chooser,&launcher.replace("Launcher","LauncherExtra")),Screen::Other);
+        assert_eq!(classify(&chooser.replace("scrollable_image_preview","text_preview"),&launcher),Screen::Other);
         let app=xml(APP,&["android:id/content"]);
         let a=focus("com.ofairyo.gridtimer/.MainActivity");
         assert_eq!(classify(&app,&a),Screen::Application);
