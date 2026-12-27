@@ -210,7 +210,7 @@ internal fun <T> resolveMissingMediaHashes(
 const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope.launch {
         initializationJob.join()
         // Give the first frame and initial user action priority. Every iteration
-        // yields, uses tryLock, and packs at most one row. Restart resumes via the
+        // yields and uses tryLock. Restart resumes via the
         // persisted encoding queue; no current/history row is discarded.
         delay(2_000L)
         // Cache copies are not part of the SQLite writer transaction.
@@ -222,12 +222,17 @@ const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope
         var afterId = 0L
         var completedBatches = 0L
         var nextIdleDelay = 1_000L
+        var nextAutoCheck = 0L
+        var lastPhysicalCheck = 0L
+        var packing = false
+        var idleProof: PersistPreflightStamp? = null
         while (true) {
             if (!noteMaintenanceMayStart(5_000L) || !writeMutex.tryLock()) {
                 delay(1_000L)
                 continue
             }
             val maintenanceStarted = android.os.SystemClock.elapsedRealtime()
+            var idleBatch = false
             var admitted = false
             var failed = false
             val next = try {
@@ -238,10 +243,34 @@ const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope
                 if (cursorWorkspace != workspaceKey) {
                     cursorWorkspace = workspaceKey
                     afterId = 0L
+                    nextAutoCheck = 0L
+                    lastPhysicalCheck = 0L
+                    packing = false
+                    idleProof = null
                 }
                 if (!noteMaintenanceMayStart(5_000L) || futureSchemaVersion != null ||
                     loadedFromRecoveryCandidate || persistenceWriteBlockedReason != null) null
                 else withContext(Dispatchers.IO) {
+                    if (explicitMaintenanceRunning()) return@withContext null
+                    if (maintenanceStarted >= nextAutoCheck) {
+                        val batch = guardedStorageStep(workspaceKey, idleProof, { idleProof = it }) {
+                            stateDatabase.packIdleHistory(workspaceKey)
+                        }
+                        val physicalDue = lastPhysicalCheck == 0L || (packing && !batch.first) ||
+                            maintenanceStarted - lastPhysicalCheck >= 60_000L
+                        packing = batch.first
+                        if (physicalDue && noteMaintenanceMayStart(5_000L)) {
+                            stateDatabase.reclaimUnusedStorage(workspaceKey, -1L, batch.second,
+                                allowRewrite = !packing || lastPhysicalCheck != 0L) { }
+                            lastPhysicalCheck = maintenanceStarted
+                        }
+                        if (packing) {
+                            idleBatch = true
+                            admitted = true
+                            return@withContext afterId
+                        }
+                        nextAutoCheck = maintenanceStarted + 15_000L
+                    }
                     val cached = verifiedWritePreflight?.takeIf { it.first == workspaceKey }
                         ?: return@withContext null
                     // No valid workspace proof means no background writer.
@@ -276,7 +305,8 @@ const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope
                     completedBatches++
                     // Keep a low duty cycle even on slow storage. Never shorten
                     // the idle interval after an expensive writer transaction.
-                    nextIdleDelay = historyCompactionIdleDelay(heldMs)
+                    nextIdleDelay = if (idleBatch) (heldMs * 2L).coerceIn(25L, 2_000L)
+                        else historyCompactionIdleDelay(heldMs)
                     if (heldMs >= 50L || completedBatches == 1L || completedBatches % 64L == 0L) {
                         Log.i("NoteSaveLatency", "maintenance=history_compaction heldMs=$heldMs batches=$completedBatches nextIdleMs=$nextIdleDelay")
                     }
@@ -730,7 +760,7 @@ mod tests {
 }
 
 
-// Final emission: explicit physical maintenance, never in autosave or startup.
+// Physical maintenance is serialized with the repository writer after initialization.
 #[path = "android_history_sweep.rs"]
 mod history_sweep;
 
@@ -758,7 +788,8 @@ pub fn finalize_storage(path: &str, source: &str) -> Result<String, String> {
 }
 
 const STORAGE_DATABASE: &str = r####"    // Only physical allocation changes. No logical recovery row is removed.
-    internal fun reclaimUnusedStorage(workspaceKey: String, baselineBytes: Long, onStage: (StorageMaintenancePhase) -> Unit): StorageMaintenanceResult = tracedSnapshotMonitor("storageReclaim") {
+    internal fun reclaimUnusedStorage(workspaceKey: String, baselineBytes: Long,
+        idleSavings: Long? = null, allowRewrite: Boolean = true, onStage: (StorageMaintenancePhase) -> Unit): StorageMaintenanceResult = tracedSnapshotMonitor("storageReclaim") {
         val database = writableDatabase
         check(!database.inTransaction())
         fun scalar(pragma: String): Long = database.rawQuery("PRAGMA $pragma", null).use {
@@ -769,12 +800,16 @@ const STORAGE_DATABASE: &str = r####"    // Only physical allocation changes. No
                 check(it.moveToFirst() && it.getInt(0) == 0) { "SQLite checkpoint is busy." }
             }
         }
-        val before = baselineBytes
+        val before = baselineBytes.takeIf { it >= 0L } ?: storageBytesOnDisk()
         onStage(StorageMaintenancePhase.CHECKPOINT)
         checkpoint()
         onStage(StorageMaintenancePhase.MEASURING)
         val freeBytes = scalar("freelist_count") * scalar("page_size")
-        if (freeBytes >= 8L * 1024L * 1024L) {
+        // Smaller frames can leave partial pages that freelist_count cannot see.
+        val threshold = (databaseFile.length() / 20L).coerceIn(32L * 1024L, 16L * 1024L * 1024L)
+        val rewrite = if (idleSavings == null) freeBytes >= 8L * 1024L * 1024L
+            else freeBytes >= threshold || (allowRewrite && idleSavings >= threshold)
+        if (rewrite) {
             val available = android.os.StatFs(requireNotNull(databaseFile.parentFile).path).availableBytes
             val dbBytes = databaseFile.length()
             if (dbBytes > (available - 64L * 1024L * 1024L).coerceAtLeast(0L) / 2L) {
@@ -792,7 +827,8 @@ const STORAGE_DATABASE: &str = r####"    // Only physical allocation changes. No
         } else {
             android.util.Log.i("StorageReclaim", "stage=post_checkpoint decision=free_pages_below_threshold freePageBytes=$freeBytes")
         }
-        withSnapshotWriteTransaction { finishStorageSweep(workspaceKey) }
+        if (idleSavings == null) withSnapshotWriteTransaction { finishStorageSweep(workspaceKey) }
+        if (rewrite) withSnapshotWriteTransaction { acknowledgeIdleRewrite(database, workspaceKey) }
         checkpoint()
         onStage(StorageMaintenancePhase.FINAL_MEASURE)
         val after = storageBytesOnDisk()
@@ -804,6 +840,40 @@ const STORAGE_DATABASE: &str = r####"    // Only physical allocation changes. No
 
 const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance = MutableStateFlow(StorageMaintenanceState())
     internal val storageMaintenanceState = mutableStorageMaintenance.asStateFlow()
+    private fun explicitMaintenanceRunning() = mutableStorageMaintenance.value.phase.running
+
+    // Called only while holding writeMutex. Never promote a current-only stamp
+    // to a global preflight, and publish receipts only after the SQLite commit.
+    private fun <T> guardedStorageStep(owner: String, previousProof: PersistPreflightStamp? = null,
+        remember: (PersistPreflightStamp?) -> Unit = {}, action: () -> T): T {
+        check(owner == activeWorkspaceKey && futureSchemaVersion == null &&
+            persistenceWriteBlockedReason == null && !loadedFromRecoveryCandidate)
+        var checkedProof: PersistPreflightStamp? = null
+        val files = workspaceFiles(owner)
+        fun stamp() = PersistPreflightStamp(stateDatabase.snapshotWriteStamp(),
+            persistFileStamp(files.state), persistFileStamp(files.backup))
+        val fullProof = verifiedWritePreflight?.takeIf { it.first == owner }?.second
+        verifiedWritePreflight = null
+        var nextFull: PersistPreflightStamp? = null
+        val current = stateDatabase.withSnapshotWriteTransaction {
+            val before = stamp()
+            if (before != fullProof && before != previousProof) {
+                futureSchemaVersionOnAnySurface(owner, currentOnlyForLocalWrite = true)?.let {
+                    throw LocalSnapshotSchemaException(it)
+                }
+            }
+            val batch = action()
+            val after = stamp()
+            val checked = after.takeIf { before.primary == it.primary && before.backup == it.backup }
+            // A current-only preflight never becomes a global write receipt.
+            if (before == fullProof) nextFull = checked
+            checkedProof = checked
+            batch
+        }
+        nextFull?.let { verifiedWritePreflight = owner to it }
+        remember(checkedProof)
+        return current
+    }
 
     @Synchronized
     internal fun startStorageMaintenance() {
@@ -831,27 +901,9 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
                             terminal = StorageMaintenanceState(StorageMaintenancePhase.BLOCKED)
                             break
                         }
-                        val files = workspaceFiles(owner)
-                        fun stamp() = PersistPreflightStamp(stateDatabase.snapshotWriteStamp(),
-                            persistFileStamp(files.state), persistFileStamp(files.backup))
-                        val fullProof = verifiedWritePreflight?.takeIf { it.first == owner }?.second
-                        verifiedWritePreflight = null
-                        var nextFull: PersistPreflightStamp? = null
-                        val current = stateDatabase.withSnapshotWriteTransaction {
-                            val before = stamp()
-                            if (before != fullProof && before != previousProof) {
-                                futureSchemaVersionOnAnySurface(owner, currentOnlyForLocalWrite = true)?.let {
-                                    throw LocalSnapshotSchemaException(it)
-                                }
-                            }
-                            val batch = stateDatabase.advanceStorageSweep(owner)
-                            val after = stamp()
-                            previousProof = after.takeIf { before.primary == it.primary && before.backup == it.backup }
-                            // A current-only preflight never becomes a global write receipt.
-                            if (before == fullProof) nextFull = previousProof
-                            batch
+                        val current = guardedStorageStep(owner, previousProof, { previousProof = it }) {
+                            stateDatabase.advanceStorageSweep(owner)
                         }
-                        nextFull?.let { verifiedWritePreflight = owner to it }
                         progress = current
                         mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.HISTORY, progress = current)
                         if (current.complete) {

@@ -291,7 +291,8 @@ const MIGRATION: &str = r####"
         return !memory.lowMemory && memory.availMem >= reserve && javaHeadroom >= reserve
     }
 
-    private fun compactHistoryRow(database: SQLiteDatabase, workspaceKey: String, id: Long, manual: Boolean): Boolean {
+    private fun compactHistoryRow(database: SQLiteDatabase, workspaceKey: String, id: Long, manual: Boolean,
+        onSaving: ((Long) -> Unit)? = null): Boolean {
         check(database.inTransaction())
         val filter = if (manual) "id = ? AND workspace_key = ? AND length(CAST(app_data_json AS BLOB)) <= 4194304"
             else "id = ? AND workspace_key = ?"
@@ -306,6 +307,7 @@ const MIGRATION: &str = r####"
             val largeRaw = manual && measuredBytes > 2L * 1024L * 1024L
             val digest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
             val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
+            if (onSaving != null && (digest.length != 64 || envelope.length != 64)) return@use false
             val payloadColumn = cursor.getColumnIndexOrThrow("app_data_json")
             val stored = if (largeRaw) {
                 if (measuredBytes > 4L * 1024L * 1024L ||
@@ -335,16 +337,24 @@ const MIGRATION: &str = r####"
             // Large raw rows only use the existing v1 encoding, whose reader
             // already supports them. Do not widen the v1 chunk-marker limits.
             // Native seal validates schema, row digest/envelope and exact inflate by byte.
-            if (!largeRaw && NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,
-                    stored, raw, prefix, digest, envelope)) return@use true
+            // Idle repacking only replaces the row by a strictly smaller independent frame.
+            // A chunk plan alone cannot tell how many new payload and reference pages it costs.
+            if (onSaving == null && (manual || !SnapshotPayload.isPacked(stored))) {
+                if (!largeRaw && NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,
+                        stored, raw, prefix, digest, envelope)) return@use true
+            }
             val repacking = manual && SnapshotPayload.isPacked(stored)
             if (repacking && (cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding")) != 1 ||
-                    stored.length !in 2048..262144 || raw.length > 262144)) return@use false
+                    stored.length !in 1024..2097152 || raw.length > 2097152)) return@use false
             val storedBytes = if (largeRaw || repacking) measuredBytes
                 else if (manual) stored.toByteArray(Charsets.UTF_8).size.toLong() else 0L
             if (manual && !largeRaw && storedBytes > 2L * 1024L * 1024L) return@use false
             val packed = (if (repacking) NativeSnapshotVerifier.repackHistory(stored, prefix, digest, envelope)
                 else NativeSnapshotVerifier.seal(raw, prefix, digest, envelope)) ?: return@use false
+            // The legacy key queue can revisit a densely repacked row. Never
+            // replace that frame with a larger fast encoding or churn identical bytes.
+            if (!manual && SnapshotPayload.isPacked(stored) &&
+                (packed == stored || packed.length > stored.length)) return@use false
             if (manual) {
                 if (packed.length.toLong() >= storedBytes ||
                     (largeRaw && storedBytes - packed.length < 4096L)) return@use false
@@ -371,12 +381,13 @@ const MIGRATION: &str = r####"
                 check(it.moveToFirst()); it.getString(0)
             }
             check(roundTrip == packed) { "Compressed history write did not round-trip" }
-            if (largeRaw) check(NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 4 * 1024 * 1024) == raw) {
+            if (largeRaw || (onSaving != null && !repacking)) check(NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 4 * 1024 * 1024) == raw) {
                 "Large history readback did not reproduce the original."
             }
-            if (repacking) check(NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 256 * 1024) == raw) {
+            if (repacking) check(NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 2 * 1024 * 1024) == raw) {
                 "Repacked history readback did not reproduce the original."
             }
+            onSaving?.invoke(storedBytes - packed.length)
             true
         }
     }
@@ -408,7 +419,7 @@ const BRIDGE: &str = r####"
         }.getOrNull()
 
     fun repackHistory(stored: String, prefix: String, digest: String, envelope: String): String? =
-        if (!available || key.size != 32 || stored.length !in 2048..262144) null else runCatching {
+        if (!available || key.size != 32 || stored.length !in 1024..2097152) null else runCatching {
             nativeRepackHistory(stored, prefix, digest, envelope, APP_DATA_SCHEMA_VERSION, key)
         }.getOrNull()
 

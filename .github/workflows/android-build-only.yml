@@ -1,8 +1,8 @@
-# 3.0.3.142 - Compile and sign only. No device or publishing jobs.
-name: Android build only 3.0.3.142
+# 3.0.3.143 - Compile and sign only. No device or publishing jobs.
+name: Android build only 3.0.3.143
 on:
   push:
-    branches: ['fix/android-3.0.3.142']
+    branches: ['fix/android-3.0.3.143']
 
 permissions:
   contents: read

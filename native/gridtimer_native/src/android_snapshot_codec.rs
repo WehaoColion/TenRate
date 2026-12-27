@@ -348,13 +348,13 @@ fn seal_for_storage(
     seal(raw, prefix, expected, envelope, supported, key).filter(|packed| packed.len() < raw.len())
 }
 
-// Explicit storage maintenance only. Refuse oversized, unsealed, mismatched,
+// Idle or explicit storage maintenance only. Refuse oversized, unsealed, mismatched,
 // or already densely encoded rows rather than spending CPU on the save path.
 fn repack_for_maintenance(stored: &str, prefix: &str, expected: &str, envelope: &str,
     supported: i32, key: &[u8]) -> Option<String> {
-    if !(2048..=256 * 1024).contains(&stored.len()) || !valid_digest(envelope) { return None; }
+    if !(1024..=2 * 1024 * 1024).contains(&stored.len()) || !valid_digest(envelope) { return None; }
     let old = Packed::parse(stored.as_bytes())?;
-    if old.raw_len > 256 * 1024 || old.sealed_supported > supported
+    if old.raw_len > 2 * 1024 * 1024 || old.sealed_supported > supported
         || !old.matches_row(prefix, expected, envelope) || !old.authenticated(key) { return None; }
     // RFC 1950 FLEVEL is solely a skip hint on an authenticated frame.
     // It must never authorize reading or rewriting content.
@@ -363,9 +363,9 @@ fn repack_for_maintenance(stored: &str, prefix: &str, expected: &str, envelope: 
     let packed = seal_at_level(raw.as_bytes(), prefix, expected, envelope,
         old.sealed_supported, key, Compression::default())?;
     // No replacement unless the actual ASCII frame (marker, metadata, tag and
-    // Base64 included) saves at least 1 KiB and one eighth of its old size.
+    // Base64 included) saves at least 256 bytes and 5% of its old size.
     let saving = stored.len().checked_sub(packed.len())?;
-    (saving >= 1024 && saving >= stored.len().div_ceil(8)).then_some(packed)
+    (saving >= 256 && saving >= stored.len().div_ceil(20)).then_some(packed)
 }
 
 #[no_mangle]
@@ -560,7 +560,7 @@ mod tests {
         let mut bytes = Packed::parse(stored.as_bytes()).unwrap().bytes().to_vec();
         *bytes.last_mut().unwrap() ^= 1;
         assert!(candidate(&encoded(&bytes),&prefix,&expected,&envelope,&KEY).is_none());
-        let too_large = format!(r#"{{"schemaVersion":15,"padding":"{}"}}"#,raw.repeat(2).replace('"',"x"));
+        let too_large = format!(r#"{{"schemaVersion":15,"padding":"{}"}}"#,raw.repeat(10).replace('"',"x"));
         let (s,p,e,f) = fixture(too_large.as_bytes());
         assert!(candidate(&s,&p,&e,&f,&KEY).is_none());
     }
