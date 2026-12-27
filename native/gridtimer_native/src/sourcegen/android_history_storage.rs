@@ -292,7 +292,7 @@ const MIGRATION: &str = r####"
     }
 
     private fun compactHistoryRow(database: SQLiteDatabase, workspaceKey: String, id: Long, manual: Boolean,
-        onSaving: ((Long) -> Unit)? = null): Boolean {
+        onSaving: ((Long) -> Unit)? = null, shareOnly: Boolean = false): Boolean {
         check(database.inTransaction())
         val filter = if (manual) "id = ? AND workspace_key = ? AND length(CAST(app_data_json AS BLOB)) <= 4194304"
             else "id = ? AND workspace_key = ?"
@@ -322,8 +322,9 @@ const MIGRATION: &str = r####"
                     Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
                 } catch (_: java.nio.charset.CharacterCodingException) { return@use false }
             } else cursor.getString(payloadColumn)
+            if (shareOnly && !SnapshotPayload.isPacked(stored)) return@use false
             val raw = if (manual && SnapshotPayload.isPacked(stored)) {
-                NativeSnapshotVerifier.decode(stored, 2 * 1024 * 1024) ?: return@use false
+                NativeSnapshotVerifier.decode(stored, if (shareOnly) 256 * 1024 else 2 * 1024 * 1024) ?: return@use false
             } else runCatching { SnapshotPayload.decode(stored) }.getOrElse {
                 // Do not alter an unreadable row. The original verified
                 // read path still applies its recovery/read-only barriers.
@@ -339,10 +340,12 @@ const MIGRATION: &str = r####"
             // Native seal validates schema, row digest/envelope and exact inflate by byte.
             // Idle repacking only replaces the row by a strictly smaller independent frame.
             // A chunk plan alone cannot tell how many new payload and reference pages it costs.
+            if (shareOnly && stored.length * 5 < raw.toByteArray(Charsets.UTF_8).size) return@use false
             if (onSaving == null && (manual || !SnapshotPayload.isPacked(stored))) {
                 if (!largeRaw && NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,
                         stored, raw, prefix, digest, envelope)) return@use true
             }
+            if (shareOnly) return@use false
             val repacking = manual && SnapshotPayload.isPacked(stored)
             if (repacking && (cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding")) != 1 ||
                     stored.length !in 1024..2097152 || raw.length > 2097152)) return@use false

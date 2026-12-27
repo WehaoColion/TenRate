@@ -9,7 +9,8 @@ const FINISH: &str = "DELETE FROM history_storage_sweep WHERE owner_hash=? AND t
 pub fn database_methods() -> String {
     let automatic = AUTOMATIC.replace("__AUTO_SCHEMA__", AUTO_SCHEMA)
         .replace("__AUTO_LOAD__", AUTO_LOAD).replace("__AUTO_STORE__", AUTO_STORE)
-        .replace("__AUTO_ROWS__", AUTO_ROWS);
+        .replace("__AUTO_ROWS__", AUTO_ROWS)
+        .replace("__SHARE_ROWS__", SHARE_ROWS);
     (automatic + METHODS).replace("__SCHEMA__", SCHEMA).replace("__LOAD__", LOAD).replace("__STORE__", STORE)
         .replace("__LAST__", LAST).replace("__NEXT__", NEXT).replace("__FINISH__", FINISH)
 }
@@ -20,6 +21,10 @@ const AUTO_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history_auto_pack (owner_h
 const AUTO_LOAD: &str = "SELECT after_id,saved_bytes FROM history_auto_pack WHERE owner_hash=?";
 const AUTO_STORE: &str = "INSERT OR REPLACE INTO history_auto_pack(owner_hash,after_id,saved_bytes) VALUES(?,?,?)";
 const AUTO_ROWS: &str = "SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=0 AND id>?2 UNION ALL SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=1 AND id>?2 ORDER BY id LIMIT 16";
+
+// Read only a bounded run of packed rows. Do not scan an entire workspace looking
+// for good candidates. Hold the short tail for the next saves to complete a group.
+const SHARE_ROWS: &str = "SELECT id,length(CAST(app_data_json AS BLOB)) FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=? AND storage_encoding=1 AND id>? AND id<=? ORDER BY id LIMIT 8";
 
 const AUTOMATIC: &str = r####"    internal fun packIdleHistory(owner: String): Pair<Boolean, Long> {
         val db = writableDatabase
@@ -36,7 +41,7 @@ const AUTOMATIC: &str = r####"    internal fun packIdleHistory(owner: String): P
         val ids = db.rawQuery("__AUTO_ROWS__", arrayOf(owner, after.toString())).use { cursor ->
             buildList<Long> { while (cursor.moveToNext()) add(cursor.getLong(0)) }
         }
-        if (ids.isEmpty()) return false to saved
+        if (ids.isEmpty()) return (exists && after > 0L && shareIdleGroup(db, owner, hash, after)) to saved
         val started = android.os.SystemClock.elapsedRealtime()
         for (id in ids) {
             compactHistoryRow(db, owner, id, manual = true, onSaving = { saved += it })
@@ -46,6 +51,41 @@ const AUTOMATIC: &str = r####"    internal fun packIdleHistory(owner: String): P
         if (!exists) db.execSQL("__AUTO_SCHEMA__")
         db.execSQL("__AUTO_STORE__", arrayOf<Any>(hash, after, saved))
         return true to saved
+    }
+
+    // Probe the actual SQLite trees including references, overflow, manifests
+    // and indexes. Rejecting a group rolls back *all* changes before advancing
+    // its scheduling cursor in a new transaction. No history record is dropped.
+    private fun shareIdleGroup(db: SQLiteDatabase, owner: String, hash: String, through: Long): Boolean {
+        val after = db.rawQuery("__AUTO_LOAD__", arrayOf("chunks:$hash")).use {
+            if (it.moveToFirst()) it.getLong(0) else 0L
+        }
+        val group = db.rawQuery("__SHARE_ROWS__", arrayOf(owner, after.toString(), through.toString())).use { c ->
+            buildList<Pair<Long, Long>> { while (c.moveToNext()) add(c.getLong(0) to c.getLong(1)) }
+        }
+        if (group.size < 8) return false
+        val end = group.last().first
+        val candidates = group.filter { it.second in 8192L..262144L }
+        if (candidates.isNotEmpty()) {
+            fun pages(pragma: String) = db.rawQuery("PRAGMA $pragma", null).use {
+                check(it.moveToFirst()); it.getLong(0)
+            }
+            fun used() = pages("page_count") - pages("freelist_count")
+            val before = used()
+            var changed = false
+            for ((id, _) in candidates) {
+                if (compactHistoryRow(db, owner, id, manual = true, shareOnly = true)) changed = true
+            }
+            if (changed && used() >= before) throw StorageGroupNotSmaller(end)
+        }
+        finishIdleGroup(owner, end)
+        return true
+    }
+
+    internal fun finishIdleGroup(owner: String, through: Long) {
+        val db = writableDatabase
+        check(db.inTransaction())
+        db.execSQL("__AUTO_STORE__", arrayOf<Any>("chunks:" + sha256(owner), through, 0L))
     }
 
     private fun acknowledgeIdleRewrite(db: SQLiteDatabase, owner: String) {
@@ -136,6 +176,24 @@ mod tests {
         db.execute_batch("WITH RECURSIVE n(i) AS (VALUES(5) UNION ALL SELECT i+1 FROM n WHERE i<100)
             INSERT INTO snapshot_history SELECT i,'a',i%2,'new' FROM n").unwrap();
         assert_eq!(next("a"), (5..21).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn sharing_uses_only_processed_packed_rows_for_one_owner_in_bounded_groups() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY, workspace_key TEXT, storage_encoding INTEGER, app_data_json TEXT);
+            CREATE INDEX history_encoding_queue ON snapshot_history(workspace_key,storage_encoding,id);
+            INSERT INTO snapshot_history VALUES(1,'a',1,'done'),(2,'b',1,'other'),(3,'a',2,'marker'),(4,'a',0,'raw');
+            WITH RECURSIVE n(i) AS (VALUES(5) UNION ALL SELECT i+1 FROM n WHERE i<100)
+            INSERT INTO snapshot_history SELECT i,'a',1,'文' FROM n").unwrap();
+        let select = |after: i64, through: i64| {
+            db.prepare(SHARE_ROWS).unwrap().query_map(params!["a",after,through], |r|
+                Ok((r.get::<_,i64>(0)?, r.get::<_,i64>(1)?)))
+                .unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(select(1,6), [(5,3),(6,3)]);
+        assert_eq!(select(7,100), (8..16).map(|id| (id,3)).collect::<Vec<_>>());
+        assert!(select(99,99).is_empty());
     }
 
     #[test]

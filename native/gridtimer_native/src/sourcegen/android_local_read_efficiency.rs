@@ -253,8 +253,19 @@ const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope
                 else withContext(Dispatchers.IO) {
                     if (explicitMaintenanceRunning()) return@withContext null
                     if (maintenanceStarted >= nextAutoCheck) {
-                        val batch = guardedStorageStep(workspaceKey, idleProof, { idleProof = it }) {
-                            stateDatabase.packIdleHistory(workspaceKey)
+                        val batch = try {
+                            guardedStorageStep(workspaceKey, idleProof, { idleProof = it }) {
+                                stateDatabase.packIdleHistory(workspaceKey)
+                            }
+                        } catch (rejected: StorageGroupNotSmaller) {
+                            // The pinned transaction ended without setTransactionSuccessful.
+                            // Record only the cursor, with a fresh preflight after rollback.
+                            guardedStorageStep(workspaceKey, null, { idleProof = it }) {
+                                stateDatabase.finishIdleGroup(workspaceKey, rejected.through)
+                            }
+                            idleBatch = true
+                            admitted = true
+                            return@withContext afterId
                         }
                         val physicalDue = lastPhysicalCheck == 0L || (packing && !batch.first) ||
                             maintenanceStarted - lastPhysicalCheck >= 60_000L
@@ -971,6 +982,7 @@ internal data class StorageMaintenanceState(
     val progress: StorageSweepProgress? = null
 )
 
+internal class StorageGroupNotSmaller(val through: Long) : IllegalStateException()
 internal class StorageMaintenanceInsufficientMemory : IllegalStateException("Insufficient memory for large history packing.")
 internal class StorageMaintenanceInsufficientSpace : IllegalStateException("Insufficient free space for safe SQLite compaction.")
 "####;

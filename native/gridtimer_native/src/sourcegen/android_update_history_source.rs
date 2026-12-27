@@ -223,6 +223,7 @@ internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
         sections = listOf(
             AndroidUpdateSection("存储", listOf(
                 "打开应用后，空闲时会分批压缩旧快照。退出后下次接着整理，新记录也会定期处理。",
+                "连续修改长文时，相同的正文可以共用一份。只有整组记录确实占用更少空间，才会保留这次整理。",
                 "保留原有历史版本、正文和附件。空间不足时暂停整理。"
             ))
         )
