@@ -6,7 +6,7 @@ name: Android signed APK
 
 on:
   push:
-    branches-ignore: ['fix/android-3.0.3.144']
+    branches-ignore: ['fix/android-3.0.3.145']
     paths:
       - 'app/**'
       - 'native/gridtimer_native/**'

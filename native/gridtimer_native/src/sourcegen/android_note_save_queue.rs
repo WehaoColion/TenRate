@@ -108,11 +108,17 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             let mut persistence = source[persistence_start..persistence_end].to_owned();
             replace(&mut persistence,
                 "        val currentBlocks = materializedTextBlocks()",
-                "        // An unchanged visit owns no new write. Do not claim a durable\n        // receipt or wait for storage work owned by other callers. Any accepted\n        // edit/save/restore in this session still takes the durable path below.\n        val visitNeedsBlankDeletion = deleteBlankDraft && blankDraftDeletionEligibleAtEntry &&\n            !blankDraftDeleted.value\n        if (editorSession.canLeaveUnmodified(\n                current = currentDraftState(),\n                requiresBlankDeletion = visitNeedsBlankDeletion,\n                workspaceMatches = viewModel.currentWorkspaceKey() == editorWorkspaceKey\n            )) {\n            onComplete(true)\n            return\n        }\n        val currentBlocks = materializedTextBlocks()")?;
+                "        // An unchanged visit owns no new write. Do not claim a durable\n        // receipt or wait for storage work owned by other callers. Any accepted\n        // edit/save/restore in this session still takes the durable path below.\n        val visitNeedsBlankDeletion = deleteBlankDraft && blankDraftDeletionEligibleAtEntry &&\n            !blankDraftDeleted.value\n        if (saveRequestGeneration == 0L && editorSession.canLeaveUnmodified(\n                current = currentDraftState(),\n                requiresBlankDeletion = visitNeedsBlankDeletion,\n                workspaceMatches = viewModel.currentWorkspaceKey() == editorWorkspaceKey\n            )) {\n            onComplete(true)\n            return\n        }\n        val currentBlocks = materializedTextBlocks()")?;
+            replace(&mut persistence,
+                "            content = document.toStorageContent(),",
+                "            content = editorSession.documentAutosave?.contentFor(document) ?: document.toStorageContent(),")?;
             source.replace_range(persistence_start..persistence_end, &persistence);
             replace(&mut source,
                 "    val isSavingDraft = mutableStateOf(false)",
-                "    val isSavingDraft = mutableStateOf(false)\n    val exitSaveGate = NoteEditorExitSaveGate<NoteEntry>()")?;
+                "    val isSavingDraft = mutableStateOf(false)\n    var documentAutosave: DocumentAutosaveReceipt? = null\n    val exitSaveGate = NoteEditorExitSaveGate<NoteEntry>()")?;
+            replace(&mut source,
+                "    DisposableEffect(lifecycleOwner, note.id) {",
+                "    DisposableEffect(viewModel, editorSession) {\n        val leaveDocument = viewModel.enterDocumentEditor()\n        onDispose { leaveDocument() }\n    }\n\n    DisposableEffect(lifecycleOwner, note.id) {")?;
             replace(&mut source,
                 "            viewModel.upsertNote(\n                nextNote,\n                expectedWorkspaceKey = editorWorkspaceKey,",
                 "            viewModel.upsertNoteAutosave(\n                nextNote,\n                expectedWorkspaceKey = editorWorkspaceKey,")?;
@@ -136,7 +142,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                 "            completion.deliver()\n        }\n        when (\n            resolveSmartisanNoteExitAction(\n                base = latestNote,")?;
             replace(&mut source,
                 "        val alreadyDurable = committed != null &&\n            resolveSmartisanNoteExitAction(\n                base = committed,\n                candidate = candidate,\n                deleteBlankDraft = false\n            ) == SmartisanNoteExitAction.Noop\n        if (alreadyDurable && !needsBlankDeletion) {",
-                "        // Compare the complete NoteEntry, including non-text blocks and\n        // protection/history metadata. A text-only projection cannot prove this\n        // captured document is durable.\n        val alreadyDurable = editorSession.exitSaveGate.canSkipDurableExit(\n            cachedDraft = committed,\n            visibleDraft = latestNote,\n            candidate = candidate,\n            queueEpoch = viewModel.noteMutationEpoch()\n        )\n        if (alreadyDurable && !needsBlankDeletion) {")?;
+                "        // Compare the complete NoteEntry, including non-text blocks and\n        // protection/history metadata. A text-only projection cannot prove this\n        // captured document is durable.\n        val alreadyDurable = editorSession.exitSaveGate.canSkipDurableExit(\n            cachedDraft = committed,\n            visibleDraft = latestNote,\n            candidate = candidate,\n            queueEpoch = viewModel.noteMutationEpoch()\n        )\n        if (alreadyDurable && !needsBlankDeletion &&\n            viewModel.currentWorkspaceKey() == editorWorkspaceKey &&\n            viewModel.appData.value.notes.firstOrNull { it.id == candidate.id } == candidate) {")?;
             replace(&mut source,
                 "        when (\n            resolveSmartisanNoteExitAction(\n                base = latestNote,\n                candidate = candidate,\n                deleteBlankDraft = deleteBlankDraft && blankDraftDeletionEligibleAtEntry\n            )\n        ) {",
                 "        val requestedExitAction = resolveSmartisanNoteExitAction(\n            base = latestNote,\n            candidate = candidate,\n            deleteBlankDraft = deleteBlankDraft && blankDraftDeletionEligibleAtEntry\n        )\n        // A queued autosave or explicit mutation can change the repository before\n        // this request runs. Only the verified fast path above may omit a captured\n        // upsert; an uncertain Noop must never flush an unrelated predecessor.\n        val exitAction = if (requestedExitAction == SmartisanNoteExitAction.Noop)\n            SmartisanNoteExitAction.SaveAndFlush else requestedExitAction\n        when (exitAction) {")?;
@@ -217,10 +223,14 @@ const STAGE_DIAGNOSTIC: &str = r####"    // Bounded slow-operation diagnostics c
 
 const AUTOSAVE: &str = r####"    // Only the editor debounce uses replacement semantics. Explicit saves, local
     // versions, deletion, protection transitions and lifecycle flushes stay FIFO barriers.
+    internal fun enterDocumentEditor(): () -> Unit = repository.enterDocumentEditor()
+
     fun upsertNoteAutosave(
         note: NoteEntry,
         expectedWorkspaceKey: String = currentWorkspaceKey(),
         onDurableEpoch: ((Long) -> Unit)? = null,
+        onAdmitted: ((Long) -> Unit)? = null,
+        onDocumentCommit: ((NoteEntry) -> Unit)? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         // Protected drafts must be sealed before the existing background lock can
@@ -232,12 +242,13 @@ const AUTOSAVE: &str = r####"    // Only the editor debounce uses replacement se
         }
         var admittedEpoch: Long? = null
         val awaitOwnCommit = noteMutationController.enqueueEditorAutosave(expectedWorkspaceKey, note.id,
-            onAcceptedEpoch = { admittedEpoch = it }) {
+            onAcceptedEpoch = { admittedEpoch = it; onAdmitted?.invoke(it) }) {
             // Only a surviving draft reaches SQLite. Its UI receipt belongs to
             // this exact write, including storage and workspace failures.
             val persistedNote = noteForPersistence(note, expectedWorkspaceKey)
                 ?: return@enqueueEditorAutosave NoteSaveResult.failed(NoteSaveFailure.SERIALIZATION_FAILED)
-            repository.upsertNoteDurablyResult(persistedNote, expectedWorkspaceKey, reason = "document_autosave")
+            repository.upsertNoteDurablyResult(persistedNote, expectedWorkspaceKey,
+                reason = "document_autosave", onDocumentCommit = onDocumentCommit)
         }
         viewModelScope.launch {
             val saved = awaitOwnCommit() && currentWorkspaceKey() == expectedWorkspaceKey
@@ -1092,6 +1103,45 @@ class NoteSaveQueueTest {
 pub const EXIT_SAVE_GATE_PATH: &str = "com/ofairyo/gridtimer/ui/NoteEditorExitSaveGate.kt";
 pub const EXIT_SAVE_GATE_CONTENTS: &str = r####"package com.ofairyo.gridtimer.ui
 
+import com.ofairyo.gridtimer.data.NoteEntry
+import com.ofairyo.gridtimer.data.NoteEntryKind
+
+// One editor submission, one FIFO position and its actual post-commit row.
+// Timestamps and revision stacks are assigned by storage. Never infer a
+// successful save by comparing only the visible text or reading a later row.
+internal class DocumentAutosaveReceipt(
+    private val workspace: String,
+    private val submitted: NoteEntry
+) {
+    private var epoch: Long? = null
+    @Volatile private var committed: NoteEntry? = null
+
+    fun admitted(value: Long) { epoch = value }
+
+    fun record(row: NoteEntry) {
+        if (submitted.kind != NoteEntryKind.DOCUMENT || submitted.encryption != null ||
+            submitted.deletedAtEpochMillis != null || submitted.encryptionUnlocked) return
+        if (submitted.copy(updatedAtEpochMillis = row.updatedAtEpochMillis,
+                revisions = row.revisions, versions = row.versions,
+                latestVersionId = row.latestVersionId) == row) committed = row
+    }
+
+    fun durableRow(): NoteEntry? = committed
+
+    fun contentFor(document: com.ofairyo.gridtimer.data.NoteDocument): String? =
+        if (submitted.document == document) submitted.content else null
+
+    // Capture admission on the UI thread. The FIFO worker reads the result
+    // only after the autosave has finished, even if Back raced its callback.
+    fun forExit(owner: String, queueEpoch: Long, draft: NoteEntry): ((NoteEntry?) -> Boolean)? {
+        if (workspace != owner || epoch != queueEpoch) return null
+        return { current ->
+            val saved = committed
+            saved != null && current == saved && (draft == submitted || draft == saved)
+        }
+    }
+}
+
 // An accepted exit belongs to the retained draft session, rather than a single
 // composition. Disposing its UI cannot abandon its eventual storage result.
 internal class NoteEditorExitSaveGate<D> {
@@ -1296,10 +1346,36 @@ const DOCUMENT_BACK_NEW: &str = r####"    fun handleBack() {
 pub const EXIT_SAVE_GATE_TEST_PATH: &str = "com/ofairyo/gridtimer/ui/NoteEditorExitSaveGateTest.kt";
 pub const EXIT_SAVE_GATE_TEST_CONTENTS: &str = r####"package com.ofairyo.gridtimer.ui
 
+import com.ofairyo.gridtimer.data.NoteEntry
+import com.ofairyo.gridtimer.data.NoteEntryKind
 import org.junit.Assert.*
 import org.junit.Test
 
 class NoteEditorExitSaveGateTest {
+    @Test fun racingBackReusesOnlyItsOwnCommittedDocument() {
+        val draft = NoteEntry(id = "page", kind = NoteEntryKind.DOCUMENT, title = "entry")
+        val row = draft.copy(updatedAtEpochMillis = 42L, latestVersionId = "v1")
+        val proof = DocumentAutosaveReceipt("w", draft)
+        assertNull(proof.forExit("w", 1L, draft))
+        proof.admitted(1L)
+        assertEquals(draft.content, proof.contentFor(draft.document))
+        assertNull(proof.contentFor(draft.document.copy(markdownEnabled = !draft.document.markdownEnabled)))
+        val waiting = checkNotNull(proof.forExit("w", 1L, draft))
+        assertFalse(waiting(row))
+        proof.record(row)
+        assertTrue(waiting(row))
+        assertTrue(checkNotNull(proof.forExit("w", 1L, row))(row))
+        assertNull(proof.forExit("other", 1L, row))
+        assertNull(proof.forExit("w", 2L, row))
+        assertFalse(waiting(null))
+        assertFalse(waiting(row.copy(protectionStateRevision = 2L)))
+        assertFalse(waiting(row.copy(latestVersionId = "v2")))
+        assertFalse(checkNotNull(proof.forExit("w", 1L, draft.copy(content = "last input")))(row))
+        val changed = DocumentAutosaveReceipt("w", draft)
+        changed.record(row.copy(pinned = true))
+        assertNull(changed.durableRow())
+    }
+
     @Test fun untouchedBlankVisitAvoidsIOButExplicitDeletionMustNotBeSkipped() {
         val gate = NoteEditorExitSaveGate<String>()
         // New and already persisted untouched blanks pass requiresBlankDeletion=false.

@@ -588,7 +588,7 @@ const AUTOSAVE_AND_PREVIEW: &str = r#"        val entry = editorSession.initialC
         saveState = DocumentEditorSaveState.SAVING
         saveRequestGeneration += 1L
         val generation = saveRequestGeneration
-        delay(520L)
+        delay(350L)
         if (hierarchyHandedOff || isSavingDraft || pendingRevisionRestore != null ||
             generation != saveRequestGeneration || viewModel.currentWorkspaceKey() != editorWorkspaceKey) return@LaunchedEffect
         val draft = captureLiveDocumentDraft()
@@ -603,14 +603,18 @@ const AUTOSAVE_AND_PREVIEW: &str = r#"        val entry = editorSession.initialC
         }
         if (hierarchyHandedOff || isSavingDraft || pendingRevisionRestore != null ||
             generation != saveRequestGeneration || viewModel.currentWorkspaceKey() != editorWorkspaceKey) return@LaunchedEffect
+        val receipt = DocumentAutosaveReceipt(editorWorkspaceKey, nextNote)
+        editorSession.documentAutosave = receipt.takeIf { nextNote.encryption == null }
         viewModel.upsertNoteAutosave(nextNote, expectedWorkspaceKey = editorWorkspaceKey,
+            onAdmitted = receipt::admitted,
+            onDocumentCommit = receipt::record,
             onDurableEpoch = { epoch ->
                 if (editorSaveCallbackActive.get() && !isSavingDraft && !hierarchyHandedOff &&
                     pendingRevisionRestore == null && generation == saveRequestGeneration &&
                     capturedContentStillCurrent() &&
                     viewModel.currentWorkspaceKey() == editorWorkspaceKey &&
                     editorSession.exitSaveGate.recordAutosaveReceipt(epoch, viewModel.noteMutationEpoch())) {
-                    editorSession.lastDurableExitDraft.value = nextNote
+                    editorSession.lastDurableExitDraft.value = receipt.durableRow()
                 }
             }
         ) { saved ->

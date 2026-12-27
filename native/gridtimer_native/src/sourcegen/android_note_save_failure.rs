@@ -29,7 +29,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         ),
         (
             "                reason = reason,\n                onComplete = completePersistence\n            )\n            SmartisanNoteExitAction.DeleteBlankDraft",
-            "                reason = reason,\n                onComplete = completeNotePersistence\n            )\n            SmartisanNoteExitAction.DeleteBlankDraft",
+            "                reason = reason,\n                reuseDocumentCommit = editorSession.documentAutosave?.forExit(\n                    editorWorkspaceKey, viewModel.noteMutationEpoch(), candidate\n                ),\n                onComplete = completeNotePersistence\n            )\n            SmartisanNoteExitAction.DeleteBlankDraft",
         ),
         (
             "localizedToast(context, \"保存失败，笔记仍留在编辑页。\", Toast.LENGTH_LONG).show()",

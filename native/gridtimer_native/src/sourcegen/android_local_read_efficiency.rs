@@ -207,7 +207,20 @@ internal fun <T> resolveMissingMediaHashes(
 }
 "####;
 
-const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope.launch {
+const MAINTENANCE_JOB: &str = r####"    private val documentEditors = DocumentEditorActivity()
+
+    internal fun enterDocumentEditor(): () -> Unit {
+        val leave = documentEditors.enter()
+        return {
+            recordNoteMaintenanceInteraction()
+            leave()
+        }
+    }
+
+    private fun historyMayStart(): Boolean =
+        documentEditors.allClosed() && noteMaintenanceMayStart(5_000L)
+
+    private val historyCompactionJob = scope.launch {
         initializationJob.join()
         // Give the first frame and initial user action priority. Every iteration
         // yields and uses tryLock. Restart resumes via the
@@ -227,7 +240,7 @@ const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope
         var packing = false
         var idleProof: PersistPreflightStamp? = null
         while (true) {
-            if (!noteMaintenanceMayStart(5_000L) || !writeMutex.tryLock()) {
+            if (!historyMayStart() || !writeMutex.tryLock()) {
                 delay(1_000L)
                 continue
             }
@@ -248,10 +261,10 @@ const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope
                     packing = false
                     idleProof = null
                 }
-                if (!noteMaintenanceMayStart(5_000L) || futureSchemaVersion != null ||
+                if (!historyMayStart() || futureSchemaVersion != null ||
                     loadedFromRecoveryCandidate || persistenceWriteBlockedReason != null) null
                 else withContext(Dispatchers.IO) {
-                    if (explicitMaintenanceRunning()) return@withContext null
+                    if (explicitMaintenanceRunning() || !historyMayStart()) return@withContext null
                     if (maintenanceStarted >= nextAutoCheck) {
                         val batch = try {
                             guardedStorageStep(workspaceKey, idleProof, { idleProof = it }) {
@@ -270,7 +283,7 @@ const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope
                         val physicalDue = lastPhysicalCheck == 0L || (packing && !batch.first) ||
                             maintenanceStarted - lastPhysicalCheck >= 60_000L
                         packing = batch.first
-                        if (physicalDue && noteMaintenanceMayStart(5_000L)) {
+                        if (physicalDue && historyMayStart()) {
                             stateDatabase.reclaimUnusedStorage(workspaceKey, -1L, batch.second,
                                 allowRewrite = !packing || lastPhysicalCheck != 0L) { }
                             lastPhysicalCheck = maintenanceStarted
@@ -282,6 +295,7 @@ const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope
                         }
                         nextAutoCheck = maintenanceStarted + 15_000L
                     }
+                    if (!historyMayStart()) return@withContext null
                     val cached = verifiedWritePreflight?.takeIf { it.first == workspaceKey }
                         ?: return@withContext null
                     // No valid workspace proof means no background writer.
@@ -338,6 +352,18 @@ const MAINTENANCE_JOB: &str = r####"    private val historyCompactionJob = scope
 "####;
 
 pub const MAINTENANCE_POLICY: &str = r####"
+
+// A pause to read is not an opportunity to take the editor's SQLite writer.
+// Transitions may overlap, so each composition owns an independent release.
+internal class DocumentEditorActivity {
+    private val count = java.util.concurrent.atomic.AtomicInteger()
+    fun enter(): () -> Unit {
+        val released = java.util.concurrent.atomic.AtomicBoolean()
+        count.incrementAndGet()
+        return { if (released.compareAndSet(false, true)) count.decrementAndGet() }
+    }
+    fun allClosed(): Boolean = count.get() == 0
+}
 
 internal fun historyCompactionIdleDelay(heldMs: Long): Long =
     (heldMs.coerceIn(0L, 3_000L) * 8L).coerceAtLeast(1_000L)
@@ -467,6 +493,18 @@ class MissingMediaHashesTest {
     }
 
     private data class Stamp(val db: Int, val mirror: Int)
+
+    @Test fun optionalHistoryWaitsForLastEditorEvenWithRepeatedDisposal() {
+        val editors = DocumentEditorActivity()
+        val leaveFirst = editors.enter()
+        assertFalse(editors.allClosed())
+        val leaveSecond = editors.enter()
+        leaveFirst()
+        leaveFirst()
+        assertFalse(editors.allClosed())
+        leaveSecond()
+        assertTrue(editors.allClosed())
+    }
 
     @Test fun slowStorageReducesOptionalWriterDutyCycle() {
         assertEquals(1_000L, historyCompactionIdleDelay(0))

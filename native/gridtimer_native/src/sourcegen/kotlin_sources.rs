@@ -19306,7 +19306,9 @@ class TimerRepository(context: Context) {
         note: NoteEntry,
         expectedWorkspaceKey: String,
         reason: String = "note_editor_exit",
-        draftCheckpoint: NoteDraftJournalCheckpoint? = null
+        draftCheckpoint: NoteDraftJournalCheckpoint? = null,
+        onDocumentCommit: ((NoteEntry) -> Unit)? = null,
+        reuseDocumentCommit: ((NoteEntry?) -> Boolean)? = null
     ): NoteSaveResult {
         awaitInitialized()
         val workspaceKey = expectedWorkspaceKey
@@ -19338,7 +19340,13 @@ class TimerRepository(context: Context) {
                 persistImmediately = true,
                 publishAfterDurable = true
             ) { data ->
-                upsertNoteInData(data = data, note = note, timestamp = now())
+                // Recheck the exact committed row under the writer. Returning the
+                // unchanged slice still runs the normal dirty-workspace flush.
+                if (draftCheckpoint == null && note.encryption == null &&
+                    reuseDocumentCommit?.invoke(data.notes.singleOrNull()) == true) {
+                    Log.i("NoteSaveLatency", "phase=document_exit_reuse_commit")
+                    data
+                } else upsertNoteInData(data = data, note = note, timestamp = now())
             }
         }
         var privacyRedactionCompleted = true
@@ -19346,6 +19354,7 @@ class TimerRepository(context: Context) {
             val committedNote = updateAttempt.snapshot?.notes?.firstOrNull { candidate ->
                 candidate.id == note.id && !candidate.isDeleted()
             }
+            if (committedNote != null && committedNote.encryption == null) onDocumentCommit?.invoke(committedNote)
             withContext(Dispatchers.IO) {
                 if (committedNote?.encryption != null) {
                     privacyRedactionCompleted = redactEncryptedNoteRecoveryCopies(
@@ -61245,6 +61254,7 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
         expectedWorkspaceKey: String = currentWorkspaceKey(),
         reason: String = "note_editor_back",
         draftCheckpoint: NoteDraftJournalCheckpoint? = null,
+        reuseDocumentCommit: ((NoteEntry?) -> Boolean)? = null,
         onComplete: (NoteSaveResult) -> Unit
     ) {
         val persistedNote = noteForPersistence(note, expectedWorkspaceKey)
@@ -61262,7 +61272,8 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
                 note = persistedNote,
                 expectedWorkspaceKey = expectedWorkspaceKey,
                 reason = reason,
-                draftCheckpoint = draftCheckpoint
+                draftCheckpoint = draftCheckpoint,
+                reuseDocumentCommit = reuseDocumentCommit
             )
         }
     }

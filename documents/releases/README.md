@@ -1,3 +1,5 @@
+[Android 3.0.3.145 减少知识页返回时的重复保存](android/release_notes_v3.0.3.145.md)。
+
 [Android 3.0.3.144 保护敏感输入并限制同步响应大小](android/release_notes_v3.0.3.144.md)。
 
 [Android 3.0.3.143 自动整理历史和回收数据库空间](android/release_notes_v3.0.3.143.md)。

@@ -1,8 +1,8 @@
-# 3.0.3.144 - Compile and sign only. No device or publishing jobs.
-name: Android build only 3.0.3.144
+# 3.0.3.145 - Compile and sign only. No device or publishing jobs.
+name: Android build only 3.0.3.145
 on:
   push:
-    branches: ['fix/android-3.0.3.144']
+    branches: ['fix/android-3.0.3.145']
 
 permissions:
   contents: read
@@ -261,6 +261,11 @@ jobs:
           $case = 'canonicalDragRejectsChangedAccessAndWorkspaceEvenWithIdenticalRows'
           $result = "app/build/test-results/testReleaseUnitTest/TEST-$package.xml"
           $ui = 'app/build/generated/source/rustAndroid/main/com/ofairyo/gridtimer/ui'
+          $receiptFile = "$ui/NoteEditorExitSaveGate.kt"
+          $receipt = [IO.File]::ReadAllText($receiptFile)
+          $exitSuite = 'com.ofairyo.gridtimer.ui.NoteEditorExitSaveGateTest'
+          $exitCase = 'racingBackReusesOnlyItsOwnCommittedDocument'
+          $exitResult = "app/build/test-results/testReleaseUnitTest/TEST-$exitSuite.xml"
           $filterFile = "$ui/KnowledgeFilterState.kt"
           $studioFile = "$ui/NoteStudioSheet.kt"
           $filters = [IO.File]::ReadAllText($filterFile)
@@ -289,8 +294,19 @@ jobs:
               if ($screen -ceq $studio -or $policy -ceq $filters) { throw 'Missing recent page mutation anchor' }
               [IO.File]::WriteAllText($studioFile, $(if ($variant.accepted) { $screen } else { $studio }))
               [IO.File]::WriteAllText($filterFile, $(if ($variant.accepted) { $filters } else { $policy }))
-              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" --tests "$recentPackage.$recentCase" --tests "$limitSuite.$limitCase" -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
+              $unchecked = $receipt.Replace('current == saved && (draft == submitted', '(draft == submitted')
+              if ($unchecked -ceq $receipt) { throw 'Missing document receipt guard' }
+              [IO.File]::WriteAllText($receiptFile, $(if ($variant.accepted) { $receipt } else { $unchecked }))
+              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" --tests "$recentPackage.$recentCase" --tests "$limitSuite.$limitCase" --tests "$exitSuite.$exitCase" -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
               $code = $LASTEXITCODE
+              [xml]$exitXml = [IO.File]::ReadAllText($exitResult)
+              $exitTests = @($exitXml.testsuite.testcase | Where-Object name -eq $exitCase)
+              if ($exitTests.Count -ne 1 -or $exitTests[0].skipped) { throw 'Document receipt case missing' }
+              if ($variant.accepted) {
+                if ($exitTests[0].failure) { throw 'Style changed document receipt behavior' }
+              } elseif ($exitTests[0].failure.type -ne 'java.lang.AssertionError') {
+                throw 'Stale document receipt went undetected'
+              }
               [xml]$limitXml = [IO.File]::ReadAllText($limitReport)
               $observed = @($limitXml.testsuite.testcase | Where-Object name -eq $limitCase)
               if ($observed.Count -ne 1 -or $observed[0].skipped) { throw 'Response boundary case missing' }
@@ -320,6 +336,7 @@ jobs:
             [IO.File]::WriteAllText($studioFile, $studio)
             [IO.File]::WriteAllText($filterFile, $filters)
             [IO.File]::WriteAllText($mediaFile, $media)
+            [IO.File]::WriteAllText($receiptFile, $receipt)
             [IO.File]::WriteAllText($helper, $original)
           }
           if ((Get-FileHash $apk -Algorithm SHA256).Hash -ne $hash) { throw 'Candidate bytes changed during mutation tests' }
