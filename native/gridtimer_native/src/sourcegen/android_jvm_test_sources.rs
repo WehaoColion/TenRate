@@ -133,6 +133,35 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
 
+class SyncResponseLimitTest {
+    @Test fun oversizedBodyNeverReturnsAPrefix() {
+        val json = "{\"msg\":\"中文😀\"}"
+        val bytes = json.toByteArray()
+        fun read(input: java.io.InputStream) =
+            com.ofairyo.gridtimer.data.readSyncJson(input, bytes.size)
+        org.junit.Assert.assertEquals(json, read(bytes.inputStream()))
+        val excess = (bytes + ByteArray(8192) { 32 }).inputStream()
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { read(excess) }
+        org.junit.Assert.assertEquals(8191, excess.available())
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+            read(byteArrayOf(123, -61, 125).inputStream())
+        }
+    }
+
+    @Test fun attachmentBudgetMatchesPaddedEncodingAndRejectsImpossibleSizes() {
+        for (n in listOf(1, 2, 3, 4, 16384)) {
+            org.junit.Assert.assertEquals(java.util.Base64.getEncoder().encodeToString(ByteArray(n)).length,
+                com.ofairyo.gridtimer.data.mediaEncodedLength(n.toLong()))
+        }
+        org.junit.Assert.assertEquals(22369624, com.ofairyo.gridtimer.data.mediaEncodedLength(16777216L))
+        for (n in listOf(-1L, 0L, 16777217L, Long.MAX_VALUE)) {
+            org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                com.ofairyo.gridtimer.data.mediaEncodedLength(n)
+            }
+        }
+    }
+}
+
 class DocumentInputGuardTest {
     @Test fun hintIsOnlyAFastPathAndNeverOwnsFocus() {
         val a = NoteBlock(id = "a", type = NoteBlockType.TEXT)

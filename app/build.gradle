@@ -281,8 +281,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 36
-        versionCode 30276
-        versionName '3.0.3.143'
+        versionCode 30277
+        versionName '3.0.3.144'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'

@@ -117,7 +117,7 @@ internal fun MyAccountScreen(
     var serverUrl by rememberSaveable { mutableStateOf(syncSession.serverUrl) }
     var email by rememberSaveable { mutableStateOf(syncSession.email) }
     var deviceName by rememberSaveable { mutableStateOf(syncSession.deviceName) }
-    var password by rememberSaveable { mutableStateOf("") }
+    var password by remember(workspaceKey, serverUrl, email) { mutableStateOf("") }
     var accountSettingsExpanded by rememberSaveable { mutableStateOf(false) }
     var languagePickerExpanded by rememberSaveable { mutableStateOf(false) }
     val systemLocale = rememberSystemLocale()
@@ -302,18 +302,20 @@ internal fun MyAccountScreen(
                             imeAction = ImeAction.Next
                         )
                     )
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text(myPageText(MyPageText.PASSWORD)) },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
+                    SensitiveInput {
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text(myPageText(MyPageText.PASSWORD)) },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            )
                         )
-                    )
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -777,16 +779,18 @@ private fun AndroidAiSettingsCard(
                             notice = "填写服务商的接口根地址、模型和专用密钥"
                         }) { Text("自定义服务") }
                     }
-                    OutlinedTextField(
-                        value = configuration.apiKey,
-                        onValueChange = { edit(configuration.copy(apiKey = it)) },
-                        enabled = !saving,
-                        label = { Text(if (configuration.isDeepSeek) "DeepSeek API Key" else "API Key") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    SensitiveInput {
+                        OutlinedTextField(
+                            value = configuration.apiKey,
+                            onValueChange = { edit(configuration.copy(apiKey = it)) },
+                            enabled = !saving,
+                            label = { Text(if (configuration.isDeepSeek) "DeepSeek API Key" else "API Key") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(enabled = !saving, onClick = {
                             val pasted = clipboard.getText()?.text?.trim().orEmpty()

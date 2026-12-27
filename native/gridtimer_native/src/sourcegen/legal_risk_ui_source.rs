@@ -762,16 +762,24 @@ fun LegalRiskScreen(
     val pendingNote = noteToUnlock
     if (pendingNote != null) {
         AlertDialog(
+            properties = androidx.compose.ui.window.DialogProperties(
+                securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+            ),
             onDismissRequest = { if (unlockingId == null) { noteToUnlock = null; password = "" } },
             title = { Text("解锁 ${pendingNote.title.ifBlank { "笔记" }}") },
             text = {
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("密码") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true
-                )
+                SensitiveInput {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("密码") },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
+                        ),
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true
+                    )
+                }
             },
             confirmButton = {
                 TextButton(

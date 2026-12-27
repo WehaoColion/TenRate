@@ -217,6 +217,17 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
     AndroidUpdateEntry(
+        version = "3.0.3.144",
+        updatedAt = "",
+        summary = "保护密码和密钥输入，限制同步异常响应",
+        sections = listOf(
+            AndroidUpdateSection("隐私与同步", listOf(
+                "登录密码不再随页面状态恢复。输入密码或密钥时限制截屏，Android 12 及以上同时隐藏第三方应用悬浮窗。",
+                "附件按清单大小限制下载，超出上限时停止读取。退出登录也会检查回执大小。"
+            ))
+        )
+    ),
+    AndroidUpdateEntry(
         version = "3.0.3.143",
         updatedAt = "",
         summary = "升级后自动整理历史记录，回收数据库空闲空间",

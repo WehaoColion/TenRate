@@ -1,8 +1,8 @@
-# 3.0.3.143 - Compile and sign only. No device or publishing jobs.
-name: Android build only 3.0.3.143
+# 3.0.3.144 - Compile and sign only. No device or publishing jobs.
+name: Android build only 3.0.3.144
 on:
   push:
-    branches: ['fix/android-3.0.3.143']
+    branches: ['fix/android-3.0.3.144']
 
 permissions:
   contents: read
@@ -252,6 +252,11 @@ jobs:
           $apk = (Get-Item app/build/outputs/apk/release/*.apk).FullName
           $hash = (Get-FileHash $apk -Algorithm SHA256).Hash
           $original = [IO.File]::ReadAllText($helper)
+          $mediaFile = Join-Path (Split-Path $helper) 'AccountMediaSync.kt'
+          $media = [IO.File]::ReadAllText($mediaFile)
+          $limitSuite = 'com.ofairyo.gridtimer.ui.SyncResponseLimitTest'
+          $limitCase = 'oversizedBodyNeverReturnsAPrefix'
+          $limitReport = "app/build/test-results/testReleaseUnitTest/TEST-$limitSuite.xml"
           $package = 'com.ofairyo.gridtimer.data.KnowledgeDirectoryOrderTest'
           $case = 'canonicalDragRejectsChangedAccessAndWorkspaceEvenWithIdenticalRows'
           $result = "app/build/test-results/testReleaseUnitTest/TEST-$package.xml"
@@ -272,13 +277,28 @@ jobs:
               $candidate = $original.Replace($variant.old, $variant.new)
               if ($candidate -ceq $original) { throw 'Mutation anchor missing' }
               [IO.File]::WriteAllText($helper, $candidate)
+              $guard = if ($variant.accepted) {
+                $media.Replace('Sync response exceeds byte limit.', 'Response too large.')
+              } else {
+                $media.Replace('if (count > remaining) throw java.io.IOException("Sync response exceeds byte limit.")', 'if (count > remaining) return -1')
+              }
+              if ($guard -ceq $media) { throw 'Missing response guard' }
+              [IO.File]::WriteAllText($mediaFile, $guard)
               $screen = $studio.Replace('.testTag("knowledge_header_recent")', '.testTag("knowledge_header_recent").padding(end = 1.dp)')
               $policy = $filters.Replace('if (trashMode) null else data.activeNotebookDocuments()', 'data.activeNotebookDocuments()')
               if ($screen -ceq $studio -or $policy -ceq $filters) { throw 'Missing recent page mutation anchor' }
               [IO.File]::WriteAllText($studioFile, $(if ($variant.accepted) { $screen } else { $studio }))
               [IO.File]::WriteAllText($filterFile, $(if ($variant.accepted) { $filters } else { $policy }))
-              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" --tests "$recentPackage.$recentCase" -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
+              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" --tests "$recentPackage.$recentCase" --tests "$limitSuite.$limitCase" -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
               $code = $LASTEXITCODE
+              [xml]$limitXml = [IO.File]::ReadAllText($limitReport)
+              $observed = @($limitXml.testsuite.testcase | Where-Object name -eq $limitCase)
+              if ($observed.Count -ne 1 -or $observed[0].skipped) { throw 'Response boundary case missing' }
+              if ($variant.accepted) {
+                if ($observed[0].failure) { throw 'Changed wording altered byte limit behavior' }
+              } elseif ($observed[0].failure.type -ne 'java.lang.AssertionError') {
+                throw 'Truncated response went undetected'
+              }
               [xml]$recentReport = [IO.File]::ReadAllText($recentResult)
               $recentTests = @($recentReport.testsuite.testcase | Where-Object name -eq $recentCase)
               if ($recentTests.Count -ne 1 -or $recentTests[0].skipped) { throw 'Recent page test did not run' }
@@ -299,6 +319,7 @@ jobs:
           } finally {
             [IO.File]::WriteAllText($studioFile, $studio)
             [IO.File]::WriteAllText($filterFile, $filters)
+            [IO.File]::WriteAllText($mediaFile, $media)
             [IO.File]::WriteAllText($helper, $original)
           }
           if ((Get-FileHash $apk -Algorithm SHA256).Hash -ne $hash) { throw 'Candidate bytes changed during mutation tests' }

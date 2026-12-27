@@ -16666,12 +16666,41 @@ private data class MediaWriteResult(
     val currentGeneration: Long = 0L
 )
 
+internal const val SYNC_RECEIPT_BYTES = 64 * 1024
+private const val MAX_MEDIA_BYTES = 16L * 1024L * 1024L
+
+internal fun mediaEncodedLength(size: Long): Int {
+    require(size in 1L..MAX_MEDIA_BYTES)
+    return ((size + 2) / 3 * 4).toInt()
+}
+
+// Count actual bytes after transport decoding. Probe at most one byte beyond the
+// limit so a valid JSON prefix cannot hide a truncated or oversized response.
+internal fun readSyncJson(stream: java.io.InputStream, limit: Int): String {
+    require(limit in 1..(mediaEncodedLength(MAX_MEDIA_BYTES) + SYNC_RECEIPT_BYTES))
+    val bounded = object : java.io.InputStream() {
+        private var remaining = limit
+        private fun charge(count: Int): Int {
+            if (count > remaining) throw java.io.IOException("Sync response exceeds byte limit.")
+            if (count > 0) remaining -= count
+            return count
+        }
+        override fun read(): Int {
+            val value = stream.read()
+            if (value >= 0) charge(1)
+            return value
+        }
+        override fun read(bytes: ByteArray, offset: Int, length: Int): Int =
+            charge(stream.read(bytes, offset, minOf(length, remaining + 1)))
+    }
+    return java.io.InputStreamReader(bounded, Charsets.UTF_8.newDecoder()).readText()
+}
+
 internal object AccountMediaSync {
     private const val MANIFEST_PATH = "/v1/media/manifest"
     private const val UPLOAD_PATH = "/v1/media/upload"
     private const val DOWNLOAD_PATH = "/v1/media/download"
     private const val DELETE_PATH = "/v1/media/delete"
-    private const val MAX_MEDIA_BYTES = 16L * 1024L * 1024L
     private const val CONNECT_TIMEOUT_MILLIS = 12_000
     private const val READ_TIMEOUT_MILLIS = 35_000
     private val sha256Regex = Regex("^[a-fA-F0-9]{64}$")
@@ -17060,7 +17089,8 @@ internal object AccountMediaSync {
                 serverUrl,
                 DOWNLOAD_PATH,
                 token,
-                json.encodeToString(MediaDownloadRequest(attachment.id))
+                json.encodeToString(MediaDownloadRequest(attachment.id)),
+                expectedDownloadBytes = manifestItem.sizeBytes
             )
             val response = json.decodeFromString<MediaDownloadResponse>(raw)
             requireBoundResponseIdentity(
@@ -17075,6 +17105,10 @@ internal object AccountMediaSync {
             require(item.attachmentId == attachment.id) { "Media attachment id mismatch." }
             require(item.sha256.equals(manifestItem.sha256, ignoreCase = true)) {
                 "Media manifest changed during download."
+            }
+            require(item.sizeBytes == manifestItem.sizeBytes &&
+                response.mediaContentBase64.length == mediaEncodedLength(item.sizeBytes)) {
+                "Media payload length mismatch."
             }
             val bytes = Base64.decode(response.mediaContentBase64, Base64.DEFAULT)
             require(bytes.size.toLong() == item.sizeBytes && item.sizeBytes == manifestItem.sizeBytes) {
@@ -17214,8 +17248,15 @@ internal object AccountMediaSync {
         path: String,
         token: String,
         body: String,
-        acceptConflict: Boolean = false
+        acceptConflict: Boolean = false,
+        expectedDownloadBytes: Long = 0L
     ): String {
+        val budget = when (path) {
+            DOWNLOAD_PATH -> mediaEncodedLength(expectedDownloadBytes) + SYNC_RECEIPT_BYTES
+            MANIFEST_PATH -> 16 * 1024 * 1024
+            UPLOAD_PATH, DELETE_PATH -> SYNC_RECEIPT_BYTES
+            else -> error("Unknown media operation.")
+        }
         val endpoint = URL(serverUrl.trim().trimEnd('/') + path)
         require(isCredentialSafeUrl(endpoint.toString())) { "Unsafe media endpoint." }
         val connection = endpoint.openConnection() as HttpURLConnection
@@ -17225,6 +17266,7 @@ internal object AccountMediaSync {
             connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
             connection.readTimeout = READ_TIMEOUT_MILLIS
             connection.doOutput = true
+            connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             connection.setRequestProperty("Authorization", "Bearer $token")
@@ -17232,10 +17274,6 @@ internal object AccountMediaSync {
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { output -> output.write(bytes) }
             val status = connection.responseCode
-            val response = (if (status in 200..299) connection.inputStream else connection.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
-                .orEmpty()
             require(
                 status in 200..299 ||
                     (acceptConflict &&
@@ -17245,7 +17283,11 @@ internal object AccountMediaSync {
             ) {
                 "Media endpoint returned HTTP $status."
             }
-            response
+            val success = status in 200..299
+            val stream = if (success) connection.inputStream else connection.errorStream
+            requireNotNull(stream).use {
+                readSyncJson(it, if (success) budget else SYNC_RECEIPT_BYTES)
+            }
         } finally {
             connection.disconnect()
         }
@@ -17337,8 +17379,8 @@ internal object AccountLogoutClient {
                 check(connection.responseCode == HttpURLConnection.HTTP_OK) {
                     "Logout endpoint did not confirm token revocation."
                 }
-                val response = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                    json.decodeFromString<AccountLogoutResponse>(reader.readText())
+                val response = connection.inputStream.use { stream ->
+                    json.decodeFromString<AccountLogoutResponse>(readSyncJson(stream, SYNC_RECEIPT_BYTES))
                 }
                 response.ok &&
                     response.mode == "logged_out" &&
@@ -34957,7 +34999,7 @@ private fun MyAccountCard(
 ) {
     var email by rememberSaveable { mutableStateOf(syncSession.email) }
     var deviceName by rememberSaveable { mutableStateOf(syncSession.deviceName) }
-    var password by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var settingsExpanded by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(syncSession.serverUrl, syncSession.email, syncSession.deviceName) {
@@ -35118,8 +35160,8 @@ private fun LegacyMyAccountScreen(
     var serverUrl by rememberSaveable { mutableStateOf(syncSession.serverUrl) }
     var email by rememberSaveable { mutableStateOf(syncSession.email) }
     var deviceName by rememberSaveable { mutableStateOf(syncSession.deviceName) }
-    var password by rememberSaveable { mutableStateOf("") }
-    var aiApiKey by rememberSaveable { mutableStateOf(syncSession.aiApiKey) }
+    var password by remember { mutableStateOf("") }
+    var aiApiKey by remember(syncSession.userId) { mutableStateOf(syncSession.aiApiKey) }
     var aiModel by rememberSaveable { mutableStateOf(syncSession.aiModel) }
 
     LaunchedEffect(
@@ -59092,21 +59134,46 @@ private tailrec fun Context.noteProtectionActivity(): Activity? = when (this) {
     else -> null
 }
 
+// Effects are acquired and released on the UI thread. Keep protection until
+// the final sensitive field or reader leaves this particular window.
+private class SecureWindowLease(val alreadySecure: Boolean, var owners: Int = 0)
+private val secureWindows = java.util.WeakHashMap<android.view.Window, SecureWindowLease>()
+
 @Composable
 internal fun EncryptedNoteSecureWindowEffect(enabled: Boolean) {
+    if (!enabled) return
     val context = androidx.compose.ui.platform.LocalContext.current
-    DisposableEffect(context, enabled) {
-        val window = context.noteProtectionActivity()?.window
-        val wasSecure = window?.attributes?.flags?.and(WindowManager.LayoutParams.FLAG_SECURE) != 0
-        if (enabled && window != null && !wasSecure) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    val view = androidx.compose.ui.platform.LocalView.current
+    val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        ?: context.noteProtectionActivity()?.window ?: return
+    DisposableEffect(window) {
+        val secure = WindowManager.LayoutParams.FLAG_SECURE
+        val lease = secureWindows.getOrPut(window) {
+            val alreadySecure = (window.attributes.flags and secure) != 0
+            if (!alreadySecure) window.addFlags(secure)
+            if (android.os.Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
+            SecureWindowLease(alreadySecure)
         }
+        lease.owners++
         onDispose {
-            if (enabled && window != null && !wasSecure) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            lease.owners--
+            if (lease.owners == 0) {
+                secureWindows.remove(window)
+                if (!lease.alreadySecure) window.clearFlags(secure)
+                if (android.os.Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(false)
             }
         }
     }
+}
+
+@Composable
+internal fun SensitiveInput(content: @Composable () -> Unit) {
+    EncryptedNoteSecureWindowEffect(true)
+    // Text fields may save editing state independently of their caller.
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.runtime.saveable.LocalSaveableStateRegistry provides null,
+        content = content
+    )
 }
 
 @Composable
@@ -59128,7 +59195,12 @@ internal fun NotePasswordDialog(
             password.codePointCount(0, password.length) < 8 -> "密码至少 8 位"
         else -> ""
     }
-    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
+    Dialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        properties = androidx.compose.ui.window.DialogProperties(
+            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+        )
+    ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -59147,25 +59219,33 @@ internal fun NotePasswordDialog(
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f)
                     )
                 )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { if (it.length <= 128) password = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !busy,
-                    singleLine = true,
-                    label = { Text(if (confirmPassword) "设置密码" else "密码") },
-                    visualTransformation = PasswordVisualTransformation()
-                )
-                if (confirmPassword) {
+                SensitiveInput {
                     OutlinedTextField(
-                        value = repeatedPassword,
-                        onValueChange = { if (it.length <= 128) repeatedPassword = it },
+                        value = password,
+                        onValueChange = { if (it.length <= 128) password = it },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !busy,
                         singleLine = true,
-                        label = { Text("再次输入密码") },
+                        label = { Text(if (confirmPassword) "设置密码" else "密码") },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
+                        ),
                         visualTransformation = PasswordVisualTransformation()
                     )
+                    if (confirmPassword) {
+                        OutlinedTextField(
+                            value = repeatedPassword,
+                            onValueChange = { if (it.length <= 128) repeatedPassword = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            singleLine = true,
+                            label = { Text("再次输入密码") },
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
+                            ),
+                            visualTransformation = PasswordVisualTransformation()
+                        )
+                    }
                 }
                 val visibleError = errorMessage.ifBlank { localError }
                 if (visibleError.isNotBlank()) {
