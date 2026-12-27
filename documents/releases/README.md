@@ -1,3 +1,5 @@
+[Android 3.0.3.146 点最近便签直接打开原文](android/release_notes_v3.0.3.146.md)。
+
 [Android 3.0.3.145 减少知识页返回时的重复保存](android/release_notes_v3.0.3.145.md)。
 
 [Android 3.0.3.144 保护敏感输入并限制同步响应大小](android/release_notes_v3.0.3.144.md)。

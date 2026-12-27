@@ -1,3 +1,4 @@
+// v3.0.3.146 - Share the sticky list open action with its summary.
 // v2.23.2.21 - Keep recent sticky summaries in the visible list scope.
 // v2.23.2.6 - Preview Markdown and mathematical formulas without rewriting note source.
 // v2.23.2.5 - Bridge Android direct questions separately and allow empty knowledge collections.
@@ -53185,6 +53186,7 @@ private fun StickyNoteCollectionContent(
 
         item {
             StickyNoteSummaryCard(
+                onOpenNote = onOpenNote,
                 accent = accent,
                 latestNote = latestActiveNote,
                 now = now,

@@ -1,3 +1,4 @@
+// v3.0.3.146 - Open the visible note from the summary, outside trash only.
 // v3.0.2.3 - Keep the latest sticky-note preview bounded and its actions stable.
 // Rust owns this Android Compose UI source transformation; no generated Kotlin is committed.
 
@@ -32,6 +33,7 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
 const CARD: &str = r###"private fun StickyNoteSummaryCard(
     accent: Color,
     latestNote: NoteEntry?,
+    onOpenNote: (NoteEntry) -> Unit,
     now: Long,
     trashMode: Boolean,
     onCreateNote: () -> Unit,
@@ -51,39 +53,53 @@ const CARD: &str = r###"private fun StickyNoteSummaryCard(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = if (trashMode) "回收站" else "最近便签",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
-            )
-            if (latestNote != null) {
+            val preview = if (trashMode) null else latestNote
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (preview == null) Modifier
+                        else Modifier.clickable(
+                            onClickLabel = "打开最近便签",
+                            role = androidx.compose.ui.semantics.Role.Button
+                        ) { onOpenNote(preview) }
+                    ),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    text = noteUpdatedLabel(latestNote, now),
+                    text = if (trashMode) "回收站" else "最近便签",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
-                    )
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                 )
-                Text(
-                    text = latestNote.previewBody(),
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                if (preview != null) {
+                    Text(
+                        text = noteUpdatedLabel(preview, now),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
+                        )
                     )
-                )
-            } else {
-                Text(
-                    text = if (trashMode) "恢复后回到便签。" else "暂无内容",
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                    Text(
+                        text = preview.previewBody(),
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                        )
                     )
-                )
+                } else {
+                    Text(
+                        text = if (trashMode) "恢复后回到便签。" else "暂无内容",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                        )
+                    )
+                }
             }
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),

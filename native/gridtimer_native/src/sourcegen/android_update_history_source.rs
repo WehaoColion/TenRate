@@ -1,3 +1,4 @@
+// v3.0.3.146 - Open the recent sticky note from its preview.
 // v3.0.3.70 - Preserve consecutive blank lines and omit neutral timer tile transform layers.
 // v3.0.3.69 - Remove residual per-tile timer readout and hand layers during board scrolling.
 // v3.0.3.68 - Draw the knowledge identity once on an independent transparent surface.
@@ -216,6 +217,16 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.146",
+        updatedAt = "",
+        summary = "点最近便签直接打开原文",
+        sections = listOf(
+            AndroidUpdateSection("便签", listOf(
+                "点标题、更新时间或摘要，都能打开当前预览的便签。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.145",
         updatedAt = "",
