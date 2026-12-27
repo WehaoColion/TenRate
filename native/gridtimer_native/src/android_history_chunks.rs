@@ -1,3 +1,4 @@
+// 3.0.3.147 - 大快照使用内容边界分块，保持小快照格式
 // v3.0.2.86 - Bound recovery allocation by verified chunks and reject impossible suffixes early.
 // v3.0.2.84 - Use stable Rust const integer widening for the gear table.
 // v3.0.2.83 - Precompute chunk gear values and build the native plan in one buffer.
@@ -20,6 +21,13 @@ pub const MAX_RAW_BYTES: usize = 128 * 1024 * 1024;
 const MIN_CHUNK: usize = 256;
 const MAX_CHUNK: usize = 2048;
 const BOUNDARY_MASK: u64 = 511;
+const SMALL_LIMIT: usize = 2 * 1024 * 1024;
+// Existing Android manifests are limited to SMALL_LIMIT. Larger snapshots
+// use fewer SQLite lookups. The plan length field is an unsigned u16.
+fn geometry(bytes: usize) -> (usize, usize, u64) {
+    if bytes > SMALL_LIMIT { (8192, 61440, 16383) }
+    else { (MIN_CHUNK, MAX_CHUNK, BOUNDARY_MASK) }
+}
 const MAX_CHUNKS: usize = MAX_RAW_BYTES.div_ceil(MIN_CHUNK);
 
 pub type ChunkId = [u8; 32];
@@ -28,9 +36,10 @@ pub type ChunkId = [u8; 32];
 // at least MIN_CHUNK bytes. Reject impossible manifests before reserving
 // their declared output or crossing the JNI/SQLite boundary.
 fn valid_chunk_count(raw_bytes: usize, count: usize) -> bool {
+    let (min, max, _) = geometry(raw_bytes);
     (1..=MAX_RAW_BYTES).contains(&raw_bytes)
-        && count >= raw_bytes.div_ceil(MAX_CHUNK)
-        && count <= raw_bytes.div_ceil(MIN_CHUNK)
+        && count >= raw_bytes.div_ceil(max)
+        && count <= raw_bytes.div_ceil(min)
         && count <= MAX_CHUNKS
 }
 
@@ -105,18 +114,19 @@ fn visit_chunks(
         return Err(ChunkError::Length);
     }
     // Each shift removes one bit of influence. By the first permitted
-    // boundary only the last nine bytes can affect the low nine bits.
-    // SHA-256 still covers all bytes, including the skipped prefix.
-    const WINDOW: usize = BOUNDARY_MASK.ilog2() as usize + 1;
+    // boundary only the low mask bits can affect the decision.
+    // SHA-256 covers the skipped prefix too.
+    let (min, max, mask) = geometry(raw.len());
+    let window = mask.ilog2() as usize + 1;
     let mut remaining = raw;
     while !remaining.is_empty() {
-        let limit = remaining.len().min(MAX_CHUNK);
+        let limit = remaining.len().min(max);
         let mut size = limit;
-        if limit > MIN_CHUNK {
+        if limit > min {
             let mut hash = 0u64;
-            for (i, &byte) in remaining[..limit].iter().enumerate().skip(MIN_CHUNK - WINDOW) {
+            for (i, &byte) in remaining[..limit].iter().enumerate().skip(min - window) {
                 hash = hash.wrapping_shl(1).wrapping_add(GEAR_TABLE[usize::from(byte)]);
-                if i + 1 >= MIN_CHUNK && hash & BOUNDARY_MASK == 0 {
+                if i + 1 >= min && hash & mask == 0 {
                     size = i + 1;
                     break;
                 }
@@ -157,11 +167,12 @@ fn decode_with_row_check(
     }
     let mut out = Vec::new();
     // Do not allocate the entire declared row before the first valid chunk.
+    let (min, max, _) = geometry(manifest.raw_bytes);
     for (i, id) in manifest.chunks.iter().enumerate() {
         let bytes = get(id)?.ok_or(ChunkError::Missing)?;
         if bytes.is_empty()
-            || bytes.len() > MAX_CHUNK
-            || (i + 1 != manifest.chunks.len() && bytes.len() < MIN_CHUNK)
+            || bytes.len() > max
+            || (i + 1 != manifest.chunks.len() && bytes.len() < min)
             || bytes.len() > manifest.raw_bytes - out.len()
         {
             return Err(ChunkError::Length);
@@ -171,8 +182,8 @@ fn decode_with_row_check(
         let chunks_left = manifest.chunks.len() - i - 1;
         // Only the last chunk may be shorter than MIN_CHUNK. Reject a
         // manifest whose remaining length can no longer be represented.
-        let min_remaining = if chunks_left == 0 { 0 } else { (chunks_left - 1) * MIN_CHUNK + 1 };
-        if remaining < min_remaining || remaining > chunks_left * MAX_CHUNK {
+        let min_remaining = if chunks_left == 0 { 0 } else { (chunks_left - 1) * min + 1 };
+        if remaining < min_remaining || remaining > chunks_left * max {
             return Err(ChunkError::Length);
         }
         if sha256(&bytes) != *id {
@@ -302,7 +313,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
                 if object.is_null() { return Ok(None); }
                 let array = JByteArray::from(object);
                 let length = env.get_array_length(&array)?;
-                if length <= 0 || length as usize > MAX_CHUNK { return Ok(None); }
+                if length <= 0 || length as usize > geometry(raw_bytes).1 { return Ok(None); }
                 Ok(Some(env.convert_byte_array(&array)?))
             }).map_err(|_| ChunkError::Storage)
         }).ok()?;
@@ -508,6 +519,39 @@ mod tests {
         });
         assert_eq!(result, Err(ChunkError::Length));
         assert_eq!(reads, 1);
+    }
+
+    #[test]
+    fn large_workspace_edit_reuses_content_and_detects_missing_data() {
+        let mut seed = 123u64;
+        let mut raw: Vec<u8> = (0..7_452 * 1024).map(|_| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 56) as u8
+        }).collect();
+        let mut pool = BTreeMap::new();
+        let old = save(&raw, &mut pool).unwrap();
+        let mut changed = raw.clone();
+        changed.splice(12345..12345, *b"edit");
+        let new = save(&changed, &mut pool).unwrap();
+        let growth = pool.values().map(Vec::len).sum::<usize>() - raw.len();
+        println!("large history bytes={} added={} chunks={}",raw.len(),growth,new.chunks.len());
+        assert!(growth < 256 * 1024 && new.chunks.len() < 1024);
+        assert_eq!(load(&old, &raw, &pool).unwrap(), raw);
+        assert_eq!(load(&new, &changed, &pool).unwrap(), changed);
+        let id = new.chunks[1];
+        pool.get_mut(&id).unwrap()[0] ^= 1;
+        let mut reads = 0;
+        let result = decode(&new,sha256(&changed),|id| {reads += 1; Ok(pool.get(id).cloned())});
+        assert_eq!(result, Err(ChunkError::Digest));
+        assert_eq!(reads, 2, "stop at the first corrupt part");
+        pool.remove(&id);
+        assert_eq!(load(&new, &changed, &pool), Err(ChunkError::Missing));
+        raw.truncate(SMALL_LIMIT);
+        for n in [0,1] {
+            if n == 1 {raw.push(1);}
+            let m = save(&raw,&mut pool).unwrap();
+            assert_eq!(load(&m,&raw,&pool).unwrap(),raw);
+        }
     }
 
     #[test]

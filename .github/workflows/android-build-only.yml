@@ -1,8 +1,8 @@
-# 3.0.3.146 - Compile and sign only. No device or publishing jobs.
-name: Android build only 3.0.3.146
+# 3.0.3.147 - Compile and sign only. No device or publishing jobs.
+name: Android build only 3.0.3.147
 on:
   push:
-    branches: ['fix/android-3.0.3.146']
+    branches: ['fix/android-3.0.3.147']
 
 permissions:
   contents: read
@@ -143,6 +143,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_chunks::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $unit = 'native/gridtimer_native/src/android_history_chunks.rs'
+          $original = [IO.File]::ReadAllBytes($unit)
+          $source = [IO.File]::ReadAllText($unit)
+          try {
+            foreach ($mode in 'wording','missing_guard') {
+              $variant = if ($mode -eq 'wording') { $source.Replace('large history bytes=', 'history payload bytes=') } else { $source.Replace('if sha256(&bytes) != *id {','if false {') }
+              if ($variant -ceq $source) { throw 'Mutation target missing' }
+              [IO.File]::WriteAllText($unit,$variant)
+              cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib large_workspace_edit_reuses_content_and_detects_missing_data 2>&1 | Tee-Object -Variable historyResult
+              $exit = $LASTEXITCODE
+              if ($mode -eq 'wording' -and ($exit -ne 0 -or !($historyResult -match '1 passed'))) { throw 'Wording affected storage test' }
+              if ($mode -eq 'missing_guard' -and ($exit -eq 0 -or !($historyResult -match '1 failed'))) { throw 'Mutation survived' }
+            }
+          } finally { [IO.File]::WriteAllBytes($unit,$original) }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_chunks::recent::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Recent history storage and exact readback regression failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_snapshot_codec::tests

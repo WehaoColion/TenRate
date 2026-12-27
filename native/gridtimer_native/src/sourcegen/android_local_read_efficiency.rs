@@ -1,3 +1,4 @@
+// 3.0.3.147 - 整理结束后比较文件长度和逻辑页数
 // v3.0.2.100 - Consume the upstream batch API without rewriting its body.
 // v3.0.2.62 - Repository-owned storage maintenance stages and outcomes.
 // v3.0.2.60 - Reclaim expired regenerable note share cache without touching user files.
@@ -285,7 +286,7 @@ const MAINTENANCE_JOB: &str = r####"    private val documentEditors = DocumentEd
                         packing = batch.first
                         if (physicalDue && historyMayStart()) {
                             stateDatabase.reclaimUnusedStorage(workspaceKey, -1L, batch.second,
-                                allowRewrite = !packing || lastPhysicalCheck != 0L) { }
+                                allowRewrite = !packing) { }
                             lastPhysicalCheck = maintenanceStarted
                         }
                         if (packing) {
@@ -853,11 +854,15 @@ const STORAGE_DATABASE: &str = r####"    // Only physical allocation changes. No
         onStage(StorageMaintenancePhase.CHECKPOINT)
         checkpoint()
         onStage(StorageMaintenancePhase.MEASURING)
-        val freeBytes = scalar("freelist_count") * scalar("page_size")
+        val pageBytes = scalar("page_size")
+        val freeBytes = scalar("freelist_count") * pageBytes
+        val logical = scalar("page_count") * pageBytes
+        val tail = (databaseFile.length() - logical).coerceAtLeast(0L)
+        android.util.Log.i("StorageReclaim", "logicalBytes=$logical fileBytes=${databaseFile.length()} tailBytes=$tail freePageBytes=$freeBytes")
         // Smaller frames can leave partial pages that freelist_count cannot see.
         val threshold = (databaseFile.length() / 20L).coerceIn(32L * 1024L, 16L * 1024L * 1024L)
-        val rewrite = if (idleSavings == null) freeBytes >= 8L * 1024L * 1024L
-            else freeBytes >= threshold || (allowRewrite && idleSavings >= threshold)
+        val rewrite = if (idleSavings == null) freeBytes + tail >= 8L * 1024L * 1024L
+            else allowRewrite && (freeBytes + tail >= threshold || idleSavings >= threshold)
         if (rewrite) {
             val available = android.os.StatFs(requireNotNull(databaseFile.parentFile).path).availableBytes
             val dbBytes = databaseFile.length()

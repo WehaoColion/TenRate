@@ -1,3 +1,4 @@
+// 3.0.3.147 - 大工作区历史复用
 // v3.0.3.146 - Open the recent sticky note from its preview.
 // v3.0.3.70 - Preserve consecutive blank lines and omit neutral timer tile transform layers.
 // v3.0.3.69 - Remove residual per-tile timer readout and hand layers during board scrolling.
@@ -217,6 +218,16 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.147",
+        updatedAt = "",
+        summary = "减少大工作区反复保存的历史占用",
+        sections = listOf(
+            AndroidUpdateSection("存储", listOf(
+                "相邻历史版本共用未变化的数据块。升级后，空闲时分批整理旧记录，保留原有恢复期限。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.146",
         updatedAt = "",

@@ -1,3 +1,4 @@
+// 3.0.3.147 - 重新遍历旧版已跳过的历史
 //! Bounded explicit Android maintenance, with a crash-resumable per-owner cursor.
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history_storage_sweep (owner_hash TEXT PRIMARY KEY, through_id INTEGER NOT NULL, after_id INTEGER NOT NULL, examined INTEGER NOT NULL, rewritten INTEGER NOT NULL, baseline_bytes INTEGER NOT NULL) WITHOUT ROWID";
 const LOAD: &str = "SELECT through_id,after_id,examined,rewritten,baseline_bytes FROM history_storage_sweep WHERE owner_hash=?";
@@ -30,7 +31,7 @@ const AUTOMATIC: &str = r####"    internal fun packIdleHistory(owner: String): P
         val db = writableDatabase
         check(db.inTransaction())
         check(NativeSnapshotVerifier.available && NativeSnapshotVerifier.key.size == 32)
-        val hash = sha256(owner)
+        val hash = "wide1:" + sha256(owner)
         val exists = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_auto_pack'", null)
             .use { it.moveToFirst() }
         val previous = if (exists) db.rawQuery("__AUTO_LOAD__", arrayOf(hash)).use {
@@ -85,14 +86,14 @@ const AUTOMATIC: &str = r####"    internal fun packIdleHistory(owner: String): P
     internal fun finishIdleGroup(owner: String, through: Long) {
         val db = writableDatabase
         check(db.inTransaction())
-        db.execSQL("__AUTO_STORE__", arrayOf<Any>("chunks:" + sha256(owner), through, 0L))
+        db.execSQL("__AUTO_STORE__", arrayOf<Any>("chunks:wide1:" + sha256(owner), through, 0L))
     }
 
     private fun acknowledgeIdleRewrite(db: SQLiteDatabase, owner: String) {
         if (db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_auto_pack'", null)
                 .use { it.moveToFirst() }) {
             db.execSQL("UPDATE history_auto_pack SET saved_bytes=0 WHERE owner_hash=? AND saved_bytes>0",
-                arrayOf(sha256(owner)))
+                arrayOf("wide1:" + sha256(owner)))
         }
     }
 
