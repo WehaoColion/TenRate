@@ -1,3 +1,4 @@
+// 3.0.3.147 - 同时核对大快照写入、迁移、还原边界及引用释放
 // v3.0.2.119 - Check the live draft contract on the complete generated editor.
 // v3.0.2.38 - Compose component-local hook and production source-generation regression.
 // v3.0.2.33 - Canonical Android release identity and checked update history.
@@ -1126,15 +1127,19 @@ mod tests {
                 .split_once("\n    }\n").unwrap().0;
             assert!(compaction.contains("database.querySnapshotRows(HISTORY_TABLE, columns, filter"));
             assert!(compaction.contains("val largeRaw = manual && measuredBytes > 2L * 1024L * 1024L"));
-            assert!(compaction.contains("measuredBytes > 4L * 1024L * 1024L"));
+            assert!(compaction.contains("measuredBytes > 12L * 1024L * 1024L"));
             assert!(compaction.contains("if (!manualLargeRawFitsHeap(measuredBytes)) throw StorageMaintenanceInsufficientMemory()"));
             let storage_repository = fs::read_to_string(root.join("com/ofairyo/gridtimer/data/TimerRepository.kt"))?;
             assert!(storage_repository.contains("catch (failure: StorageMaintenanceInsufficientMemory)"));
             assert!(storage_repository.contains("StorageMaintenancePhase.INSUFFICIENT_MEMORY, progress = progress"));
             assert!(compaction.contains("Charsets.UTF_8.newDecoder()"));
+            assert!(compaction.contains("size in 2097153..12582912"));
+            assert!(db.contains("wideBytes in 2097153..12582912 && manualLargeRawFitsHeap(wideBytes.toLong())"));
+            assert!(db.contains("raw_bytes BETWEEN 1 AND 12582912"));
+            assert!(db.contains("history_wide_release AFTER DELETE ON history_chunk_reference"));
             assert!(compaction.contains("if (!largeRaw && NativeSnapshotVerifier.publishHistoryChunks"));
             assert!(compaction.contains("storage_encoding = 0 AND sha256 = ? AND envelope_sha256 = ?"));
-            assert!(compaction.contains("NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 4 * 1024 * 1024) == raw"));
+            assert!(compaction.contains("NativeSnapshotVerifier.decode(checkNotNull(roundTrip), 12 * 1024 * 1024) == raw"));
             assert!(compaction.contains("NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, id,"));
             assert!(db.contains("if (oldVersion < 11) NativeSnapshotVerifier.installHistoryChunkSchema(database)"));
             let publish = db.split_once("fun publishHistoryChunks(").unwrap().1.split_once("fun readPersistedHistoryChunks(").unwrap().0;
