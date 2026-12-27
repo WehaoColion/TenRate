@@ -6,17 +6,21 @@
 // v2.22.39 - Verify and reuse shared document formatting for Windows.
 // v2.22.25 - Export unified identity, endpoint validation, and managed Windows jobs.
 use jni::objects::{
-    JBooleanArray, JByteArray, JClass, JFloatArray, JIntArray, JLongArray, JObject, JObjectArray, JString,
+    JBooleanArray, JByteArray, JClass, JFloatArray, JIntArray, JLongArray, JObjectArray, JString,
 };
 use jni::sys::{
-    jboolean, jbooleanArray, jdoubleArray, jfloat, jint, jintArray, jlong, jlongArray,
+    jboolean, jdoubleArray, jfloat, jint, jintArray, jlong, jlongArray,
     jobjectArray, jstring, JNI_FALSE, JNI_TRUE,
 };
 use jni::JNIEnv;
 use pulldown_cmark::{html, Event, Options, Parser};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::cmp::Ordering;
+mod android_jni;
+mod timer_drag;
+mod timer_history;
+use android_jni::values::*;
+use timer_history::normalize_query;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod ai_client;
@@ -429,38 +433,6 @@ struct XiaomiPayloadState {
 }
 
 #[derive(Clone, Copy)]
-struct NativePoint {
-    x: f32,
-    y: f32,
-}
-
-#[derive(Clone, Copy)]
-struct NativeRect {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
-}
-
-#[derive(Clone, Copy)]
-struct TimerSlotDropTargetCandidate {
-    slot_id: i32,
-    bounds: NativeRect,
-}
-
-#[derive(Clone, Copy)]
-struct TimerSlotInsertCandidate {
-    slot_index: i32,
-    bounds: NativeRect,
-}
-
-struct TimerSlotInsertIndexStabilizationResult {
-    insert_index: i32,
-    pending_insert_index: Option<i32>,
-    pending_insert_index_since_uptime_ms: i64,
-}
-
-#[derive(Clone, Copy)]
 struct FinanceLedgerAggregateNative {
     active_income_total: i64,
     asset_income_total: i64,
@@ -566,50 +538,6 @@ struct NoteHtmlBlock {
 struct NoteHtmlPhone {
     label: Option<String>,
     number: Option<String>,
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeBatchMatchHistoryQuery(
-    mut env: JNIEnv,
-    _class: JClass,
-    query: JString,
-    haystacks: JObjectArray,
-) -> jbooleanArray {
-    let query: String = match env.get_string(&query) {
-        Ok(value) => value.into(),
-        Err(_) => return empty_boolean_array(&mut env),
-    };
-    let keywords = normalize_query(&query);
-    let haystack_count = match env.get_array_length(&haystacks) {
-        Ok(value) => value,
-        Err(_) => return empty_boolean_array(&mut env),
-    };
-    let result = match env.new_boolean_array(haystack_count) {
-        Ok(array) => array,
-        Err(_) => return std::ptr::null_mut(),
-    };
-
-    let mut matches = Vec::<jboolean>::with_capacity(haystack_count as usize);
-    if keywords.is_empty() {
-        matches.resize(haystack_count as usize, JNI_TRUE);
-    } else {
-        for index in 0..haystack_count {
-            let haystack = env
-                .get_object_array_element(&haystacks, index)
-                .ok()
-                .and_then(|value| {
-                    let value = JString::from(value);
-                    env.get_string(&value).ok().map(String::from)
-                })
-                .unwrap_or_default();
-            matches.push(boolean_to_jni(history_query_matches(&haystack, &keywords)));
-        }
-    }
-
-    if env.set_boolean_array_region(&result, 0, &matches).is_err() {
-        return std::ptr::null_mut();
-    }
-    result.into_raw()
 }
 
 #[no_mangle]
@@ -904,7 +832,7 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
 
     let mut name_values = Vec::<String>::with_capacity(name_count as usize);
     for index in 0..name_count {
-        name_values.push(object_array_string_at(&mut env, &names, index).unwrap_or_default());
+        name_values.push(string_array_value(&mut env, &names, index).unwrap_or_default());
     }
     let indices = recent_finance_template_indices(
         &day_code_values,
@@ -1040,201 +968,6 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
         Some(value) => new_java_string(&mut env, &value),
         None => std::ptr::null_mut(),
     }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeFilterHistoryArchived(
-    mut env: JNIEnv,
-    _class: JClass,
-    query: JString,
-    filter_category_id: JString,
-    filter_slot_id: jint,
-    category_ids: JObjectArray,
-    slot_ids: JIntArray,
-    haystacks: JObjectArray,
-) -> jintArray {
-    let query: String = match env.get_string(&query) {
-        Ok(value) => value.into(),
-        Err(_) => return empty_int_array(&mut env),
-    };
-    let filter_category_id: String = match env.get_string(&filter_category_id) {
-        Ok(value) => value.into(),
-        Err(_) => return empty_int_array(&mut env),
-    };
-    let item_count = match env.get_array_length(&haystacks) {
-        Ok(value) => value,
-        Err(_) => return empty_int_array(&mut env),
-    };
-    let category_count = match env.get_array_length(&category_ids) {
-        Ok(value) => value,
-        Err(_) => return empty_int_array(&mut env),
-    };
-    let slot_id_count = match env.get_array_length(&slot_ids) {
-        Ok(value) => value,
-        Err(_) => return empty_int_array(&mut env),
-    };
-    if category_count != item_count || slot_id_count != item_count {
-        return empty_int_array(&mut env);
-    }
-
-    let keywords = normalize_query(&query);
-    let mut slot_id_values = vec![0; slot_id_count as usize];
-    if slot_id_count > 0
-        && env
-            .get_int_array_region(&slot_ids, 0, &mut slot_id_values)
-            .is_err()
-    {
-        return empty_int_array(&mut env);
-    }
-
-    let has_category_filter = !filter_category_id.is_empty();
-    let has_slot_filter = filter_slot_id >= 0;
-    let mut matched_indices = Vec::<jint>::with_capacity(item_count as usize);
-
-    for index in 0..item_count {
-        if has_category_filter {
-            let item_category_id =
-                object_array_string_at(&mut env, &category_ids, index).unwrap_or_default();
-            if item_category_id != filter_category_id {
-                continue;
-            }
-        }
-        if has_slot_filter && slot_id_values[index as usize] != filter_slot_id {
-            continue;
-        }
-
-        if !keywords.is_empty() {
-            let haystack = object_array_string_at(&mut env, &haystacks, index).unwrap_or_default();
-            if !history_query_matches(&haystack, &keywords) {
-                continue;
-            }
-        }
-        matched_indices.push(index);
-    }
-
-    int_array_from_slice(env, &matched_indices)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeFilterHistorySessions(
-    mut env: JNIEnv,
-    _class: JClass,
-    query: JString,
-    filter_category_id: JString,
-    filter_slot_id: jint,
-    category_ids: JObjectArray,
-    slot_ids: JIntArray,
-    ended_at_epoch_millis: JLongArray,
-    duration_millis: JLongArray,
-    haystacks: JObjectArray,
-    day_start_epoch_millis: jlong,
-    next_day_start_epoch_millis: jlong,
-    week_window_start_epoch_millis: jlong,
-) -> jlongArray {
-    let query: String = match env.get_string(&query) {
-        Ok(value) => value.into(),
-        Err(_) => return long_array_from_slice(env, &[0, 0]),
-    };
-    let filter_category_id: String = match env.get_string(&filter_category_id) {
-        Ok(value) => value.into(),
-        Err(_) => return long_array_from_slice(env, &[0, 0]),
-    };
-    let item_count = match env.get_array_length(&haystacks) {
-        Ok(value) => value,
-        Err(_) => return long_array_from_slice(env, &[0, 0]),
-    };
-    let category_count = match env.get_array_length(&category_ids) {
-        Ok(value) => value,
-        Err(_) => return long_array_from_slice(env, &[0, 0]),
-    };
-    let slot_id_count = match env.get_array_length(&slot_ids) {
-        Ok(value) => value,
-        Err(_) => return long_array_from_slice(env, &[0, 0]),
-    };
-    let ended_at_count = match env.get_array_length(&ended_at_epoch_millis) {
-        Ok(value) => value,
-        Err(_) => return long_array_from_slice(env, &[0, 0]),
-    };
-    let duration_count = match env.get_array_length(&duration_millis) {
-        Ok(value) => value,
-        Err(_) => return long_array_from_slice(env, &[0, 0]),
-    };
-    if category_count != item_count
-        || slot_id_count != item_count
-        || ended_at_count != item_count
-        || duration_count != item_count
-    {
-        return long_array_from_slice(env, &[0, 0]);
-    }
-
-    let keywords = normalize_query(&query);
-    let mut slot_id_values = vec![0; slot_id_count as usize];
-    if slot_id_count > 0
-        && env
-            .get_int_array_region(&slot_ids, 0, &mut slot_id_values)
-            .is_err()
-    {
-        return long_array_from_slice(env, &[0, 0]);
-    }
-    let mut ended_at_values = vec![0; ended_at_count as usize];
-    if ended_at_count > 0
-        && env
-            .get_long_array_region(&ended_at_epoch_millis, 0, &mut ended_at_values)
-            .is_err()
-    {
-        return long_array_from_slice(env, &[0, 0]);
-    }
-    let mut duration_values = vec![0; duration_count as usize];
-    if duration_count > 0
-        && env
-            .get_long_array_region(&duration_millis, 0, &mut duration_values)
-            .is_err()
-    {
-        return long_array_from_slice(env, &[0, 0]);
-    }
-
-    let has_category_filter = !filter_category_id.is_empty();
-    let has_slot_filter = filter_slot_id >= 0;
-    let mut matched_values = Vec::<jlong>::with_capacity(item_count as usize + 2);
-    let mut today_total_millis = 0_i64;
-    let mut week_total_millis = 0_i64;
-
-    matched_values.push(0);
-    matched_values.push(0);
-
-    for index in 0..item_count {
-        if has_category_filter {
-            let item_category_id =
-                object_array_string_at(&mut env, &category_ids, index).unwrap_or_default();
-            if item_category_id != filter_category_id {
-                continue;
-            }
-        }
-        if has_slot_filter && slot_id_values[index as usize] != filter_slot_id {
-            continue;
-        }
-
-        if !keywords.is_empty() {
-            let haystack = object_array_string_at(&mut env, &haystacks, index).unwrap_or_default();
-            if !history_query_matches(&haystack, &keywords) {
-                continue;
-            }
-        }
-
-        let ended_at = ended_at_values[index as usize];
-        let safe_duration = duration_values[index as usize].max(0);
-        if ended_at >= day_start_epoch_millis && ended_at < next_day_start_epoch_millis {
-            today_total_millis = today_total_millis.saturating_add(safe_duration);
-        }
-        if ended_at >= week_window_start_epoch_millis {
-            week_total_millis = week_total_millis.saturating_add(safe_duration);
-        }
-        matched_values.push(index as jlong);
-    }
-
-    matched_values[0] = today_total_millis;
-    matched_values[1] = week_total_millis;
-    long_array_from_slice(env, &matched_values)
 }
 
 #[no_mangle]
@@ -2768,7 +2501,8 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
             if image.is_null() {
                 return Err("所选图片无效，请重新选择。".into());
             }
-            let bytes = env.convert_byte_array(&JByteArray::from(image))
+            let image = env.auto_local(JByteArray::from(image));
+            let bytes = env.convert_byte_array(&*image)
                 .map_err(|_| "读取所选图片失败。")?;
             total = total.saturating_add(bytes.len());
             if bytes.is_empty() || bytes.len() > crate::android_ai_images::MAX_IMAGE_BYTES
@@ -4320,131 +4054,6 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
     .unwrap_or(-1)
 }
 
-fn empty_boolean_array(env: &mut JNIEnv) -> jbooleanArray {
-    env.new_boolean_array(0)
-        .map(|value| value.into_raw())
-        .unwrap_or(std::ptr::null_mut())
-}
-
-fn empty_int_array(env: &mut JNIEnv) -> jintArray {
-    env.new_int_array(0)
-        .map(|value| value.into_raw())
-        .unwrap_or(std::ptr::null_mut())
-}
-
-fn empty_long_array(env: &mut JNIEnv) -> jlongArray {
-    env.new_long_array(0)
-        .map(|value| value.into_raw())
-        .unwrap_or(std::ptr::null_mut())
-}
-
-fn empty_int_array_from_env(env: JNIEnv) -> jintArray {
-    int_array_from_slice(env, &[])
-}
-
-fn empty_long_array_from_env(env: JNIEnv) -> jlongArray {
-    long_array_from_slice(env, &[])
-}
-
-fn empty_string_array(env: &mut JNIEnv) -> jobjectArray {
-    env.new_object_array(0, "java/lang/String", JObject::null())
-        .map(|value| value.into_raw())
-        .unwrap_or(std::ptr::null_mut())
-}
-
-fn object_array_string_at(env: &mut JNIEnv, values: &JObjectArray, index: i32) -> Option<String> {
-    env.get_object_array_element(values, index)
-        .ok()
-        .and_then(|value| {
-            let value = JString::from(value);
-            env.get_string(&value).ok().map(String::from)
-        })
-}
-
-fn string_array_from_slice(env: &mut JNIEnv, values: &[&str]) -> jobjectArray {
-    let result =
-        match env.new_object_array(values.len() as i32, "java/lang/String", JObject::null()) {
-            Ok(array) => array,
-            Err(_) => return std::ptr::null_mut(),
-        };
-    for (index, value) in values.iter().enumerate() {
-        let java_string = match env.new_string(*value) {
-            Ok(value) => value,
-            Err(_) => return std::ptr::null_mut(),
-        };
-        if env
-            .set_object_array_element(&result, index as i32, java_string)
-            .is_err()
-        {
-            return std::ptr::null_mut();
-        }
-    }
-    result.into_raw()
-}
-
-fn string_array_value(env: &mut JNIEnv, values: &JObjectArray, index: i32) -> Option<String> {
-    let raw_value = env.get_object_array_element(values, index).ok()?;
-    let java_string = JString::from(raw_value);
-    let value: String = env.get_string(&java_string).ok()?.into();
-    env.delete_local_ref(java_string).ok()?;
-    Some(value)
-}
-
-fn string_array_values(env: &mut JNIEnv, values: &JObjectArray) -> Option<Vec<String>> {
-    let value_count = env.get_array_length(values).ok()? as usize;
-    let mut result = Vec::with_capacity(value_count);
-    for index in 0..value_count {
-        result.push(string_array_value(env, values, index as i32)?);
-    }
-    Some(result)
-}
-
-fn new_java_string(env: &mut JNIEnv, value: &str) -> jstring {
-    env.new_string(value)
-        .map(|java_string| java_string.into_raw())
-        .unwrap_or(std::ptr::null_mut())
-}
-
-fn string_from_jstring(env: &mut JNIEnv, value: &JString) -> String {
-    env.get_string(value)
-        .ok()
-        .map(String::from)
-        .unwrap_or_default()
-}
-
-fn double_array_from_slice(env: JNIEnv, values: &[f64]) -> jdoubleArray {
-    let result = match env.new_double_array(values.len() as i32) {
-        Ok(array) => array,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    if env.set_double_array_region(&result, 0, values).is_err() {
-        return std::ptr::null_mut();
-    }
-    result.into_raw()
-}
-
-fn int_array_from_slice(env: JNIEnv, values: &[jint]) -> jintArray {
-    let result = match env.new_int_array(values.len() as i32) {
-        Ok(array) => array,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    if env.set_int_array_region(&result, 0, values).is_err() {
-        return std::ptr::null_mut();
-    }
-    result.into_raw()
-}
-
-fn long_array_from_slice(env: JNIEnv, values: &[jlong]) -> jlongArray {
-    let result = match env.new_long_array(values.len() as i32) {
-        Ok(array) => array,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    if env.set_long_array_region(&result, 0, values).is_err() {
-        return std::ptr::null_mut();
-    }
-    result.into_raw()
-}
-
 fn compute_finance_snapshot(
     active_income_monthly: jlong,
     asset_income_monthly: jlong,
@@ -5943,16 +5552,6 @@ fn byte_to_utf16_index(content: &str, byte_index: usize) -> usize {
     utf16_index
 }
 
-fn normalize_query(query: &str) -> Vec<String> {
-    query
-        .trim()
-        .to_lowercase()
-        .split_whitespace()
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
 fn rank_knowledge_source_indices(
     query: &str,
     titles: &[String],
@@ -6044,16 +5643,6 @@ fn is_common_cjk_stopword(ch: char) -> bool {
             | '怎'
             | '么'
     )
-}
-
-fn history_query_matches(haystack: &str, keywords: &[String]) -> bool {
-    if keywords.is_empty() {
-        return true;
-    }
-    let normalized_haystack = haystack.to_lowercase();
-    keywords
-        .iter()
-        .all(|keyword| normalized_haystack.contains(keyword))
 }
 
 fn render_note_document_html(payload: NoteHtmlPayload) -> String {
@@ -7998,251 +7587,6 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nat
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeProjectTimerHistory(
-    env: JNIEnv,
-    _class: JClass,
-    session_slot_ids: JIntArray,
-    ended_at: JLongArray,
-    durations: JLongArray,
-    archived_ids: JIntArray,
-    day_start: jlong,
-    day_end: jlong,
-) -> jlongArray {
-    let projection = (|| {
-        timer_projection::TimerProjection::build(
-            &int_array_values(&env, &session_slot_ids)?,
-            &long_array_values(&env, &ended_at)?,
-            &long_array_values(&env, &durations)?,
-            &int_array_values(&env, &archived_ids)?,
-            day_start..day_end,
-        )
-    })();
-    match projection {
-        Some(index) => long_array_from_slice(env, &index.encode()),
-        None => empty_long_array_from_env(env),
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeResolveTimerSlotDropTargetId(
-    env: JNIEnv,
-    _class: JClass,
-    slot_ids: JIntArray,
-    candidate_bounds: JFloatArray,
-    candidate_translations: JFloatArray,
-    dragged_bounds: JFloatArray,
-    pointer_position: JFloatArray,
-    dragged_center: JFloatArray,
-    excluded_slot_id: jint,
-) -> jint {
-    let slot_id_values = match int_array_values(&env, &slot_ids) {
-        Some(values) if !values.is_empty() => values,
-        _ => return -1,
-    };
-    let candidate_bounds = match float_array_values(&env, &candidate_bounds) {
-        Some(values) => values,
-        None => return -1,
-    };
-    let candidate_translations = match float_array_values(&env, &candidate_translations) {
-        Some(values) => values,
-        None => return -1,
-    };
-    let dragged_bounds = match float_array_values(&env, &dragged_bounds)
-        .and_then(|values| NativeRect::from_slice(&values))
-    {
-        Some(values) => values,
-        None => return -1,
-    };
-    let pointer_position = match float_array_values(&env, &pointer_position)
-        .and_then(|values| NativePoint::from_slice(&values))
-    {
-        Some(values) => values,
-        None => return -1,
-    };
-    let dragged_center = match float_array_values(&env, &dragged_center)
-        .and_then(|values| NativePoint::from_slice(&values))
-    {
-        Some(values) => values,
-        None => return -1,
-    };
-
-    if candidate_bounds.len() != slot_id_values.len() * 4
-        || candidate_translations.len() != slot_id_values.len() * 2
-    {
-        return -1;
-    }
-
-    let candidates = slot_id_values
-        .iter()
-        .enumerate()
-        .filter_map(|(index, slot_id)| {
-            let bounds_offset = index * 4;
-            let translation_offset = index * 2;
-            let bounds =
-                NativeRect::from_slice(&candidate_bounds[bounds_offset..bounds_offset + 4])?;
-            let translation = NativePoint::from_slice(
-                &candidate_translations[translation_offset..translation_offset + 2],
-            )?;
-            Some(TimerSlotDropTargetCandidate {
-                slot_id: *slot_id,
-                bounds: bounds.translated_by(translation),
-            })
-        })
-        .collect::<Vec<_>>();
-
-    if candidates.len() != slot_id_values.len() {
-        return -1;
-    }
-
-    resolve_timer_slot_drop_target_id(
-        &candidates,
-        dragged_bounds,
-        pointer_position,
-        dragged_center,
-        excluded_slot_id,
-    )
-    .unwrap_or(-1)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeResolveTimerSlotInsertIndex(
-    env: JNIEnv,
-    _class: JClass,
-    slot_indices: JIntArray,
-    candidate_bounds: JFloatArray,
-    current_insert_index: jint,
-    dragged_center_x: jfloat,
-    dragged_center_y: jfloat,
-    auto_scrolling: jboolean,
-    now_uptime_ms: jlong,
-    last_switch_uptime_ms: jlong,
-    minimum_hysteresis_px: jfloat,
-) -> jint {
-    let slot_indices = match int_array_values(&env, &slot_indices) {
-        Some(values) if !values.is_empty() => values,
-        _ => return current_insert_index,
-    };
-    let candidate_bounds = match float_array_values(&env, &candidate_bounds) {
-        Some(values) if values.len() == slot_indices.len() * 4 => values,
-        _ => return current_insert_index,
-    };
-    let candidates = slot_indices
-        .iter()
-        .enumerate()
-        .filter_map(|(index, slot_index)| {
-            let bounds_offset = index * 4;
-            let bounds =
-                NativeRect::from_slice(&candidate_bounds[bounds_offset..bounds_offset + 4])?;
-            Some(TimerSlotInsertCandidate {
-                slot_index: *slot_index,
-                bounds,
-            })
-        })
-        .collect::<Vec<_>>();
-
-    if candidates.len() != slot_indices.len() {
-        return current_insert_index;
-    }
-
-    resolve_timer_slot_insert_index(
-        &candidates,
-        current_insert_index,
-        NativePoint {
-            x: dragged_center_x,
-            y: dragged_center_y,
-        },
-        auto_scrolling != JNI_FALSE,
-        now_uptime_ms,
-        last_switch_uptime_ms,
-        minimum_hysteresis_px,
-    )
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeStabilizeTimerSlotInsertIndex(
-    env: JNIEnv,
-    _class: JClass,
-    current_insert_index: jint,
-    raw_insert_index: jint,
-    pending_insert_index: jint,
-    pending_insert_index_since_uptime_ms: jlong,
-    now_uptime_ms: jlong,
-    hold_millis: jlong,
-) -> jlongArray {
-    let result = stabilize_timer_slot_insert_index(
-        current_insert_index,
-        raw_insert_index,
-        if pending_insert_index >= 0 {
-            Some(pending_insert_index)
-        } else {
-            None
-        },
-        pending_insert_index_since_uptime_ms,
-        now_uptime_ms,
-        hold_millis,
-    );
-    long_array_from_slice(
-        env,
-        &[
-            result.insert_index as jlong,
-            result.pending_insert_index.unwrap_or(-1) as jlong,
-            result.pending_insert_index_since_uptime_ms,
-        ],
-    )
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeReorderTimerSlotIds(
-    env: JNIEnv,
-    _class: JClass,
-    base_slot_order: JIntArray,
-    dragged_slot_id: jint,
-    insert_index: jint,
-) -> jintArray {
-    let base_slot_order = match int_array_values(&env, &base_slot_order) {
-        Some(values) => values,
-        None => return empty_int_array_from_env(env),
-    };
-    let reordered = reorder_timer_slot_ids(&base_slot_order, dragged_slot_id, insert_index)
-        .unwrap_or(base_slot_order);
-    int_array_from_slice(env, &reordered)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeTimerSlotDisplacementTargetPairs(
-    env: JNIEnv,
-    _class: JClass,
-    display_slot_order: JIntArray,
-    preview_slot_order: JIntArray,
-    dragged_slot_id: jint,
-) -> jintArray {
-    let display_slot_order = match int_array_values(&env, &display_slot_order) {
-        Some(values) => values,
-        None => return empty_int_array_from_env(env),
-    };
-    let preview_slot_order = match int_array_values(&env, &preview_slot_order) {
-        Some(values) => values,
-        None => return empty_int_array_from_env(env),
-    };
-    let pairs = timer_slot_displacement_target_pairs(
-        &display_slot_order,
-        &preview_slot_order,
-        dragged_slot_id,
-    );
-    int_array_from_slice(env, &pairs)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_ofairyo_gridtimer_core_NativeOptimizerBridge_nativeTimerTileAutoScrollStep(
-    _env: JNIEnv,
-    _class: JClass,
-    overscroll: jfloat,
-    edge_size_px: jfloat,
-) -> jfloat {
-    timer_tile_auto_scroll_step(overscroll, edge_size_px)
-}
-
-#[no_mangle]
 pub extern "system" fn Java_com_ofairyo_gridtimer_notifications_NativeNotificationBridge_nativeActionRequestCode(
     env: JNIEnv,
     _class: JClass,
@@ -8356,10 +7700,6 @@ fn xiaomi_payload_state_from_java(
         share_content: string_from_java(env, &share_content)?,
         running_count,
     })
-}
-
-fn string_from_java(env: &mut JNIEnv, value: &JString) -> Option<String> {
-    env.get_string(value).ok().map(String::from)
 }
 
 fn format_notification_duration(duration_millis: i64) -> String {
@@ -8781,46 +8121,6 @@ fn mix_micro_break_seed(slot_id: i32, cycle_index: i32) -> u64 {
     value = value.wrapping_mul(0xc4ceb9fe1a85ec53);
     value ^= value >> 33;
     value & 0x7fff_ffff_ffff_ffff
-}
-
-fn int_array_values(env: &JNIEnv, values: &JIntArray) -> Option<Vec<jint>> {
-    let value_count = env.get_array_length(values).ok()? as usize;
-    let mut result = vec![0; value_count];
-    if value_count > 0 && env.get_int_array_region(values, 0, &mut result).is_err() {
-        return None;
-    }
-    Some(result)
-}
-
-fn long_array_values(env: &JNIEnv, values: &JLongArray) -> Option<Vec<jlong>> {
-    let value_count = env.get_array_length(values).ok()? as usize;
-    let mut result = vec![0; value_count];
-    if value_count > 0 && env.get_long_array_region(values, 0, &mut result).is_err() {
-        return None;
-    }
-    Some(result)
-}
-
-fn boolean_array_values(env: &JNIEnv, values: &JBooleanArray) -> Option<Vec<jboolean>> {
-    let value_count = env.get_array_length(values).ok()? as usize;
-    let mut result = vec![JNI_FALSE; value_count];
-    if value_count > 0
-        && env
-            .get_boolean_array_region(values, 0, &mut result)
-            .is_err()
-    {
-        return None;
-    }
-    Some(result)
-}
-
-fn float_array_values(env: &JNIEnv, values: &JFloatArray) -> Option<Vec<f32>> {
-    let value_count = env.get_array_length(values).ok()? as usize;
-    let mut result = vec![0.0_f32; value_count];
-    if value_count > 0 && env.get_float_array_region(values, 0, &mut result).is_err() {
-        return None;
-    }
-    Some(result)
 }
 
 fn aggregate_finance_ledgers(
@@ -9779,195 +9079,6 @@ fn sanitize_tracked_duration(value: i64) -> i64 {
     value.clamp(0, MAX_TRACKED_DURATION_MILLIS)
 }
 
-fn resolve_timer_slot_insert_index(
-    candidates: &[TimerSlotInsertCandidate],
-    current_insert_index: i32,
-    dragged_center: NativePoint,
-    auto_scrolling: bool,
-    now_uptime_ms: i64,
-    last_switch_uptime_ms: i64,
-    minimum_hysteresis_px: f32,
-) -> i32 {
-    if candidates.is_empty() {
-        return current_insert_index;
-    }
-
-    if candidates
-        .iter()
-        .find(|candidate| candidate.slot_index == current_insert_index)
-        .map(|candidate| timer_slot_keep_bounds(*candidate, minimum_hysteresis_px, auto_scrolling))
-        .is_some_and(|bounds| bounds.contains(dragged_center))
-    {
-        return current_insert_index;
-    }
-
-    let next_candidate = candidates
-        .iter()
-        .filter(|candidate| {
-            timer_slot_activation_bounds(**candidate, minimum_hysteresis_px, auto_scrolling)
-                .contains(dragged_center)
-        })
-        .min_by(|left, right| {
-            let left_distance = left.bounds.center().distance_squared_to(dragged_center);
-            let right_distance = right.bounds.center().distance_squared_to(dragged_center);
-            compare_f32(left_distance, right_distance)
-                .then_with(|| left.slot_index.cmp(&right.slot_index))
-        });
-
-    if auto_scrolling && now_uptime_ms - last_switch_uptime_ms < 60 {
-        return current_insert_index;
-    }
-
-    next_candidate
-        .map(|candidate| candidate.slot_index)
-        .unwrap_or(current_insert_index)
-}
-
-fn stabilize_timer_slot_insert_index(
-    current_insert_index: i32,
-    raw_insert_index: i32,
-    pending_insert_index: Option<i32>,
-    pending_insert_index_since_uptime_ms: i64,
-    now_uptime_ms: i64,
-    hold_millis: i64,
-) -> TimerSlotInsertIndexStabilizationResult {
-    if raw_insert_index == current_insert_index {
-        return TimerSlotInsertIndexStabilizationResult {
-            insert_index: current_insert_index,
-            pending_insert_index: None,
-            pending_insert_index_since_uptime_ms: 0,
-        };
-    }
-
-    if pending_insert_index != Some(raw_insert_index) {
-        return TimerSlotInsertIndexStabilizationResult {
-            insert_index: current_insert_index,
-            pending_insert_index: Some(raw_insert_index),
-            pending_insert_index_since_uptime_ms: now_uptime_ms,
-        };
-    }
-
-    if now_uptime_ms - pending_insert_index_since_uptime_ms < hold_millis {
-        return TimerSlotInsertIndexStabilizationResult {
-            insert_index: current_insert_index,
-            pending_insert_index,
-            pending_insert_index_since_uptime_ms,
-        };
-    }
-
-    TimerSlotInsertIndexStabilizationResult {
-        insert_index: raw_insert_index,
-        pending_insert_index: None,
-        pending_insert_index_since_uptime_ms: 0,
-    }
-}
-
-fn timer_slot_keep_bounds(
-    candidate: TimerSlotInsertCandidate,
-    minimum_hysteresis_px: f32,
-    auto_scrolling: bool,
-) -> NativeRect {
-    candidate.bounds.inflated_by(timer_slot_hysteresis_px(
-        candidate,
-        minimum_hysteresis_px,
-        auto_scrolling,
-    ))
-}
-
-fn timer_slot_activation_bounds(
-    candidate: TimerSlotInsertCandidate,
-    minimum_hysteresis_px: f32,
-    auto_scrolling: bool,
-) -> NativeRect {
-    candidate.bounds.deflated_by(timer_slot_hysteresis_px(
-        candidate,
-        minimum_hysteresis_px,
-        auto_scrolling,
-    ))
-}
-
-fn timer_slot_hysteresis_px(
-    candidate: TimerSlotInsertCandidate,
-    minimum_hysteresis_px: f32,
-    auto_scrolling: bool,
-) -> f32 {
-    let base_hysteresis =
-        minimum_hysteresis_px.max(candidate.bounds.width().min(candidate.bounds.height()) * 0.12);
-    if auto_scrolling {
-        base_hysteresis * 1.5
-    } else {
-        base_hysteresis
-    }
-}
-
-fn reorder_timer_slot_ids(
-    base_slot_order: &[i32],
-    dragged_slot_id: i32,
-    insert_index: i32,
-) -> Option<Vec<i32>> {
-    let insert_index = usize::try_from(insert_index).ok()?;
-    if insert_index >= base_slot_order.len() {
-        return None;
-    }
-    let from_index = base_slot_order
-        .iter()
-        .position(|slot_id| *slot_id == dragged_slot_id)?;
-    if from_index == insert_index {
-        return Some(base_slot_order.to_vec());
-    }
-
-    let mut reordered = base_slot_order.to_vec();
-    let moved_slot_id = reordered.remove(from_index);
-    let target_index = insert_index.min(reordered.len());
-    reordered.insert(target_index, moved_slot_id);
-    Some(reordered)
-}
-
-fn timer_slot_displacement_target_pairs(
-    display_slot_order: &[i32],
-    preview_slot_order: &[i32],
-    dragged_slot_id: i32,
-) -> Vec<i32> {
-    if display_slot_order.len() != preview_slot_order.len()
-        || display_slot_order == preview_slot_order
-    {
-        return Vec::new();
-    }
-
-    let mut pairs = Vec::new();
-    for (target_index, slot_id) in preview_slot_order.iter().enumerate() {
-        if *slot_id == dragged_slot_id {
-            continue;
-        }
-        let Some(current_index) = display_slot_order.iter().position(|value| value == slot_id)
-        else {
-            continue;
-        };
-        let Some(target_slot_id) = display_slot_order.get(target_index) else {
-            continue;
-        };
-        if current_index != target_index {
-            pairs.push(*slot_id);
-            pairs.push(*target_slot_id);
-        }
-    }
-    pairs
-}
-
-fn timer_tile_auto_scroll_step(overscroll: f32, edge_size_px: f32) -> f32 {
-    if overscroll == 0.0 || edge_size_px <= 0.0 {
-        return 0.0;
-    }
-
-    let direction = if overscroll < 0.0 { -1.0 } else { 1.0 };
-    let normalized_strength = (overscroll.abs() / edge_size_px).clamp(0.0, 1.0);
-    if normalized_strength < 0.12 {
-        return 0.0;
-    }
-    let eased_strength = ((normalized_strength - 0.12) / 0.88).clamp(0.0, 1.0);
-    direction * (4.0 + 24.0 * eased_strength * eased_strength)
-}
-
 fn should_sync_timer_live_update(notifications_granted: bool, has_running_slots: bool) -> bool {
     notifications_granted && has_running_slots
 }
@@ -9989,296 +9100,6 @@ fn should_request_timer_notification_permission(
         && has_running_slots
         && app_in_foreground
         && !notification_runtime_permission_granted
-}
-
-fn resolve_timer_slot_drop_target_id(
-    candidates: &[TimerSlotDropTargetCandidate],
-    dragged_bounds: NativeRect,
-    pointer_position: NativePoint,
-    dragged_center: NativePoint,
-    excluded_slot_id: i32,
-) -> Option<i32> {
-    let eligible_candidates = candidates
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.slot_id != excluded_slot_id)
-        .collect::<Vec<_>>();
-
-    let row_aware_column_candidate = column_aware(&eligible_candidates, pointer_position)
-        .filter(|candidate| has_row_peer(&eligible_candidates, *candidate));
-
-    nearest_containing(&eligible_candidates, pointer_position)
-        .map(|candidate| candidate.slot_id)
-        .or_else(|| row_aware_column_candidate.map(|candidate| candidate.slot_id))
-        .or_else(|| {
-            largest_overlap_with(&eligible_candidates, dragged_bounds)
-                .map(|candidate| candidate.slot_id)
-        })
-        .or_else(|| {
-            nearest_expanded_around(&eligible_candidates, pointer_position)
-                .map(|candidate| candidate.slot_id)
-        })
-        .or_else(|| {
-            nearest_containing(&eligible_candidates, dragged_center)
-                .map(|candidate| candidate.slot_id)
-        })
-        .or_else(|| {
-            eligible_candidates
-                .iter()
-                .filter(|candidate| dragged_bounds.contains(candidate.bounds.center()))
-                .min_by(|left, right| {
-                    compare_f32(
-                        left.bounds
-                            .center()
-                            .distance_squared_to(dragged_bounds.center()),
-                        right
-                            .bounds
-                            .center()
-                            .distance_squared_to(dragged_bounds.center()),
-                    )
-                })
-                .map(|candidate| candidate.slot_id)
-        })
-        .or_else(|| {
-            column_aware(&eligible_candidates, pointer_position).map(|candidate| candidate.slot_id)
-        })
-        .or_else(|| {
-            nearest_expanded_around(&eligible_candidates, dragged_center)
-                .map(|candidate| candidate.slot_id)
-        })
-}
-
-fn has_row_peer(
-    candidates: &[TimerSlotDropTargetCandidate],
-    candidate: TimerSlotDropTargetCandidate,
-) -> bool {
-    let row_center_y = candidate.bounds.center().y;
-    let row_tolerance = (candidate.bounds.height() * 0.18_f32).max(1.0);
-    candidates.iter().any(|other| {
-        other.slot_id != candidate.slot_id
-            && (other.bounds.center().y - row_center_y).abs() <= row_tolerance
-    })
-}
-
-fn column_aware(
-    candidates: &[TimerSlotDropTargetCandidate],
-    position: NativePoint,
-) -> Option<TimerSlotDropTargetCandidate> {
-    let anchor_candidate = candidates.iter().min_by(|left, right| {
-        compare_f32(
-            left.bounds.horizontal_distance_to(position.x),
-            right.bounds.horizontal_distance_to(position.x),
-        )
-    })?;
-    let column_center_x = anchor_candidate.bounds.center().x;
-    let column_tolerance = (anchor_candidate.bounds.width() * 0.18_f32).max(1.0);
-    let mut column_candidates = candidates
-        .iter()
-        .copied()
-        .filter(|candidate| {
-            (candidate.bounds.center().x - column_center_x).abs() <= column_tolerance
-        })
-        .collect::<Vec<_>>();
-    if column_candidates.len() < 2 {
-        return None;
-    }
-    column_candidates
-        .sort_by(|left, right| compare_f32(left.bounds.center().y, right.bounds.center().y));
-    column_candidates
-        .iter()
-        .copied()
-        .find(|candidate| position.y <= candidate.bounds.center().y)
-        .or_else(|| column_candidates.last().copied())
-}
-
-fn nearest_containing(
-    candidates: &[TimerSlotDropTargetCandidate],
-    position: NativePoint,
-) -> Option<TimerSlotDropTargetCandidate> {
-    candidates
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.bounds.contains(position))
-        .min_by(|left, right| {
-            compare_f32(
-                left.bounds.center().distance_squared_to(position),
-                right.bounds.center().distance_squared_to(position),
-            )
-        })
-}
-
-fn nearest_expanded_around(
-    candidates: &[TimerSlotDropTargetCandidate],
-    position: NativePoint,
-) -> Option<TimerSlotDropTargetCandidate> {
-    candidates
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.bounds.expanded_contains(position))
-        .min_by(|left, right| {
-            compare_f32(
-                left.bounds.center().distance_squared_to(position),
-                right.bounds.center().distance_squared_to(position),
-            )
-        })
-}
-
-fn largest_overlap_with(
-    candidates: &[TimerSlotDropTargetCandidate],
-    dragged_bounds: NativeRect,
-) -> Option<TimerSlotDropTargetCandidate> {
-    let minimum_coverage = 0.14_f32;
-    let mut best_candidate = None;
-    let mut best_coverage = 0.0_f32;
-    let mut best_distance = 0.0_f32;
-
-    for candidate in candidates.iter().copied() {
-        let overlap_area = candidate.bounds.intersection_area_with(dragged_bounds);
-        if overlap_area <= 0.0 {
-            continue;
-        }
-        let coverage = overlap_area / candidate.bounds.area().min(dragged_bounds.area());
-        if coverage < minimum_coverage {
-            continue;
-        }
-        let distance = candidate
-            .bounds
-            .center()
-            .distance_squared_to(dragged_bounds.center());
-        let better_candidate = match best_candidate {
-            None => true,
-            Some(_) => {
-                coverage > best_coverage || (coverage == best_coverage && distance < best_distance)
-            }
-        };
-        if better_candidate {
-            best_candidate = Some(candidate);
-            best_coverage = coverage;
-            best_distance = distance;
-        }
-    }
-
-    best_candidate
-}
-
-fn compare_f32(left: f32, right: f32) -> Ordering {
-    left.partial_cmp(&right).unwrap_or(Ordering::Equal)
-}
-
-impl NativePoint {
-    fn from_slice(values: &[f32]) -> Option<Self> {
-        if values.len() != 2 {
-            return None;
-        }
-        Some(Self {
-            x: values[0],
-            y: values[1],
-        })
-    }
-
-    fn distance_squared_to(self, other: Self) -> f32 {
-        let dx = self.x - other.x;
-        let dy = self.y - other.y;
-        dx * dx + dy * dy
-    }
-}
-
-impl NativeRect {
-    fn from_slice(values: &[f32]) -> Option<Self> {
-        if values.len() != 4 {
-            return None;
-        }
-        Some(Self {
-            left: values[0],
-            top: values[1],
-            right: values[2],
-            bottom: values[3],
-        })
-    }
-
-    fn width(self) -> f32 {
-        self.right - self.left
-    }
-
-    fn height(self) -> f32 {
-        self.bottom - self.top
-    }
-
-    fn center(self) -> NativePoint {
-        NativePoint {
-            x: self.left + (self.width() / 2.0),
-            y: self.top + (self.height() / 2.0),
-        }
-    }
-
-    fn area(self) -> f32 {
-        self.width() * self.height()
-    }
-
-    fn contains(self, position: NativePoint) -> bool {
-        position.x >= self.left
-            && position.x <= self.right
-            && position.y >= self.top
-            && position.y <= self.bottom
-    }
-
-    fn inflated_by(self, distance: f32) -> Self {
-        Self {
-            left: self.left - distance,
-            top: self.top - distance,
-            right: self.right + distance,
-            bottom: self.bottom + distance,
-        }
-    }
-
-    fn deflated_by(self, distance: f32) -> Self {
-        let safe_distance = distance.min(self.width().min(self.height()) * 0.45);
-        Self {
-            left: self.left + safe_distance,
-            top: self.top + safe_distance,
-            right: self.right - safe_distance,
-            bottom: self.bottom - safe_distance,
-        }
-    }
-
-    fn expanded_contains(self, position: NativePoint) -> bool {
-        let horizontal_expansion = self.width() * 0.18_f32;
-        let vertical_expansion = self.height() * 0.18_f32;
-        let left = self.left - horizontal_expansion;
-        let top = self.top - vertical_expansion;
-        let right = self.right + horizontal_expansion;
-        let bottom = self.bottom + vertical_expansion;
-        position.x >= left && position.x <= right && position.y >= top && position.y <= bottom
-    }
-
-    fn horizontal_distance_to(self, x: f32) -> f32 {
-        if x < self.left {
-            self.left - x
-        } else if x > self.right {
-            x - self.right
-        } else {
-            0.0
-        }
-    }
-
-    fn intersection_area_with(self, other: Self) -> f32 {
-        let left = self.left.max(other.left);
-        let top = self.top.max(other.top);
-        let right = self.right.min(other.right);
-        let bottom = self.bottom.min(other.bottom);
-        let width = (right - left).max(0.0);
-        let height = (bottom - top).max(0.0);
-        width * height
-    }
-
-    fn translated_by(self, translation: NativePoint) -> Self {
-        Self {
-            left: self.left + translation.x,
-            top: self.top + translation.y,
-            right: self.right + translation.x,
-            bottom: self.bottom + translation.y,
-        }
-    }
 }
 
 fn compute_action_request_code(seed: i32, slot_ids: &[i32]) -> i32 {
@@ -10492,14 +9313,6 @@ fn scale_defensive_coverage(defensive_months: f64, period_scale: f64) -> f64 {
     defensive_months / period_scale
 }
 
-fn boolean_to_jni(value: bool) -> jboolean {
-    if value {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
-}
-
 impl NoteTextAction {
     fn from_native_code(code: jint) -> Option<Self> {
         match code {
@@ -10567,24 +9380,22 @@ mod tests {
         format_defensive_coverage, format_finance_currency, format_finance_percent,
         format_finance_signed_currency, format_long_duration, format_notification_duration,
         format_rounded_percent, format_signed_currency_amount, format_signed_percent,
-        has_finance_row_draft_content, history_query_matches, history_week_summary_note,
+        has_finance_row_draft_content, history_week_summary_note,
         home_focus_suggestion_values, is_finance_bucket_drift_healthy, is_timer_slot_blank_slate,
         is_valid_finance_date_key, is_valid_finance_month_key, latest_finish_badge_label,
         matches_note_quick_filter, micro_break_resolution_values,
-        missing_existing_attachment_indices, normalize_query, normalize_repository_text,
+        missing_existing_attachment_indices, normalize_repository_text,
         normalize_slot_order, parse_finance_amount_draft, parse_finance_target_share,
         pause_micro_break, rank_knowledge_source_indices, recent_finance_template_indices,
-        remove_rich_text_attachment_reference, reorder_timer_slot_ids, resolve_micro_break,
-        resolve_timer_slot_drop_target_id, restore_target_slot_id, rich_text_attachment_ids,
+        remove_rich_text_attachment_reference, resolve_micro_break,
+        restore_target_slot_id, rich_text_attachment_ids,
         safe_elapsed_millis, sanitize_finance_draft, shift_finance_day_key,
         shift_finance_month_key, should_capture_note_revision,
         should_request_timer_notification_permission, should_run_timer_live_update_refresh,
         should_sync_timer_live_update, slot_label, sort_note_indices, sort_trashed_note_indices,
-        stabilize_timer_slot_insert_index, summarize_finance_month_snapshot,
-        timer_slot_displacement_target_pairs, timer_slot_display_title,
-        timer_tile_auto_scroll_step, timer_tile_today_stats_label, transform_note_content,
-        NativePoint, NativeRect, NoteTextAction, TimerSlotDropTargetCandidate,
-        TimerSlotInsertCandidate, XiaomiPayloadState, CENTER_WRAP_START, FINANCE_BUCKET_BTC,
+        summarize_finance_month_snapshot, timer_slot_display_title,
+        timer_tile_today_stats_label, transform_note_content,
+        NoteTextAction, XiaomiPayloadState, CENTER_WRAP_START, FINANCE_BUCKET_BTC,
         FINANCE_BUCKET_DEBT, FINANCE_BUCKET_FOOD, FINANCE_BUCKET_LIVING, FINANCE_BUCKET_OTHER,
         HEADING_PREFIX, JNI_FALSE, JNI_TRUE, LIST_PREFIX, MICRO_BREAK_PHASE_BREAK,
         MICRO_BREAK_PHASE_FOCUS, MICRO_BREAK_RESOLUTION_MAX_SESSIONS,
@@ -10967,22 +9778,6 @@ mod tests {
         assert_eq!(
             "今日 30分 · 占 25%",
             timer_tile_today_stats_label(30 * 60 * 1_000, 120 * 60 * 1_000)
-        );
-    }
-
-    #[test]
-    fn timer_slot_reorder_helpers_match_kotlin_logic() {
-        assert_eq!(
-            Some(vec![1, 3, 5, 2, 6]),
-            reorder_timer_slot_ids(&[1, 5, 3, 2, 6], 5, 2)
-        );
-        assert_eq!(
-            vec![2, 1, 3, 2],
-            timer_slot_displacement_target_pairs(&[1, 2, 3, 4], &[2, 3, 1, 4], 1)
-        );
-        assert_eq!(0.0, timer_tile_auto_scroll_step(10.0, 104.0));
-        assert!(
-            timer_tile_auto_scroll_step(80.0, 104.0) > timer_tile_auto_scroll_step(20.0, 104.0)
         );
     }
 
@@ -11940,72 +10735,6 @@ mod tests {
     }
 
     #[test]
-    fn timer_insert_stabilization_matches_hold_policy() {
-        let first = stabilize_timer_slot_insert_index(0, 1, None, 0, 1_000, 80);
-        let second = stabilize_timer_slot_insert_index(
-            first.insert_index,
-            1,
-            first.pending_insert_index,
-            first.pending_insert_index_since_uptime_ms,
-            1_079,
-            80,
-        );
-        let committed = stabilize_timer_slot_insert_index(
-            second.insert_index,
-            1,
-            second.pending_insert_index,
-            second.pending_insert_index_since_uptime_ms,
-            1_080,
-            80,
-        );
-
-        assert_eq!(0, first.insert_index);
-        assert_eq!(Some(1), first.pending_insert_index);
-        assert_eq!(0, second.insert_index);
-        assert_eq!(1, committed.insert_index);
-        assert_eq!(None, committed.pending_insert_index);
-    }
-
-    #[test]
-    fn timer_insert_index_uses_activation_bounds() {
-        let candidates = [
-            TimerSlotInsertCandidate {
-                slot_index: 0,
-                bounds: rect(0.0, 0.0, 100.0, 100.0),
-            },
-            TimerSlotInsertCandidate {
-                slot_index: 1,
-                bounds: rect(120.0, 0.0, 220.0, 100.0),
-            },
-        ];
-
-        assert_eq!(
-            0,
-            super::resolve_timer_slot_insert_index(
-                &candidates,
-                0,
-                point(126.0, 50.0),
-                false,
-                10_000,
-                0,
-                12.0,
-            )
-        );
-        assert_eq!(
-            1,
-            super::resolve_timer_slot_insert_index(
-                &candidates,
-                0,
-                point(136.0, 50.0),
-                false,
-                10_080,
-                0,
-                12.0,
-            )
-        );
-    }
-
-    #[test]
     fn notification_policy_helpers_match_boolean_rules() {
         assert!(should_sync_timer_live_update(true, true));
         assert!(!should_sync_timer_live_update(true, false));
@@ -12022,14 +10751,6 @@ mod tests {
     fn action_request_code_matches_kotlin_math() {
         assert_eq!(125_153_017, compute_action_request_code(4_201, &[1, 2, 3]));
         assert_eq!(250_275_217, compute_action_request_code(8_401, &[1, 2, 3]));
-    }
-
-    #[test]
-    fn history_query_matching_is_case_insensitive() {
-        let keywords = normalize_query("FOCUS plan");
-
-        assert!(history_query_matches("Focus PLAN archive", &keywords));
-        assert!(!history_query_matches("Focus archive", &keywords));
     }
 
     #[test]
@@ -12055,90 +10776,6 @@ mod tests {
         assert!((180_000..=300_000).contains(&first));
         assert!((180_000..=300_000).contains(&later));
         assert_ne!(first, later);
-    }
-
-    #[test]
-    fn timer_drop_target_uses_preview_translated_bounds() {
-        let result = resolve_timer_slot_drop_target_id(
-            &[
-                TimerSlotDropTargetCandidate {
-                    slot_id: 1,
-                    bounds: rect(0.0, 0.0, 100.0, 100.0),
-                },
-                TimerSlotDropTargetCandidate {
-                    slot_id: 2,
-                    bounds: rect(0.0, 0.0, 100.0, 100.0)
-                        .translated_by(point(120.0, 0.0))
-                        .translated_by(point(-120.0, 0.0)),
-                },
-                TimerSlotDropTargetCandidate {
-                    slot_id: 3,
-                    bounds: rect(240.0, 0.0, 340.0, 100.0),
-                },
-            ],
-            rect(10.0, 0.0, 110.0, 100.0),
-            point(56.0, 50.0),
-            point(60.0, 50.0),
-            1,
-        );
-
-        assert_eq!(Some(2), result);
-    }
-
-    #[test]
-    fn timer_drop_target_prefers_next_tile_in_same_column() {
-        let result = resolve_timer_slot_drop_target_id(
-            &[
-                TimerSlotDropTargetCandidate {
-                    slot_id: 1,
-                    bounds: rect(0.0, 0.0, 100.0, 100.0),
-                },
-                TimerSlotDropTargetCandidate {
-                    slot_id: 3,
-                    bounds: rect(120.0, 0.0, 220.0, 100.0),
-                },
-                TimerSlotDropTargetCandidate {
-                    slot_id: 4,
-                    bounds: rect(120.0, 120.0, 220.0, 220.0),
-                },
-                TimerSlotDropTargetCandidate {
-                    slot_id: 5,
-                    bounds: rect(0.0, 120.0, 100.0, 220.0),
-                },
-            ],
-            rect(126.0, 14.0, 226.0, 114.0),
-            point(170.0, 112.0),
-            point(176.0, 64.0),
-            9,
-        );
-
-        assert_eq!(Some(4), result);
-    }
-
-    #[test]
-    fn timer_drop_target_prefers_overlap_before_column_heuristic() {
-        let result = resolve_timer_slot_drop_target_id(
-            &[
-                TimerSlotDropTargetCandidate {
-                    slot_id: 1,
-                    bounds: rect(0.0, 0.0, 100.0, 100.0),
-                },
-                TimerSlotDropTargetCandidate {
-                    slot_id: 3,
-                    bounds: rect(120.0, 0.0, 220.0, 100.0),
-                },
-                TimerSlotDropTargetCandidate {
-                    slot_id: 4,
-                    bounds: rect(120.0, 120.0, 220.0, 220.0),
-                },
-            ],
-            rect(126.0, 20.0, 226.0, 120.0),
-            point(170.0, 112.0),
-            point(176.0, 70.0),
-            9,
-        );
-
-        assert_eq!(Some(3), result);
     }
 
     #[test]
@@ -12214,19 +10851,6 @@ mod tests {
             primary_elapsed: "00:42".to_string(),
             share_content: "Writing 已累计 00:42".to_string(),
             running_count: 1,
-        }
-    }
-
-    fn point(x: f32, y: f32) -> NativePoint {
-        NativePoint { x, y }
-    }
-
-    fn rect(left: f32, top: f32, right: f32, bottom: f32) -> NativeRect {
-        NativeRect {
-            left,
-            top,
-            right,
-            bottom,
         }
     }
 }

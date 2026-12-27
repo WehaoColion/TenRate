@@ -1,3 +1,5 @@
+[Android 3.0.3.142 拆分计时交互与历史筛选模块](android/release_notes_v3.0.3.142.md)。
+
 [Android 3.0.3.141 点按最近编辑打开知识页](android/release_notes_v3.0.3.141.md)。
 
 [Android 3.0.3.140 减少计时卡片和知识目录重复计算](android/release_notes_v3.0.3.140.md)。
