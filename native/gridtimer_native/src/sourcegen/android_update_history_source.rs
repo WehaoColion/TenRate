@@ -1,3 +1,4 @@
+// 3.0.3.148 - 独立验证历史版本读写
 // 3.0.3.147 - 大工作区历史复用
 // v3.0.3.146 - Open the recent sticky note from its preview.
 // v3.0.3.70 - Preserve consecutive blank lines and omit neutral timer tile transform layers.
@@ -218,6 +219,16 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.148",
+        updatedAt = "",
+        summary = "单独验证历史版本的保存与恢复",
+        sections = listOf(
+            AndroidUpdateSection("历史版本", listOf(
+                "历史分块沿用原有格式，旧记录无需转换。新增独立检查，覆盖大文档编辑、数据块缺失和恢复中断。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.147",
         updatedAt = "",

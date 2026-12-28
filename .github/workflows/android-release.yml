@@ -6,7 +6,7 @@ name: Android signed APK
 
 on:
   push:
-    branches-ignore: ['fix/android-3.0.3.147']
+    branches-ignore: ['fix/android-3.0.3.147', 'fix/android-3.0.3.148']
     paths:
       - 'app/**'
       - 'native/gridtimer_native/**'
@@ -227,6 +227,8 @@ jobs:
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib ai_client::tests::deepseek_pro_connection_tests_text_without_sending_images
           if ($LASTEXITCODE -ne 0) { throw 'DeepSeek Pro capability regression failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml -p gridtimer_history --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_chunks::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

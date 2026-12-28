@@ -1,7 +1,7 @@
 # v2.22.46 - Add opt-in native window visual review dependencies.
 # v2.22.25 - Require the Rust version used by the Windows release safety pipeline.
 [workspace]
-members = ["tools/android_history_fixture"]
+members = ["tools/android_history_fixture", "src/history_codec"]
 default-members = ["."]
 resolver = "2"
 
@@ -16,6 +16,7 @@ doctest=false
 [features]
 desktop=["dep:eframe","dep:wry","dep:windows_platform","dep:image"]
 [dependencies]
+gridtimer_history={path="src/history_codec"}
 argon2={version="0.5.3",features=["std"]}
 base64="0.22.1"
 jni="0.21.1"

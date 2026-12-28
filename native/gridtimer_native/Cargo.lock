@@ -1885,6 +1885,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gridtimer_history"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "ring",
+]
+
+[[package]]
 name = "gridtimer_native"
 version = "0.0.0"
 dependencies = [
@@ -1892,6 +1900,7 @@ dependencies = [
  "base64",
  "eframe",
  "flate2",
+ "gridtimer_history",
  "image",
  "indexmap",
  "jni",

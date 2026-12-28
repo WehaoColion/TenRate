@@ -1,8 +1,8 @@
-# 3.0.3.147 - Compile and sign only. No device or publishing jobs.
-name: Android build only 3.0.3.147
+# 3.0.3.148 - Compile and sign only. No device or publishing jobs.
+name: Android build only 3.0.3.148
 on:
   push:
-    branches: ['fix/android-3.0.3.147']
+    branches: ['fix/android-3.0.3.148']
 
 permissions:
   contents: read
@@ -52,8 +52,57 @@ jobs:
       - name: Replay official release guards offline
         run: python3 -B -m unittest discover -s tools -p test_android_publish_steps.py -v
 
+  history:
+    name: History format and corruption guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: native/gridtimer_native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Verify legacy data and recovery, then mutate only the codec
+        shell: bash
+        run: |
+          set -euo pipefail
+          unit=src/history_codec/lib.rs
+          test_name=tests::large_workspace_edit_reuses_content_and_detects_missing_data
+          cargo +stable test --locked -p gridtimer_history --lib -- --nocapture
+          trap 'git restore -- "$unit"' EXIT
+          sed -i 's/large history bytes=/history payload bytes=/' "$unit"
+          git diff --quiet -- "$unit" && exit 1
+          cargo +stable test --locked -p gridtimer_history --lib -- --exact "$test_name" --nocapture | tee "$RUNNER_TEMP/wording.log"
+          grep -F 'test result: ok. 1 passed' "$RUNNER_TEMP/wording.log"
+          git restore -- "$unit"
+          sed -i 's/if sha256(&bytes) != [*]id {/if false {/' "$unit"
+          git diff --quiet -- "$unit" && exit 1
+          if cargo +stable test --locked -p gridtimer_history --lib -- --exact "$test_name" --nocapture >"$RUNNER_TEMP/guard.log" 2>&1; then
+            echo "Damaged chunk was accepted" >&2
+            exit 1
+          fi
+          grep -F "test $test_name ... FAILED" "$RUNNER_TEMP/guard.log"
+          grep -F 'stop at the first corrupt part' "$RUNNER_TEMP/guard.log"
+          echo 'Corrupt chunk guard removal rejected'
+
+  windows-compatibility:
+    name: Check Windows client and sync binaries
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: native/gridtimer_native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable check --locked --features desktop --bin timer_windows_client --bin timer_sync_server --bin timer_sync_launcher --bin tenrate_desktop_launcher
+
   release:
-    needs: repository-contract
+    needs: [repository-contract, history]
     runs-on: windows-2022
     timeout-minutes: 90
     defaults:
@@ -67,6 +116,8 @@ jobs:
       CARGO_TARGET_DIR: C:\gt\gridtimer-build\sourcegen
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -81,18 +132,16 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Restore Rust build cache
-        id: rust-cache
-        uses: actions/cache/restore@v4
+      # Cache downloads and the NDK tool. Never restore mutable target directories.
+      - name: Restore Rust dependencies
+        uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
             ~/.cargo/bin/cargo-ndk.exe
-            C:\gt\gridtimer-build
-          key: ${{ runner.os }}-android-v1-${{ hashFiles('native/gridtimer_native/Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ runner.os }}-android-v1-${{ hashFiles('native/gridtimer_native/Cargo.lock') }}-
+          key: ${{ runner.os }}-${{ runner.arch }}-android-deps-v2-${{ hashFiles('native/gridtimer_native/Cargo.lock', 'native/gridtimer_native/**/Cargo.toml') }}
       - name: Prepare Rust and Android tools
         run: |
           $ErrorActionPreference = 'Stop'
@@ -139,26 +188,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Multimodal conversation tests failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib ai_client::tests::deepseek_pro_connection_tests_text_without_sending_images
           if ($LASTEXITCODE -ne 0) { throw 'DeepSeek Pro capability regression failed' }
-          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_chunks::tests -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $unit = 'native/gridtimer_native/src/android_history_chunks.rs'
-          $original = [IO.File]::ReadAllBytes($unit)
-          $source = [IO.File]::ReadAllText($unit)
-          try {
-            foreach ($mode in 'wording','missing_guard') {
-              $variant = if ($mode -eq 'wording') { $source.Replace('large history bytes=', 'history payload bytes=') } else { $source.Replace('if sha256(&bytes) != *id {','if false {') }
-              if ($variant -ceq $source) { throw 'Mutation target missing' }
-              [IO.File]::WriteAllText($unit,$variant)
-              cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib large_workspace_edit_reuses_content_and_detects_missing_data 2>&1 | Tee-Object -Variable historyResult
-              $exit = $LASTEXITCODE
-              if ($mode -eq 'wording' -and ($exit -ne 0 -or !($historyResult -match '1 passed'))) { throw 'Wording affected storage test' }
-              if ($mode -eq 'missing_guard' -and ($exit -eq 0 -or !($historyResult -match '1 failed'))) { throw 'Mutation survived' }
-            }
-          } finally { [IO.File]::WriteAllBytes($unit,$original) }
-          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_chunks::recent::tests -- --nocapture
-          if ($LASTEXITCODE -ne 0) { throw 'Recent history storage and exact readback regression failed' }
+          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib -- android_history_sqlite::tests android_history_chunks::tests android_history_chunks::recent::tests --nocapture --test-threads=3
+          if ($LASTEXITCODE -ne 0) { throw 'History migration or authenticated restore regression' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_snapshot_codec::tests
           if ($LASTEXITCODE -ne 0) { throw 'Snapshot codec regression tests failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_snapshot_verifier::tests
@@ -364,16 +395,6 @@ jobs:
             app/build/outputs/apk/release/*.sha256
           if-no-files-found: error
           retention-days: 30
-      - name: Save Rust build cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/bin/cargo-ndk.exe
-            C:\gt\gridtimer-build
-          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Remove signing inputs
         if: always()
         run: |

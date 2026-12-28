@@ -1,3 +1,4 @@
+// 3.0.3.148 - 区分原生库、源码生成器和审查工具的构建输入
 // 3.0.3.147 - 大型工作区历史分块复用
 // v3.0.3.57 - Cache bounded static surfaces while they move and preserve exact large-history acceptance.
 // v3.0.3.54 - Keep timer scrolling on the direct render path and pace knowledge motion from one frame clock.
@@ -230,14 +231,22 @@ def generatedSources = layout.buildDirectory.dir('generated/source/rustAndroid/m
 def generatedAndroidTestSources = layout.buildDirectory.dir('generated/source/rustAndroid/androidTest')
 def generatedUnitTestSources = layout.buildDirectory.dir('generated/source/rustAndroid/test')
 def rustJniLibs = layout.buildDirectory.dir('rustJniLibs')
-def rustSourceInputs = fileTree(crate) {
-    include 'Cargo.toml'
-    include 'Cargo.lock'
-    include 'src/**'
-    exclude 'target/**'
-    exclude 'target_*/**'
-    exclude '.cargo_target_check/**'
+// The Rust library embeds the app version from this Gradle script.
+def sharedRustInputs = files(buildFile, fileTree(crate) {
+    include 'Cargo.toml', 'Cargo.lock', 'build.rs', 'assets/**', 'src/**', 'tools/*/Cargo.toml'
+    exclude 'src/bin/**', 'src/sourcegen/**'
+})
+def generatorInputs = fileTree(crate) {
+    include 'src/bin/gridtimer_sourcegen.rs', 'src/sourcegen/**'
 }
+def discoveryKey = System.getenv('GRID_TIMER_ANDROID_RENDEZVOUS_PUBLIC_KEY')
+def urlPath = System.getenv('GRID_TIMER_PUBLIC_SERVER_URL_FILE')
+def localData = System.getenv('LOCALAPPDATA')
+def bootstrapFile = urlPath == null ? null : crate.toPath().resolve(urlPath).toFile()
+if (urlPath == null && localData != null) {
+    bootstrapFile = new File(localData, 'GridTimerSync/sync_public_server_url.txt')
+}
+def rustToolInputs = files(cargo, new File(rustupHomeFile, "toolchains/${rustToolchain}/bin/rustc.exe"), rustLinker)
 def appSourceInputs = fileTree(file('src')) {
     include '**/*'
 }
@@ -282,8 +291,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 36
-        versionCode 30280
-        versionName '3.0.3.147'
+        versionCode 30281
+        versionName '3.0.3.148'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'
@@ -374,7 +383,14 @@ android.applicationVariants.configureEach { variant ->
 }
 
 def generateAndroidSourcesFromRust = tasks.register('generateAndroidSourcesFromRust') {
-    inputs.files rustSourceInputs
+    inputs.files sharedRustInputs, generatorInputs, rustToolInputs
+    inputs.property 'discoveryKey', discoveryKey ?: ''
+    inputs.property 'ciDiscovery', (System.getenv('CI') != null)
+    inputs.property 'bootstrapUrl', providers.provider {
+        bootstrapFile?.isFile() ? bootstrapFile.getText('UTF-8').trim() : ''
+    }
+    // Local discovery without an explicit key is resolved outside the checkout.
+    outputs.upToDateWhen { discoveryKey != null && !discoveryKey.isEmpty() }
     outputs.dir generatedSources
     outputs.dir generatedAndroidTestSources
     outputs.dir generatedUnitTestSources
@@ -385,6 +401,9 @@ def generateAndroidSourcesFromRust = tasks.register('generateAndroidSourcesFromR
         if (androidTestOut.exists()) androidTestOut.deleteDir()
         out.mkdirs()
         androidTestOut.mkdirs()
+        def unitTestOut = generatedUnitTestSources.get().asFile
+        if (unitTestOut.exists()) unitTestOut.deleteDir()
+        unitTestOut.mkdirs()
         runCargo(
             [
                 'run',
@@ -404,7 +423,9 @@ def generateAndroidSourcesFromRust = tasks.register('generateAndroidSourcesFromR
 tasks.withType(KotlinCompile).configureEach { dependsOn generateAndroidSourcesFromRust }
 
 def buildRustNative = tasks.register('buildRustNative') {
-    inputs.files rustSourceInputs
+    inputs.files sharedRustInputs, rustToolInputs
+    inputs.file new File(ndkDir, 'source.properties')
+    inputs.file new File(cargoHome, 'bin/cargo-ndk.exe')
     outputs.dir rustJniLibs
     doLast {
         if (!ndkDir.exists()) throw new GradleException("Android NDK not found: ${ndkDir.absolutePath}")
@@ -416,11 +437,12 @@ def buildRustNative = tasks.register('buildRustNative') {
 }
 
 def sourceAudit = tasks.register('sourceAudit') {
-    inputs.files rustSourceInputs
+    inputs.files sharedRustInputs, generatorInputs, rustToolInputs
+    inputs.files fileTree(new File(crate, 'src/bin'))
     inputs.files appSourceInputs
     outputs.upToDateWhen { true }
     doLast {
-        runCargo(['run', '-q', '--bin', 'gridtimer_source_audit'], new File(buildRoot, 'audit'))
+        runCargo(['run', '-q', '--bin', 'gridtimer_source_audit'], new File(buildRoot, 'sourcegen'))
     }
 }
 
