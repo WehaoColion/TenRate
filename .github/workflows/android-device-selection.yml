@@ -9,11 +9,11 @@ permissions:
   actions: read
 
 env:
-  SOURCE_SHA: 3b9fc2d0a7757c716128e3fe3e6f63c9b98db1a1
-  SOURCE_TREE: c34089534eca281680ea783470e1792c576535c0
-  SOURCE_RUN: '52994565159'
+  SOURCE_SHA: b6673e2000312ef4f648f9c96eb3ca9d66a9669d
+  SOURCE_TREE: 65d37a210a3ebfaa28c5cbff911dee4038101d56
+  SOURCE_RUN: '52997287648'
   POSITION_CYCLES: '9'
-  APK_SHA256: 7c6eb9f37a81c483b8533c38347615d4c8a2ddd7ba43ed954270fe0ab0fc2942
+  APK_SHA256: 0baabe19c9cc70f4e75e8589805b27fa4d07ac614091fd82a7f2cac45ecc7232
 
 jobs:
   comparison:
@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [select_title]
+        scenario: [select_title, select_page, paste_page, paste_folder, paste_income]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
