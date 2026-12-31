@@ -8,9 +8,10 @@ permissions:
   contents: read
   actions: read
 env:
-  SOURCE_SHA: 38655baac5b2baa9c128f520f0aca6ae4eca07a4
-  SOURCE_RUN: '52962252975'
-  APK_SHA256: 0b5761ab609b97d566395985770fd15625a7c09e6976d5acd4b5de20c24256df
+  SOURCE_SHA: 7ad28c72cc568e3a261a26bc1b95222af6d37413
+  SOURCE_TREE: 97da182ea0a8b3952df0b6dc97437f9dc16ecfea
+  SOURCE_RUN: '52971914578'
+  APK_SHA256: 94a1980e820965e451b645c103d4fa00a58a35ee81b2620e38b922926be795ff
 
 jobs:
   release:
@@ -28,6 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
           version=$(awk '/^        versionName /{gsub(/\047/,"",$2);print $2}' app/build.gradle)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source.json"
@@ -78,11 +80,11 @@ jobs:
           test "${#candidates[@]}" -eq 1
           printf '%s  %s\n' "$APK_SHA256" "${candidates[0]}" | sha256sum --check
           test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
-          for path in app native gradle; do test "$(git rev-parse HEAD:$path)" = "$(git -C driver rev-parse HEAD:$path)"; done
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
           rustc --edition=2021 -D warnings -O driver/tools/android_clean_launcher.rs -o preinstall_check
-          # Only the setup for the old UI uses explicit title-prefix acknowledgement.
+          # Old UI setup acknowledges title prefixes and both measured picker thumbnails.
           # Keep the pinned old APK, both image digests and all recovery checks intact.
-          cp driver/tools/{android_stable_v5_ui_fixture,stable_v5_preflight,stable_v5_picker_witness}.py tools/
+          cp driver/tools/{android_stable_v5_ui_fixture,stable_v5_preflight,stable_v5_gallery_index,stable_v5_picker_witness,test_stable_v5_picker_witness}.py tools/
           python3 -B -m unittest discover -s tools -p 'test_stable_v5*.py'
       - uses: actions/setup-java@v4
         with:
@@ -198,9 +200,21 @@ jobs:
           test "${#candidates[@]}" -eq 1
           printf '%s  %s\n' "$APK_SHA256" "${candidates[0]}" | sha256sum --check
           test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
-          for path in app native gradle; do test "$(git rev-parse HEAD:$path)" = "$(git -C driver rev-parse HEAD:$path)"; done
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
           rustc --edition=2021 -D warnings -O driver/tools/android_clean_launcher.rs -o preinstall_check
           rustc --edition=2021 -D warnings -O driver/tools/android_settings_scroll_control.rs -o settings_control
+          cat > "$RUNNER_TEMP/installed-input.sh" <<'SCRIPT'
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
+          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$APK_SHA256"
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          printf 'Verified installed APK SHA256=%s API=%s\n' "$actual" "$api"
+          SCRIPT
       - name: Check APK checksum and compile Rust device probe
         shell: bash
         run: |
@@ -236,6 +250,7 @@ jobs:
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             timeout 520 ./preinstall_check
             adb install -r motion_apk/tenfold_v*.apk
+            timeout 60 bash "$RUNNER_TEMP/installed-input.sh" "${{ matrix.api }}"
             adb shell wm size
             adb shell wm density
             adb shell dumpsys SurfaceFlinger | sed -n '/GLES:/p'
@@ -306,9 +321,21 @@ jobs:
           test "${#candidates[@]}" -eq 1
           printf '%s  %s\n' "$APK_SHA256" "${candidates[0]}" | sha256sum --check
           test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
-          for path in app native gradle; do test "$(git rev-parse HEAD:$path)" = "$(git -C driver rev-parse HEAD:$path)"; done
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
           rustc --edition=2021 -D warnings -O driver/tools/android_clean_launcher.rs -o preinstall_check
           rustc --edition=2021 -D warnings -O driver/tools/android_settings_scroll_control.rs -o settings_control
+          cat > "$RUNNER_TEMP/installed-input.sh" <<'SCRIPT'
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
+          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$APK_SHA256"
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          printf 'Verified installed APK SHA256=%s API=%s\n' "$actual" "$api"
+          SCRIPT
       - name: Verify exact signed APK and compile Rust-only emulator probe
         shell: bash
         run: |
@@ -342,6 +369,7 @@ jobs:
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             timeout 520 ./preinstall_check
             adb install -r game_mode_apk/tenfold_v*.apk
+            timeout 60 bash "$RUNNER_TEMP/installed-input.sh" "${{ matrix.api }}"
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             score=0; ./android_game_timer_mode_probe game_mode_evidence "${{ matrix.api }}" || score=$?; timeout 110 ./settings_control game_mode_evidence || echo "No comparison available"; exit "$score"
       - name: Publish actual mode and reminder result
@@ -406,8 +434,20 @@ jobs:
           test "${#candidates[@]}" -eq 1
           printf '%s  %s\n' "$APK_SHA256" "${candidates[0]}" | sha256sum --check
           test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
-          for path in app native gradle; do test "$(git rev-parse HEAD:$path)" = "$(git -C driver rev-parse HEAD:$path)"; done
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
           rustc --edition=2021 -D warnings -O driver/tools/android_clean_launcher.rs -o preinstall_check
+          cat > "$RUNNER_TEMP/installed-input.sh" <<'SCRIPT'
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
+          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$APK_SHA256"
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          printf 'Verified installed APK SHA256=%s API=%s\n' "$actual" "$api"
+          SCRIPT
       - name: Check APK checksum and build Rust UI probe
         shell: bash
         run: |
@@ -448,6 +488,7 @@ jobs:
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             timeout 520 ./preinstall_check
             adb install -r ai_chat_apk/tenfold_v*.apk
+            timeout 60 bash "$RUNNER_TEMP/installed-input.sh" "${{ matrix.api }}"
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             ./android_ai_conversation_probe ai_chat_evidence
       - name: Report real emulator result
@@ -515,8 +556,20 @@ jobs:
           test "${#candidates[@]}" -eq 1
           printf '%s  %s\n' "$APK_SHA256" "${candidates[0]}" | sha256sum --check
           test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
-          for path in app native gradle; do test "$(git rev-parse HEAD:$path)" = "$(git -C driver rev-parse HEAD:$path)"; done
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
           rustc --edition=2021 -D warnings -O driver/tools/android_clean_launcher.rs -o preinstall_check
+          cat > "$RUNNER_TEMP/installed-input.sh" <<'SCRIPT'
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
+          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$APK_SHA256"
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          printf 'Verified installed APK SHA256=%s API=%s\n' "$actual" "$api"
+          SCRIPT
       - name: Check APK checksum and build Rust UI probe
         shell: bash
         run: |
@@ -559,6 +612,7 @@ jobs:
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             timeout 520 ./preinstall_check
             adb install -r locale_apk/tenfold_v*.apk
+            timeout 60 bash "$RUNNER_TEMP/installed-input.sh" "${{ matrix.api }}"
             ./android_locale_probe
       - name: Report real emulator result
         if: always()
