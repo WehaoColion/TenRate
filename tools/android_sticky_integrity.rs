@@ -568,7 +568,7 @@ fn replacement_trials(root:&Path, old:bool) -> Result<String,String> {
     let mut csv="round,mode,seed,expected,actual,body,ctrl_ms,typing_ms,exact\n".to_owned();
     let mut failed=0usize;
     let mut modes=Vec::new();
-    for _ in 0..3 {
+    for _ in 0..9 {
         modes.extend(["immediate","settled","keyboard","keyboard","settled","immediate"]);
     }
     for (round,mode) in modes.into_iter().enumerate() {
@@ -610,7 +610,7 @@ fn replacement_trials(root:&Path, old:bool) -> Result<String,String> {
     }
     installed_digest(&sha)?;
     if failed!=0 {return Err(format!("{failed} failed title replacements. Each retained in title_trials.csv."));}
-    Ok("18 exact title replacements, original body retained across all conditions".into())
+    Ok("54 exact title replacements, original body retained across all conditions".into())
 }
 
 #[cfg(verify_data_archive)]
