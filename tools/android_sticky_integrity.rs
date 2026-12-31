@@ -492,3 +492,9 @@ pub(super) fn line_movement(root: &Path) -> Result<String,String> {
     if typed!=expected.1 {return Err(format!("Insertion after ten Up and four Down landed at line {row}, offset {column}; wanted line 11, offset 8"));}
     Ok(format!("{version} 17 sticky lines: 10 Up and 4 Down crossed short rows and inserted once at line 11, offset 8. Verified on disk and after restart."))
 }
+
+#[path="android_rewrite_race.rs"]
+mod rewrite_race;
+pub(super) fn rewrite(root:&Path)->Result<String,String>{
+    rewrite_race::run(root)
+}
