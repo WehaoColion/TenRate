@@ -102,6 +102,9 @@ class Observer:
                     "fixture_markers":ui.viewport.marker_ids(root,ui.PKG),
                     "picker_semantics":picker_semantics(root),
                     "visible_exact_thumbnails":sum(bool(ui.rect(x) and ui.thumbnail(x)) for x in root.iter("node"))}
+            if failure:
+                info["editable_lengths"]=[len(n.get("text","")) for n in root.iter("node")
+                    if n.get("package")==ui.PKG and n.get("class","").endswith("EditText")]
             if report["api"]=="36" and ph in ("historical","live"):
                 nodes=list(root.iter("node"))
                 pkg=ui.witness.package(nodes)

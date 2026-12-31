@@ -238,7 +238,13 @@ def choose(phase, observe=None):
     tap(ns[0])
 def image_note(title, observe=None):
     hit("新建","New"); fields=wait_nodes(lambda n:n.get("package")==PKG and n.get("class","").endswith("EditText"))
-    fields.sort(key=lambda n:rect(n)[1]); tap(fields[0]); sh("input","text",title)
+    fields.sort(key=lambda n:rect(n)[1]); tap(fields[0])
+    # The pinned, old editor can miss characters when the whole mixed-case
+    # synthetic title is delivered before its first layout. Type it once.
+    if title not in (PAST,LIVE): raise ValueError("unexpected old fixture")
+    for char in title:
+        sh("input","text",char)
+    print("old_v5_title_sent="+("history" if title==PAST else "live"), flush=True)
     visible(title); choose(title, observe); visible(title)
     hit("完成","Done"); visible("最近便签","Recent notes")
     # Real old release may batch persistence/snapshots. Wait before changing our source.
