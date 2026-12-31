@@ -310,13 +310,16 @@ jobs:
           $pageFile = "$ui/NoteDocumentEditor.kt"
           $boundedFile = "$ui/GridTimerScreen.kt"
           $bounded = [IO.File]::ReadAllText($boundedFile)
+          $historyFile = Join-Path (Split-Path $helper) 'AppStateDatabase.kt'
+          $historySource = [IO.File]::ReadAllText($historyFile)
           $sticky = [IO.File]::ReadAllText($stickyFile)
           $page = [IO.File]::ReadAllText($pageFile)
           $editSuite = 'com.ofairyo.gridtimer.ui.TenfoldEditingTest'
           $editReport = "app/build/test-results/testReleaseUnitTest/TEST-$editSuite.xml"
           $editCases = @('untitledStickyKeepsAuthoredSourceThroughEdits', 'lateStickyRewriteCannotReplaceAnotherDraft',
               'knowledgeTitleOverflowKeepsExistingSuffix', 'unclassifiedVirtualSpacesStayWithDigitsOutsideComposition',
-              'verticalKeysRequireACollapsedCommittedCaretAndCurrentLayout', 'fullIncomeSourceAcceptsOnlyTheAvailableReplacement')
+              'verticalKeysRequireACollapsedCommittedCaretAndCurrentLayout', 'fullIncomeSourceAcceptsOnlyTheAvailableReplacement',
+              'legacyHistoryRequiresUncompressedTextAndAnOriginalDigest')
           $editArgs = foreach ($editCase in $editCases) { '--tests'; "$editSuite.$editCase" }
           $receiptFile = "$ui/NoteEditorExitSaveGate.kt"
           $receipt = [IO.File]::ReadAllText($receiptFile)
@@ -340,15 +343,19 @@ jobs:
                 $stickyChange = $sticky.Replace('便签或设置已变更，已保留当前内容。', '保留了最新编辑。')
                 $pageChange = $page.Replace('未命名知识页', '未命名页面')
                 $boundedChange = $bounded.Replace('textfield-glow', 'field-highlight')
+                $historyChange = $historySource.Replace('Compressed history write did not round-trip', 'Stored history did not match')
               } else {
                 $lostHead = $sticky.Replace('plainBody = text.replace(', 'plainBody = text.trimStart().replace(')
                 $stickyChange = $lostHead.Replace('source == current && configuration == activeConfiguration', 'true')
+                $historyChange = $historySource.Replace('encoding == 0 && type == "text" && bytes in 1L..2097152L', 'type == "text" && bytes in 1L..2097152L')
                 $boundedChange = $bounded.Replace('return boundedFieldEdit(TextFieldValue(previous), TextFieldValue(incoming), limit).text', 'return incoming.take(limit)')
                 $lostSpace = $page.Replace('!unclassifiedEnter && !unclassifiedSpace &&', '!unclassifiedEnter &&')
                 $pageChange = $lostSpace.Replace('if (shown != live.text) return null', 'if (shown == null) return null')
                 if ($lostHead -ceq $sticky -or $stickyChange -ceq $lostHead -or $lostSpace -ceq $page -or $pageChange -ceq $lostSpace) { throw 'Missing editing guard' }
               }
               if ($stickyChange -ceq $sticky -or $pageChange -ceq $page -or $boundedChange -ceq $bounded) { throw 'Missing editor mutation anchor' }
+              if ($historyChange -ceq $historySource) { throw 'Missing history guard mutation' }
+              [IO.File]::WriteAllText($historyFile, $historyChange)
               [IO.File]::WriteAllText($boundedFile, $boundedChange)
               [IO.File]::WriteAllText($stickyFile, $stickyChange)
               [IO.File]::WriteAllText($pageFile, $pageChange)
@@ -419,6 +426,7 @@ jobs:
           } finally {
             [IO.File]::WriteAllText($stickyFile, $sticky)
             [IO.File]::WriteAllText($pageFile, $page)
+            [IO.File]::WriteAllText($historyFile, $historySource)
             [IO.File]::WriteAllText($boundedFile, $bounded)
             [IO.File]::WriteAllText($studioFile, $studio)
             [IO.File]::WriteAllText($filterFile, $filters)

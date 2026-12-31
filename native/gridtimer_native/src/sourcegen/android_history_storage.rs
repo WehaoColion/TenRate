@@ -1,3 +1,4 @@
+// 3.0.3.149 - 经旧格式原有校验压缩历史原文，保留空封套和摘要。
 // 3.0.3.147 - 大工作区历史直接分块，事务内逐字节复核
 // v3.0.2.101 - Persist bounded per-workspace old-key resealing progress.
 // v3.0.2.100 - Single owner of verified deferred history packing.
@@ -318,9 +319,20 @@ const MIGRATION: &str = r####"
                 throw StorageMaintenanceInsufficientMemory()
             val digest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
             val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
-            if (onSaving != null && (digest.length != 64 || envelope.length != 64)) return@use false
+            val legacyRaw = onSaving != null && manual && envelope.isEmpty() &&
+                canPackLegacyHistory(cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding")),
+                    cursor.getString(cursor.getColumnIndexOrThrow("payload_type")), measuredBytes, digest, envelope)
+            if (onSaving != null && !legacyRaw && (digest.length != 64 || envelope.length != 64)) return@use false
             val payloadColumn = cursor.getColumnIndexOrThrow("app_data_json")
-            val stored = if (largeRaw) {
+            val stored = if (legacyRaw) {
+                // Only the existing single-row native path accepts v5. It checks
+                // the exact bytes, digest and both schema versions before writing.
+                val bytes = cursor.getBlob(payloadColumn) ?: return@use false
+                if (bytes.size.toLong() != measuredBytes || bytes.firstOrNull() != '{'.code.toByte()) return@use false
+                try {
+                    Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                } catch (_: java.nio.charset.CharacterCodingException) { return@use false }
+            } else if (largeRaw) {
                 if (measuredBytes > 12L * 1024L * 1024L ||
                     cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding")) != 0 ||
                     cursor.getString(cursor.getColumnIndexOrThrow("payload_type")) != "text" ||
@@ -347,7 +359,7 @@ const MIGRATION: &str = r####"
                 cursor.getInt(cursor.getColumnIndexOrThrow("item_count")),
                 cursor.getLong(cursor.getColumnIndexOrThrow("created_at_epoch_millis")))
             // A large authenticated row shares the same storage and reader as a live rotation.
-            if (!shareOnly && raw.length in 699051..12582912) {
+            if (!legacyRaw && !shareOnly && raw.length in 699051..12582912) {
                 val size = raw.toByteArray(Charsets.UTF_8).size
                 if (size in 2097153..12582912 && stored.length <= 12582912) {
                     if (!manualLargeRawFitsHeap(size.toLong())) throw StorageMaintenanceInsufficientMemory()
@@ -387,7 +399,7 @@ const MIGRATION: &str = r####"
                 put("app_data_json", packed)
                 put("storage_encoding", 1)
             }
-            val updated = if (largeRaw) database.update(HISTORY_TABLE, values,
+            val updated = if (largeRaw || legacyRaw) database.update(HISTORY_TABLE, values,
                 "id = ? AND workspace_key = ? AND storage_encoding = 0 AND sha256 = ? AND envelope_sha256 = ?",
                 arrayOf(id.toString(), workspaceKey, digest, envelope))
             else if (repacking) database.update(HISTORY_TABLE, values,
@@ -716,6 +728,11 @@ const BRIDGE: &str = r####"
 "####;
 
 const PAYLOAD: &str = r####"
+
+// This only selects a raw candidate. It never authenticates or promotes a row.
+internal fun canPackLegacyHistory(encoding: Int, type: String, bytes: Long, digest: String, envelope: String): Boolean =
+    encoding == 0 && type == "text" && bytes in 1L..2097152L && envelope.isEmpty() &&
+        digest.length == 64 && digest.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
 internal object SnapshotPayload {
     fun isPacked(raw: String): Boolean = raw.startsWith("!gridtimer-history-v1:")

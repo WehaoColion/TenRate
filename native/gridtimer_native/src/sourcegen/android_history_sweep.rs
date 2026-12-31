@@ -1,3 +1,4 @@
+// 3.0.3.149 - 在原有进度之前补查旧版跳过的原文记录。
 // 3.0.3.147 - 重新遍历旧版已跳过的历史
 //! Bounded explicit Android maintenance, with a crash-resumable per-owner cursor.
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history_storage_sweep (owner_hash TEXT PRIMARY KEY, through_id INTEGER NOT NULL, after_id INTEGER NOT NULL, examined INTEGER NOT NULL, rewritten INTEGER NOT NULL, baseline_bytes INTEGER NOT NULL) WITHOUT ROWID";
@@ -11,6 +12,7 @@ pub fn database_methods() -> String {
     let automatic = AUTOMATIC.replace("__AUTO_SCHEMA__", AUTO_SCHEMA)
         .replace("__AUTO_LOAD__", AUTO_LOAD).replace("__AUTO_STORE__", AUTO_STORE)
         .replace("__AUTO_ROWS__", AUTO_ROWS)
+        .replace("__PREVIOUS_RAW__", PREVIOUS_RAW)
         .replace("__SHARE_ROWS__", SHARE_ROWS);
     (automatic + METHODS).replace("__SCHEMA__", SCHEMA).replace("__LOAD__", LOAD).replace("__STORE__", STORE)
         .replace("__LAST__", LAST).replace("__NEXT__", NEXT).replace("__FINISH__", FINISH)
@@ -22,6 +24,10 @@ const AUTO_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history_auto_pack (owner_h
 const AUTO_LOAD: &str = "SELECT after_id,saved_bytes FROM history_auto_pack WHERE owner_hash=?";
 const AUTO_STORE: &str = "INSERT OR REPLACE INTO history_auto_pack(owner_hash,after_id,saved_bytes) VALUES(?,?,?)";
 const AUTO_ROWS: &str = "SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=0 AND id>?2 UNION ALL SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=1 AND id>?2 ORDER BY id LIMIT 16";
+
+// A release may already have advanced its cursor past v5 records. Revisit
+// only raw IDs in the skipped prefix. Never scan through chunked/packed data.
+const PREVIOUS_RAW: &str = "SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=? AND storage_encoding=0 AND id>? AND id<=? ORDER BY id LIMIT 16";
 
 // Read only a bounded run of packed rows. Do not scan an entire workspace looking
 // for good candidates. Hold the short tail for the next saves to complete a group.
@@ -37,20 +43,37 @@ const AUTOMATIC: &str = r####"    internal fun packIdleHistory(owner: String): P
         val previous = if (exists) db.rawQuery("__AUTO_LOAD__", arrayOf(hash)).use {
             if (it.moveToFirst()) it.getLong(0) to it.getLong(1) else null
         } else null
-        var after = previous?.first ?: 0L
+        val after = previous?.first ?: 0L
         var saved = previous?.second ?: 0L
-        val ids = db.rawQuery("__AUTO_ROWS__", arrayOf(owner, after.toString())).use { cursor ->
+        // A separate per-owner checkpoint covers the fixed prefix skipped by
+        // earlier releases. A new database has no prefix. -1 means complete.
+        val legacyKey = "v5raw:$hash"
+        val resume = if (previous == null) -1L else
+            db.rawQuery("__AUTO_LOAD__", arrayOf(legacyKey)).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        val backfill = resume >= 0L
+        val selection = if (backfill)
+            db.rawQuery("__PREVIOUS_RAW__", arrayOf(owner, resume.toString(), after.toString()))
+        else db.rawQuery("__AUTO_ROWS__", arrayOf(owner, after.toString()))
+        val ids = selection.use { cursor ->
             buildList<Long> { while (cursor.moveToNext()) add(cursor.getLong(0)) }
         }
-        if (ids.isEmpty()) return (exists && after > 0L && shareIdleGroup(db, owner, hash, after)) to saved
+        if (ids.isEmpty()) {
+            if (!backfill) return (exists && after > 0L && shareIdleGroup(db, owner, hash, after)) to saved
+            db.execSQL("__AUTO_STORE__", arrayOf<Any>(legacyKey, -1L, 0L))
+            return true to saved
+        }
         val started = android.os.SystemClock.elapsedRealtime()
+        var through = ids.first()
         for (id in ids) {
             compactHistoryRow(db, owner, id, manual = true, onSaving = { saved += it })
-            after = id
+            through = id
             if (android.os.SystemClock.elapsedRealtime() - started >= 20L) break
         }
         if (!exists) db.execSQL("__AUTO_SCHEMA__")
-        db.execSQL("__AUTO_STORE__", arrayOf<Any>(hash, after, saved))
+        if (backfill || previous == null) {
+            db.execSQL("__AUTO_STORE__", arrayOf<Any>(legacyKey, if (backfill) through else -1L, 0L))
+        }
+        db.execSQL("__AUTO_STORE__", arrayOf<Any>(hash, if (backfill) after else through, saved))
         return true to saved
     }
 
@@ -174,9 +197,24 @@ mod tests {
         db.execute(AUTO_STORE, params!["a",4,300]).unwrap();
         assert!(next("a").is_empty());
         assert_eq!(next("b"), [2]);
+        let old_raw = |after, through| db.prepare(PREVIOUS_RAW).unwrap()
+            .query_map(params!["a", after, through], |r| r.get::<_, i64>(0)).unwrap()
+            .collect::<Result<Vec<_>, _>>().unwrap();
+        // A previous sweep skipped id=4. No other owner's raw id=2,
+        // packed id=1, chunk id=3, or newer rows may enter this prefix.
+        assert_eq!(old_raw(0, 4), [4]);
+        assert!(old_raw(4, 4).is_empty());
+        db.execute_batch("BEGIN; UPDATE snapshot_history SET storage_encoding=1 WHERE id=4").unwrap();
+        db.execute(AUTO_STORE, params!["v5raw:a",4,0]).unwrap();
+        assert!(old_raw(0, 4).is_empty());
+        db.execute_batch("ROLLBACK").unwrap();
+        assert!(db.query_row(AUTO_LOAD, ["v5raw:a"], |r| r.get::<_, i64>(0)).is_err());
+        assert_eq!(old_raw(0, 4), [4]);
         db.execute_batch("WITH RECURSIVE n(i) AS (VALUES(5) UNION ALL SELECT i+1 FROM n WHERE i<100)
             INSERT INTO snapshot_history SELECT i,'a',i%2,'new' FROM n").unwrap();
         assert_eq!(next("a"), (5..21).collect::<Vec<_>>());
+        assert_eq!(old_raw(0, 4), [4]);
+        assert_eq!(old_raw(4, 99), (6..38).step_by(2).collect::<Vec<_>>());
     }
 
     #[test]

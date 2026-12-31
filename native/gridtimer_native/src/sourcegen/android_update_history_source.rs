@@ -1,4 +1,4 @@
-// 3.0.3.149 - 保留便签原文、标题和记账字段末尾，修复连续按键。
+// 3.0.3.149 - 修复便签输入、文字截尾和旧历史整理停滞。
 // 3.0.3.148 - 独立验证历史版本读写
 // 3.0.3.147 - 大工作区历史复用
 // v3.0.3.146 - Open the recent sticky note from its preview.
@@ -232,6 +232,9 @@ internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
             AndroidUpdateSection("编辑与记账", listOf(
                 "快速输入数字、空格或连续移动光标时，从最新的选区接着编辑。",
                 "知识页标题、文件夹名称和收入来源写满后，从前面插字不会再挤掉末尾的字。"
+            )),
+            AndroidUpdateSection("本机存储", listOf(
+                "旧版历史记录会在空闲时分批核对、压缩。已跳过的原文会重新检查，中断后继续。"
             ))
         )
     ),

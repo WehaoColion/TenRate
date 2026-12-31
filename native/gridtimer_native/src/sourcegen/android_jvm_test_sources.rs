@@ -1,4 +1,4 @@
-// 3.0.3.149 - 校验便签原文、迟到的整理结果、标题边界和组字归属。
+// 3.0.3.149 - 校验旧历史任务、便签原文、迟到的整理结果、标题边界和组字归属。
 // v2.22.49.2 - Cover encrypted-note unlock cancellation and account isolation.
 // v2.22.49.1 - Cover published/cold-start phase bells and collector handoff.
 // v2.22.49 - Require every asynchronous verdict and join workers before startup recovery.
@@ -355,6 +355,25 @@ class TenfoldEditingTest {
         assertFalse(accepts(id = "other"))
         assertFalse(accepts(version = "new"))
         assertFalse(accepts(settings = configuration.copy(model = "other")))
+    }
+
+    @Test fun legacyHistoryRequiresUncompressedTextAndAnOriginalDigest() {
+        val sha = "ab04".repeat(16)
+        fun accepts(encoding: Int = 0, type: String = "text", bytes: Long = 24312L,
+            digest: String = sha, envelope: String = "") =
+            canPackLegacyHistory(encoding, type, bytes, digest, envelope)
+        assertTrue(accepts())
+        assertTrue(accepts(digest = sha.uppercase(), bytes = 2097152L))
+        assertFalse(accepts(encoding = 1))
+        assertFalse(accepts(encoding = 2))
+        assertFalse(accepts(type = "blob"))
+        assertFalse(accepts(bytes = 0L))
+        assertFalse(accepts(bytes = 2097153L))
+        assertFalse(accepts(digest = ""))
+        assertFalse(accepts(digest = sha.drop(1)))
+        assertFalse(accepts(digest = sha.drop(1) + "z"))
+        assertFalse(accepts(envelope = " "))
+        assertFalse(accepts(envelope = sha))
     }
 
     @Test fun fullIncomeSourceAcceptsOnlyTheAvailableReplacement() {
