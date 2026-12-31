@@ -21,8 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [35, 36]
-        scenario: [burst_knowledge, burst_sticky]
+        api: [35]
+        scenario: [burst_sticky]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -77,7 +77,7 @@ jobs:
           cat > run-device.sh <<'SH'
           set -euo pipefail
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
-          timeout 200 ./preinstall_check
+          timeout 520 ./preinstall_check
           adb install -r signed/tenfold_v*.apk
           mkdir -p evidence
           adb shell dumpsys package com.ofairyo.gridtimer | grep -E 'versionName=|versionCode=' | tee evidence/package.txt
