@@ -3,7 +3,7 @@ use super::{command, durable, ensure_ime, evidence, field, start, words, Check, 
 use std::fs;
 
 pub(crate) fn measure(root: &Path, is_knowledge: bool) -> Check<String> {
-    let title = if is_knowledge { "8093710452" } else { "8093710453" };
+    let title = if is_knowledge { super::super::TITLE } else { "8093710453" };
     start(root, is_knowledge, title)?;
     let mut expected = if is_knowledge { "# ".to_owned() } else { String::new() };
     let prefix = if is_knowledge { "# 8314719" } else { "8314719" };
@@ -43,7 +43,72 @@ pub(crate) fn measure(root: &Path, is_knowledge: bool) -> Check<String> {
         previous = actual;
     }
     evidence(root, "final_burst");
-    if failed { Err(summary) } else { Ok(summary) }
+    if failed { return Err(summary); }
+    // One uninterrupted edit of the tail, including two spaces and immediate backspace.
+    // No text retry or direct data writes, even if the guest is under load.
+    command(&["shell", "input", "keyboard", "keyevent", "KEYCODE_DEL", "KEYCODE_DEL",
+        "KEYCODE_DEL", "KEYCODE_9", "KEYCODE_SPACE", "KEYCODE_SPACE", "KEYCODE_1",
+        "KEYCODE_2", "KEYCODE_DEL", "KEYCODE_8"])?;
+    expected.truncate(expected.len() - 3);
+    expected.push_str("9  18");
+    fs::write(root.join("tail.expected.txt"), &expected).map_err(|e|e.to_string())?;
+    let (actual, _) = field(root, "tail", prefix)?;
+    if actual != expected { return Err(format!("Mixed tail differs: {} vs {} bytes", actual.len(), expected.len())); }
+    durable(title, &expected)?;
+    command(&["shell", "am", "force-stop", super::APP])?;
+    let ensure_stopped = || -> Check<()> {
+        let result = super::adb(&["shell", "pidof", super::APP])?;
+        if result.status.code() != Some(1) || !result.stdout.is_empty() || !result.stderr.is_empty() {
+            return Err("Cannot confirm process death".into());
+        }
+        Ok(())
+    };
+    ensure_stopped()?;
+    durable(title, &expected)?;
+    ensure_stopped()?;
+    command(&["shell", "am", "start", "-W", "-n", super::ACTIVITY])?;
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    if is_knowledge {
+        super::knowledge(root)?;
+        super::super::open_persisted_page(root)?;
+    } else {
+        let mut ready = false;
+        for _ in 0..8 {
+            let tree = super::tree()?;
+            if tree.contains("最近便签") && tree.contains("回收站") && tree.contains(title) {
+                ready = true;
+                break;
+            }
+            if !super::tap_label(&["便签", "Sticky notes", "Quick notes"])? {
+                std::thread::sleep(std::time::Duration::from_millis(450));
+            }
+        }
+        if !ready || !super::tap_label(&["最近便签"])? {
+            return Err("Saved sticky missing after process restart".into());
+        }
+    }
+    let mut found = false;
+    for _ in 0..4 {
+        let ui = super::tree()?;
+        fs::write(root.join("reopened.xml"), &ui).map_err(|e| e.to_string())?;
+        let fields: Vec<_> = ui.split("<node ").skip(1).filter_map(|part| {
+            let h = part.split_once('>')?.0;
+            if super::attr(h, "package") != super::APP ||
+                super::attr(h, "class") != "android.widget.EditText" ||
+                super::attr(h, "enabled") != "true" { return None; }
+            Some(super::attr(h, "text"))
+        }).collect();
+        if fields.iter().filter(|v| v.as_str() == title).count() == 1 &&
+            fields.iter().filter(|v| v.as_str() == expected).count() == 1 {
+            found = true;
+            break;
+        }
+    }
+    evidence(root, "cold_edit");
+    if !found { return Err("Exact original title or full mixed body absent after cold launch".into()); }
+    durable(title, &expected)?;
+    summary.push_str("Tail edits, repeated spaces, stopped SQLite and cold editor matched exactly.");
+    Ok(summary)
 }
 
 pub(crate) fn audit(root: &Path, is_knowledge: bool) -> Check<String> {

@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [viewport]
+        scenario: [burst_knowledge, burst_sticky]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
