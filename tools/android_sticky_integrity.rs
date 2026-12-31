@@ -266,7 +266,7 @@ pub(super) fn header(root:&Path, folder:bool) -> Result<String,String> {
     if !folder {
         match std::env::var("CASE").as_deref() {
             #[cfg(verify_data_archive)]
-            Ok("archive")=>return archive_integrity(root),
+            Ok("archive" | "archive_media")=>return archive_integrity(root),
             Ok("select_title_old")=>return replacement_trials(root,true),
             Ok("select_title")=>return replacement_trials(root,false),
             _=>{}

@@ -22,22 +22,59 @@ fn archive_list() -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+fn media_variant()->bool {std::env::var("CASE").as_deref()==Ok("archive_media")}
+const FIXTURE_DIGEST:&str="f245eb8bf5dba179364071bdc4a3af86d2ae1d561671ab1222226ed6c9e6a4a9";
+const FIXTURE_NAMES:[&str;2]=["archive_copy_a.bin","archive_copy_b.bin"];
+
+// First run a normal UI export on the clean guest. Add two byte-identical
+// files only to that stopped guest. Reject existing paths and symlinks.
+fn stage_guest_files(root:&Path)->Result<(),String>{
+    super::require_stopped_app()?;
+    let dir="/data/user/0/com.ofairyo.gridtimer/files";
+    let path=format!("{dir}/note_media/guest");
+    if stopped_sqlite("SELECT group_concat(workspace_key) FROM current_snapshot;")? != "guest" ||
+        !media_variant() || !archive_list()?.iter().any(|n|n.ends_with(".zip")) {
+        return Err("Expected the verified clean export before the media test".into());
+    }
+    let uid=cmd(&["shell","stat","-c","%u",dir])?.trim().parse::<u32>().map_err(|e|e.to_string())?;
+    if !(10000..=19999).contains(&uid) {return Err("Unexpected data directory owner".into());}
+    for d in [format!("{dir}/note_media"),path.clone()]{
+        let setup=format!("set -e; test ! -L {d}; if test ! -d {d}; then mkdir {d}; chown {uid}:{uid} {d}; fi; test \"$(stat -c %u {d})\" = {uid}");
+        cmd(&["shell",&setup])?;
+    }
+    let mut receipt=String::new();
+    for name in FIXTURE_NAMES {
+        super::require_stopped_app()?;
+        let dest=format!("{path}/{name}");
+        let create=format!("set -e; set -C; test ! -e {dest}; test ! -L {dest}; echo 'Z3Vlc3QAbWVkaWHwn5iA/4AK' | base64 -d > {dest}; chown {uid}:{uid} {dest}; sha256sum {dest}");
+        let observed=cmd(&["shell",&create])?;
+        if observed.split_whitespace().next()!=Some(FIXTURE_DIGEST){return Err("Synthetic file mismatch".into());}
+        receipt.push_str(&format!("{name}\t{FIXTURE_DIGEST}\n"));
+    }
+    fs::write(root.join("guest_blobs.tsv"),receipt).map_err(|e|e.to_string())
+}
+
 fn archive_rows(count:usize) -> String {
+    if media_variant() && count==1 {return ARCH_CONTROLS[1].join("|");}
     ARCH_CONTROLS[..count].iter().map(|r|r.join("|")).collect::<Vec<_>>().join("\n")
 }
 
-fn archive_seed(stage:usize) -> Result<(),String> {
+fn archive_seed(root:&Path,stage:usize) -> Result<(),String> {
     super::require_stopped_app()?;
     if stopped_sqlite("SELECT group_concat(workspace_key) FROM current_snapshot;")? != "guest"
         || stopped_sqlite(ARCH_SQL)?!=archive_rows(stage-1) ||
         stopped_sqlite("SELECT count(*) FROM snapshot_quarantine;")? != (stage-1).to_string() {
         return Err("Not an isolated synthetic guest or control set changed".into());
     }
-    let sql=if stage==3 {
+    if stage==1 && media_variant(){stage_guest_files(root)?;}
+    let sql=if stage==3 && media_variant() {
+        "UPDATE snapshot_quarantine SET observed_envelope_sha256=lower(hex(zeroblob(32)))
+        WHERE source_row_id='799002' AND workspace_key='guest' AND source_table='snapshot_history';".to_owned()
+    } else if stage==3 {
         "UPDATE snapshot_quarantine SET observed_sha256=lower(hex(zeroblob(32)))
         WHERE source_row_id='799002' AND workspace_key='guest' AND source_table='snapshot_history';".to_owned()
     } else {
-        let [id,hex,payload,envelope]=ARCH_CONTROLS[stage-1];
+        let [id,hex,payload,envelope]=ARCH_CONTROLS[if media_variant(){2-stage}else{stage-1}];
         format!("INSERT INTO snapshot_quarantine (
             source_table,source_row_id,workspace_key,schema_version,revision,item_count,
             app_data_json,stored_sha256,observed_sha256,stored_envelope_sha256,
@@ -50,7 +87,7 @@ fn archive_seed(stage:usize) -> Result<(),String> {
     super::require_stopped_app()?;
     cmd(&["shell",&mutation])?;
     super::require_stopped_app()?;
-    let expected=if stage==3 {archive_rows(2).replace(ARCH_CONTROLS[1][2],&"0".repeat(64))}else{archive_rows(stage)};
+    let expected=if stage==3 {archive_rows(2).replace(ARCH_CONTROLS[1][if media_variant(){3}else{2}],&"0".repeat(64))}else{archive_rows(stage)};
     if stopped_sqlite(ARCH_SQL)?!=expected || stopped_sqlite("PRAGMA quick_check;")?!="ok" {
         return Err("Control insertion verification failed".into());
     }
@@ -118,6 +155,33 @@ fn archive_readback(root:&Path,stage:usize,name:&str)->Result<String,String> {
         for key in ["database/app_state.db","app_data.json"] {
             if index.lines().filter(|entry|*entry==key).count()!=1 {return Err("Missing or duplicate ZIP item".into());}
         }
+        if media_variant(){
+            let blob=format!("note_media/blobs/{FIXTURE_DIGEST}");
+            let catalog="note_media/manifest.tsv";
+            if index.lines().filter(|s| *s==catalog).count()!=1 {return Err("Bad attachment index".into());}
+            let list=String::from_utf8(extract(&["-p",local_name,catalog])?).map_err(|e|e.to_string())?;
+            let matches=index.lines().filter(|n|*n==blob).count();
+            if stage==0 {
+                if matches!=0 || FIXTURE_NAMES.iter().any(|n|list.contains(n)) {return Err("Unexpected guest fixture before injection".into());}
+            } else {
+                let expected=b"guest\x00media\xf0\x9f\x98\x80\xff\x80\n";
+                if matches!=1 || extract(&["-p",local_name,&blob])?.as_slice()!=expected {
+                    return Err("Lost, duplicated or changed the original attachment payload".into());
+                }
+                let mut keep=String::new();
+                for name in FIXTURE_NAMES {
+                    let entries=list.lines().filter(|row|row.split('\t').nth(6)==Some(name)).collect::<Vec<_>>();
+                    if entries.len()!=1 {return Err(format!("Expected one conservative reference to {name}"));}
+                    let c=entries[0].split('\t').collect::<Vec<_>>();
+                    if c.len()!=10 || c[0]!="guest" || c[1]!="conservative-workspace-copy" ||
+                        c[7]!=blob || c[8]!="18" || c[9]!=FIXTURE_DIGEST {return Err("Bad attachment mapping".into());}
+                    keep.push_str(entries[0]);
+                    keep.push('\n');
+                }
+                fs::write(root.join(format!("media_{stage}.tsv")),keep).map_err(|e|e.to_string())?;
+                println!("stage {stage}: two guest references and one original 18-byte attachment blob");
+            }
+        }
         let payload=extract(&["-p",local_name,"database/app_state.db"])?;
         let current=extract(&["-p",local_name,"app_data.json"])?;
         if current.is_empty() || !payload.starts_with(b"SQLite format 3\0"){return Err("Missing workspace".into());}
@@ -142,7 +206,7 @@ fn archive_readback(root:&Path,stage:usize,name:&str)->Result<String,String> {
 
 fn archive_integrity(root:&Path) -> Result<String,String> {
     android_knowledge_move_acceptance::require_hosted_fixture()?;
-    if std::env::var("CASE").as_deref()!=Ok("archive") {return Err("Dedicated guest required".into());}
+    if !matches!(std::env::var("CASE").as_deref(),Ok("archive" | "archive_media")) {return Err("Dedicated guest required".into());}
     ensure_emulator_root()?;
     let sha=std::env::var("APK_SHA256").map_err(|e|e.to_string())?;
     installed_digest(&sha)?;
@@ -152,7 +216,7 @@ fn archive_integrity(root:&Path) -> Result<String,String> {
     if !archive_list()?.is_empty(){return Err("Expected a clean export cache".into());}
     let mut report="stage,result,zip_sha256,db_size,current_size,quarantine,integrity\n".to_owned();
     for stage in 0..=3 {
-        if stage>0 {archive_seed(stage)?;}
+        if stage>0 {archive_seed(root,stage)?;}
         let before=archive_list()?;
         archive_click(root,stage)?;
         let start=Instant::now();
@@ -171,12 +235,14 @@ fn archive_integrity(root:&Path) -> Result<String,String> {
                 fs::write(root.join(format!("result_{stage}.xml")),&xml).map_err(|e|e.to_string())?;
                 capture(root,&format!("rejected_{stage}"));
                 if stage!=3 {return Err(format!("Verified input at stage {stage} could not be exported"));}
-                if !xml.contains("quarantined snapshot digest") && !xml.contains("隔离") {
+                let reason=if media_variant(){"quarantined envelope evidence"}else{"quarantined snapshot digest"};
+                if !xml.contains(reason) {
                     return Err("Wrong rejection reason".into());
                 }
                 sleep(Duration::from_secs(2));
                 if archive_list()?.iter().any(|n|!before.contains(n)){return Err("Invalid ZIP published".into());}
-                break "3,rejected,no_new_zip,0,0,2,invalid_digest".to_string();
+                let outcome=if media_variant(){"invalid_envelope"}else{"invalid_digest"};
+                break format!("3,rejected,no_new_zip,0,0,2,{outcome}");
             }
             if start.elapsed()>Duration::from_secs(100){
                 capture(root,"unobserved_export");
