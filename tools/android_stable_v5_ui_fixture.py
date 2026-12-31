@@ -114,7 +114,7 @@ def hit(*names,package=PKG):
     tap(ns[0])
 def visible(*names):
     return wait_nodes(lambda n:n.get("package")==PKG and exact(n,*names))
-def await_gallery_index(expected, seconds=60):
+def await_gallery_index(expected, seconds=60, *, live=False):
     # Old APK fixture preparation only, not an app performance gate. The broadcast
     # acknowledges delivery, not completion of indexing or the provider's URI bytes.
     # A repeated file path may temporarily still identify the previous generation.
@@ -129,7 +129,7 @@ def await_gallery_index(expected, seconds=60):
     last="unobserved"
     while time.monotonic()<until:
         attempts+=1
-        try: rows=image_index(expected,run)
+        try: rows=image_index(expected,run,live=True) if live else image_index(expected,run)
         except (TimeoutError, subprocess.TimeoutExpired):
             last="query-timeout"
         else:
@@ -146,11 +146,17 @@ def await_gallery_index(expected, seconds=60):
     raise RuntimeError("MediaStore URI did not expose expected PNG within preparation budget: "+last)
 
 
-def stage(file):
-    adb("push",file,IMAGE)
-    if sh("sha256sum",IMAGE).split()[0]!=hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest(): raise ValueError("staged gallery hash mismatch")
-    sh("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+IMAGE)
-    await_gallery_index(hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest())
+def stage(file, *, live=False):
+    path=PUBLIC+"/current-witness.png" if live else IMAGE
+    content=pathlib.Path(file).read_bytes()
+    if live and content!=png(1): raise ValueError("secondary input is not the current fixture")
+    digest=hashlib.sha256(content).hexdigest()
+    adb("push",file,path)
+    if sh("sha256sum",path).split()[0]!=digest: raise ValueError("staged gallery hash mismatch")
+    sh("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+path)
+    if live: await_gallery_index(digest,live=True)
+    else: await_gallery_index(digest)
+
 def refresh_picker_library():
     # Only this empty guest with the pinned old release. MediaStore may know
     # the new bytes before Photo Picker has updated its own media collection.
@@ -215,7 +221,7 @@ def wait_photo(phase, sec=30):
                     picks=witness.color_tiles(ns,run("exec-out","screencap"),pkg,idx)
                     if len(picks)>1: raise ValueError("ambiguous visible fixture color tiles")
                     if picks:
-                        rows=image_index(expected,run)  # current generation, not an old cached thumbnail
+                        rows=image_index(expected,run,live=(idx==1))  # current generation, not an old cached thumbnail
                         if len(rows)>1: raise ValueError("ambiguous scoped fixture rows")
                         if rows and rows[0].get("mime")=="image/png" and rows[0].get("matches_expected") is True:
                             _remaining(until)
@@ -227,7 +233,7 @@ def wait_photo(phase, sec=30):
                         if no_tile>=2 and reopen=="available":
                             # Re-open once only after a second absent visual scan,
                             # unchanged source bytes and a last-moment focus check.
-                            rows=image_index(expected,run)
+                            rows=image_index(expected,run,live=(idx==1))
                             if (len(rows)==1 and rows[0].get("mime")=="image/png" and rows[0].get("matches_expected") is True
                                 and witness.in_focus(run("shell","dumpsys","window"),pkg)):
                                 reopen="await-editor"
@@ -294,7 +300,10 @@ def seed(d, observe=None):
     visible("最近便签","Recent notes")
     stage(d/"historical.png"); refresh_picker_library(); image_note(PAST, observe)
     time.sleep(47)  # allow the old stable snapshot cadence before the next durable change
-    stage(d/"live.png"); refresh_picker_library(); image_note(LIVE, observe)
+    # A fresh media row keeps the original archive thumbnail from being
+    # offered as the current selection. Keep both original file hashes.
+    split=sh("getprop","ro.build.version.sdk")=="36"
+    stage(d/"live.png",live=split); refresh_picker_library(); image_note(LIVE, observe)
     # .14 retention policy can depend on durable revision cadence, not merely UI visibility.
     time.sleep(47)
     archive_old_note(observe)

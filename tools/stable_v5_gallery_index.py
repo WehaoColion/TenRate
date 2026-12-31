@@ -4,9 +4,12 @@ import re
 import shlex
 
 
-def image_index(expected, binary_adb):
+def image_index(expected, binary_adb, *, live=False):
     # The WHERE expression is one *remote shell* argument. Never enumerate other media.
-    col="relative_path='Pictures/TenRateStableWitness/' AND _display_name='witness.png'"
+    # API 36 caches thumbnails by MediaStore ID, including on an in-place
+    # replacement of an equal-size file. Never query a collection or prefix.
+    name="current-witness.png" if live else "witness.png"
+    col=f"relative_path='Pictures/TenRateStableWitness/' AND _display_name='{name}'"
     reply=binary_adb("shell","content","query","--user","0","--uri",
         "content://media/external/images/media","--projection","_id:_size:mime_type",
         "--where",shlex.quote(col)).decode(errors="strict").strip()

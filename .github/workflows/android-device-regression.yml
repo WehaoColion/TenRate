@@ -62,7 +62,7 @@ jobs:
               print("Picker generation check, expected failures:", failures)
           PY
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
-      - name: Check both original media digests and exact Google picker thumbnails
+      - name: Verify two distinct scoped picker rows and the archived historical image
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}

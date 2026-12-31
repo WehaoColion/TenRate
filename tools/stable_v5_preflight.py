@@ -55,8 +55,8 @@ def picker_semantics(root):
                   n.get("scrollable")=="true",bool(n.get("text")),bool(n.get("content-desc")))]+=1
     return {"markers":sorted(seen),"profiles":[list(k)+[v] for k,v in sorted(profiles.items())]}
 
-def image_index(expected):
-    return gallery_index(expected, binary_adb)
+def image_index(expected, *, live=False):
+    return gallery_index(expected, binary_adb,live=live)
 
 def png_info(data):
     if (len(data)<45 or not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") or
@@ -126,7 +126,7 @@ class Observer:
         if ph in ("historical","live"):
             expected=hashlib.sha256((self.d/(ph+".png")).read_bytes()).hexdigest()
             report["expected_image_sha256"]=expected
-            g=record(report,"index",lambda: image_index(expected)) and g
+            g=record(report,"index",lambda: image_index(expected,live=(ph=="live" and report["api"]=="36"))) and g
             index=report.get("index",[])
             self.good[ph]=(g and bool(report.get("focus")) and ((event=="thumbnail-found" and
                            report["hierarchy"]["visible_exact_thumbnails"]==1) or
