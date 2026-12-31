@@ -21,8 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [35]
-        scenario: [burst_sticky]
+        api: [35, 36]
+        scenario: [audit_knowledge, audit_sticky]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -60,11 +60,12 @@ jobs:
         run: |
           set -euo pipefail
           case "$CASE" in
-            title_limit|burst_knowledge|burst_sticky|viewport) driver=document_typing ;;
+            title_limit|burst_knowledge|burst_sticky|viewport|audit_knowledge|audit_sticky) driver=document_typing ;;
             sticky|move|spaces|untitled|upgrade) driver=knowledge_save ;;
             *) driver=$CASE ;;
           esac
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
+          rustc --edition=2021 -D warnings tools/android_settings_scroll_control.rs -o settings_control
           cp tools/android_{document_typing_probe,editor_viewport,input_burst,knowledge_save_probe,sticky_integrity}.rs signed-source/tools/
           rustc --edition=2021 -D warnings -O "signed-source/tools/android_${driver}_probe.rs" -o probe
           if [[ $CASE = sticky || $CASE = document_typing || $CASE = viewport ]]; then
@@ -88,6 +89,8 @@ jobs:
           trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I > evidence/runtime.log || true' EXIT
           case "$CASE" in
             title_limit) ./probe evidence --title-limit ;;
+            audit_knowledge) ./probe evidence --audit-knowledge ;;
+            audit_sticky) ./probe evidence --audit-sticky ;;
             burst_knowledge) ./probe evidence --burst-knowledge ;;
             burst_sticky) ./probe evidence --burst-sticky ;;
             viewport) ./probe evidence --viewport ;;

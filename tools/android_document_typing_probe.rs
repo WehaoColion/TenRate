@@ -248,12 +248,13 @@ fn run(out:&Path)->Result<String,String>{
     command(&["shell","am","start","-W","-n",ACTIVITY])?;
     sleep(Duration::from_secs(7));
     evidence(out,"01_app_launched");
-    if let Some(mode @ ("--burst-knowledge" | "--burst-sticky" | "--viewport")) = env::args().nth(2).as_deref() {
+    if let Some(mode @ ("--burst-knowledge" | "--burst-sticky" | "--audit-knowledge" | "--audit-sticky" | "--viewport")) = env::args().nth(2).as_deref() {
         if env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
             || !serial.starts_with("emulator-") || command(&["shell", "getprop", "ro.kernel.qemu"])?.trim() != "1" {
             return Err("Requires an isolated hosted emulator".into());
         }
         return if mode == "--viewport" { android_editor_viewport::both(out) }
+            else if mode.starts_with("--audit-") { android_editor_viewport::audit(out, mode == "--audit-knowledge") }
             else { android_editor_viewport::burst(out, mode == "--burst-knowledge") };
     }
     knowledge(out)?;
