@@ -1,3 +1,4 @@
+// 3.0.3.149 - 便签保留空标题、首行与连续空格，整理结果只写回发起请求的原稿。
 // v3.0.3.146 - Share the sticky list open action with its summary.
 // v2.23.2.21 - Keep recent sticky summaries in the visible list scope.
 // v2.23.2.6 - Preview Markdown and mathematical formulas without rewriting note source.
@@ -46237,8 +46238,7 @@ internal fun NoteEditorContent(
                     focusManager.moveFocus(FocusDirection.Down)
                 },
                 onValueChange = { rawTitle ->
-                    val safeTitle = rawTitle.replace('\n', ' ').take(120)
-                    recordTitleChange(safeTitle)
+                    recordTitleChange(boundedKnowledgeTitle(titleText, rawTitle))
                 }
             )
         }
@@ -46846,6 +46846,14 @@ private fun DocumentRoundIconButton(
             tint = if (enabled) tint else tint.copy(alpha = 0.28f)
         )
     }
+}
+
+// Overflow belongs to the insertion. Preserve the old suffix, including
+// surrogate pairs, and let owners of longer legacy titles shorten them.
+internal fun boundedKnowledgeTitle(previous: String, incoming: String): String {
+    val single = incoming.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
+    if (single.length <= 120) return single
+    return boundedFieldEdit(TextFieldValue(previous), TextFieldValue(single), 120).text
 }
 
 @Composable
@@ -55993,7 +56001,6 @@ import com.ofairyo.gridtimer.data.suggestedNoteTitle
 import com.ofairyo.gridtimer.data.toNoteBlockText
 import com.ofairyo.gridtimer.data.toStorageContent
 import com.ofairyo.gridtimer.data.toNoteEntry
-import com.ofairyo.gridtimer.data.withoutLeadingMeaningfulTextLine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -56009,7 +56016,7 @@ private data class NoteDaySection(
     val notes: List<NoteEntry>
 )
 
-private data class SmartisanNoteDraft(
+internal data class SmartisanNoteDraft(
     val title: String,
     val plainBody: String,
     val richBodyHtml: String,
@@ -56151,6 +56158,22 @@ internal data class SmartisanNoteEditSnapshot(
     val folderId: String?,
     val pinned: Boolean
 )
+
+// Compare the live draft at completion, even if the last input has not
+// triggered recomposition yet. Neither keys nor text go in diagnostic output.
+internal class StickyRewriteTarget(
+    private val workspace: String,
+    private val noteId: String,
+    private val version: String,
+    private val source: SmartisanNoteEditSnapshot,
+    private val configuration: AiConfiguration
+) {
+    fun accepts(
+        activeWorkspace: String, currentId: String, currentVersion: String,
+        current: SmartisanNoteEditSnapshot, activeConfiguration: AiConfiguration
+    ): Boolean = workspace == activeWorkspace && noteId == currentId &&
+        version == currentVersion && source == current && configuration == activeConfiguration
+}
 
 internal class SmartisanNoteEditHistorySession {
     val undoStack = mutableStateListOf<SmartisanNoteEditSnapshot>()
@@ -56367,7 +56390,6 @@ internal fun SmartisanNoteEditorContent(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val syncSession by viewModel.syncSession.collectAsState()
     val latestNote by rememberUpdatedState(note)
     val initialVersionedNote = remember(note.id) { note.repairVersionStack() }
     var editorBaseNote by remember(note.id) { mutableStateOf(initialVersionedNote) }
@@ -57220,53 +57242,64 @@ internal fun SmartisanNoteEditorContent(
         Toast.makeText(context, "已写入本地转写文字。", Toast.LENGTH_SHORT).show()
     }
 
-    fun requestModelRewrite(sourceOverride: String? = null) {
-        if (busyLabel != null) {
-            return
+    fun requestModelRewrite() {
+        if (busyLabel != null || isSavingDraft || !showingLatestVersion ||
+            viewModel.currentWorkspaceKey() != editorWorkspaceKey) return
+        fun configuration(): AiConfiguration {
+            val active = viewModel.syncSession.value
+            return AiConfiguration(active.aiApiKey.trim(), active.aiBaseUrl.ifBlank { DEFAULT_AI_BASE_URL },
+                active.aiModel.ifBlank { DEFAULT_AI_MODEL })
         }
-        val apiKey = syncSession.aiApiKey.trim()
-        if (apiKey.isBlank()) {
-            val message = "请先在“我的”里填写 OpenAI API Key"
+        val config = configuration()
+        if (config.apiKey.isBlank()) {
+            val message = "请先在“我的 → AI”中配置密钥、接口和模型。"
             viewModel.updateAiLastMessage(message)
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             return
         }
-        val sourceBody = sourceOverride ?: if (richTextEnabled) richPlainBody else bodyFieldValue.text
-        if (titleText.isBlank() && sourceBody.isBlank()) {
+        val source = currentEditSnapshot()
+        if (source.title.isBlank() && source.plainBody.isBlank()) {
             Toast.makeText(context, "先写一点内容，再调用模型。", Toast.LENGTH_SHORT).show()
             return
         }
-        val sourceTitle = titleText
-        val baseUrl = syncSession.aiBaseUrl.ifBlank { DEFAULT_AI_BASE_URL }
-        val model = syncSession.aiModel.ifBlank { DEFAULT_AI_MODEL }
-        busyLabel = "模型正在整理…"
+        val target = StickyRewriteTarget(editorWorkspaceKey, note.id, selectedVersionId, source, config)
+        val working = "模型正在整理…"
+        busyLabel = working
         viewModel.updateAiLastMessage("模型正在整理")
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                NativeOptimizerBridge.completeNoteWithAi(
-                    apiKey = apiKey,
-                    baseUrl = baseUrl,
-                    model = model,
-                    title = sourceTitle,
-                    content = sourceBody,
-                    userInstruction = "整理这篇笔记，保留事实，补足结构。"
-                )
-            }
-            val ok = result?.getOrNull(0)?.toBooleanStrictOrNull() == true
-            val message = result?.getOrNull(1).orEmpty().ifBlank {
-                if (ok) "已完成" else "模型请求不可用"
-            }
-            val output = result?.getOrNull(2).orEmpty()
-            if (ok && output.isNotBlank()) {
-                captureRewriteRevision()
-                applyModelBody(output)
-                viewModel.updateAiLastMessage("已写回便签")
-                Toast.makeText(context, "已写回便签。", Toast.LENGTH_SHORT).show()
-            } else {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    NativeOptimizerBridge.completeNoteWithAi(
+                        apiKey = config.apiKey,
+                        baseUrl = config.baseUrl,
+                        model = config.model,
+                        title = source.title,
+                        content = source.plainBody,
+                        userInstruction = "整理这篇笔记，保留事实，补足结构。"
+                    )
+                }
+                if (!editorSaveCallbackActive.get() || busyLabel != working || isSavingDraft ||
+                    latestNote.deletedAtEpochMillis != null || latestNote.isEncryptionLocked() ||
+                    viewModel.currentWorkspaceKey() != editorWorkspaceKey) return@launch
+                val current = target.accepts(viewModel.currentWorkspaceKey(), latestNote.id,
+                    selectedVersionId, currentEditSnapshot(), configuration())
+                val ok = result?.getOrNull(0)?.toBooleanStrictOrNull() == true
+                val output = result?.getOrNull(2).orEmpty()
+                val message = when {
+                    !current || selectedVersionId != editorBaseNote.latestVersionId ->
+                        "便签或设置已变更，已保留当前内容。"
+                    ok && output.isNotBlank() -> {
+                        captureRewriteRevision()
+                        applyModelBody(output)
+                        "已写回便签。"
+                    }
+                    else -> result?.getOrNull(1).orEmpty().ifBlank { "模型请求不可用" }
+                }
                 viewModel.updateAiLastMessage(message)
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                Toast.makeText(context, message, if (current && ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+            } finally {
+                if (busyLabel == working) busyLabel = null
             }
-            busyLabel = null
         }
     }
 
@@ -57674,6 +57707,11 @@ internal fun SmartisanNoteEditorContent(
                             ) {
                             val acceptBodyEdit: (TextFieldValue) -> Unit = { updated ->
                                 val previous = bodyFieldValue
+                                if (stickyEnterObservation != null && updated.text.length + 1 < previous.text.length) {
+                                    android.util.Log.i("NoteSaveLatency", "phase=sticky_reduction before=" +
+                                        previous.text.length + " after=" + updated.text.length +
+                                        " selected=" + (previous.selection.max - previous.selection.min))
+                                }
                                 val safeText = updated.text
                                 val safeValue = updated.copy(
                                     text = safeText,
@@ -57688,20 +57726,10 @@ internal fun SmartisanNoteEditorContent(
                                         )
                                     }
                                 )
-                                if (shouldInvokeModelFromDoubleSpace(previous, safeValue) && busyLabel == null) {
-                                    pushUndoSnapshot()
-                                    val cleaned = removeDoubleSpaceTrigger(safeValue)
-                                    bodyFieldValue = cleaned
-                                    if (cleaned.text != previous.text) {
-                                        journalLatestDraft(plainBodyOverride = cleaned.text)
-                                    }
-                                    requestModelRewrite(cleaned.text)
-                                } else {
-                                    val textChanged = safeValue.text != previous.text
-                                    if (textChanged) pushUndoSnapshot()
-                                    bodyFieldValue = safeValue
-                                    if (textChanged) journalLatestDraft(plainBodyOverride = safeValue.text)
-                                }
+                                val textChanged = safeValue.text != previous.text
+                                if (textChanged) pushUndoSnapshot()
+                                bodyFieldValue = safeValue
+                                if (textChanged) journalLatestDraft(plainBodyOverride = safeValue.text)
                             }
                             // A new projection resets the guard. After recomposition even a
                             // deletion back to the identical pre-Enter value is a real edit.
@@ -57722,6 +57750,20 @@ internal fun SmartisanNoteEditorContent(
                                     else if (key.action == android.view.KeyEvent.ACTION_DOWN &&
                                         key.keyCode != android.view.KeyEvent.KEYCODE_ENTER) {
                                         val value = bodyFieldState.value
+                                        // A virtual keyboard can send a full burst between two layouts.
+                                        // Keep its printable keys and delete on the same live selection.
+                                        // Physical IME input and Enter retain their original dispatch.
+                                        if (key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD) {
+                                            val next = directDocumentEdit(value, key.source, true,
+                                                key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0,
+                                                key.hasNoModifiers(), key.hasModifiers(android.view.KeyEvent.META_SHIFT_ON),
+                                                key.keyCode, key.unicodeChar)
+                                            if (next != null) {
+                                                enterFrame.cancelKey()
+                                                acceptBodyEdit(next)
+                                                return@enter true
+                                            }
+                                        }
                                         enterFrame.observeDigit(value, NativeOptimizerBridge.stickyPhysicalDigit(key,
                                             value.composition != null, value.selection.start, value.selection.end, value.text.length),
                                             key.deviceId, key.eventTime)
@@ -58249,25 +58291,6 @@ internal fun NoteEntry.versionIdForSearchQuery(rawQuery: String): String {
         ?.id
         ?: latest?.id
         ?: latestVersionId
-}
-
-private fun shouldInvokeModelFromDoubleSpace(previous: TextFieldValue, updated: TextFieldValue): Boolean {
-    val cursor = updated.selection.end
-    if (updated.text.length != previous.text.length + 1) return false
-    if (cursor < 2 || cursor > updated.text.length) return false
-    return updated.text[cursor - 1] == ' ' && updated.text[cursor - 2] == ' '
-}
-
-private fun removeDoubleSpaceTrigger(value: TextFieldValue): TextFieldValue {
-    val cursor = value.selection.end.coerceIn(0, value.text.length)
-    if (cursor < 1) return value
-    val nextText = value.text.removeRange(cursor - 1, cursor)
-    val nextCursor = (cursor - 1).coerceIn(0, nextText.length)
-    return value.copy(
-        text = nextText,
-        selection = TextRange(nextCursor, nextCursor),
-        composition = null
-    )
 }
 
 internal fun resolveSmartisanNoteExitAction(
@@ -59734,34 +59757,22 @@ private fun looksLikeSmartisanMarkdown(text: String): Boolean {
     }
 }
 
-private fun NoteEntry.toSmartisanDraft(): SmartisanNoteDraft {
+// The collection can display a derived title. Editing always starts with
+// the actual fields, including an empty title and a Markdown first line.
+internal fun NoteEntry.toSmartisanDraft(): SmartisanNoteDraft {
     val resolved = resolvedDocument()
-    val editableDocument = resolved.copy(
-        blocks = resolved.blocks.filter { block -> block.type == NoteBlockType.TEXT }
-    )
-    val richBodyHtml = editableDocument.blocks.firstOrNull()?.text.orEmpty()
-    val fullBody = editableDocument.plainText(preserveStructure = true)
-    val trimmedBody = if (title.trim().isBlank() && !editableDocument.richTextEnabled) {
-        editableDocument.withoutLeadingMeaningfulTextLine().plainText(preserveStructure = true)
+    val textBlocks = resolved.blocks.filter { it.type == NoteBlockType.TEXT }
+    val text = if (resolved.richTextEnabled) {
+        resolved.richTextPlainText.ifEmpty {
+            resolved.copy(blocks = textBlocks).plainText(preserveStructure = true)
+        }
     } else {
-        fullBody
-    }
-    val plainBody = if (resolved.richTextEnabled) {
-        resolved.richTextPlainText.ifBlank { fullBody }
-    } else if (title.isNotBlank()) {
-        fullBody
-    } else {
-        trimmedBody
-    }
-    val draftTitle = when {
-        title.isNotBlank() -> title
-        trimmedBody != fullBody && !isBlankDraft() -> displayTitle()
-        else -> ""
+        textBlocks.joinToString("\n\n") { it.text }
     }
     return SmartisanNoteDraft(
-        title = draftTitle,
-        plainBody = plainBody,
-        richBodyHtml = richBodyHtml,
+        title = title,
+        plainBody = text.replace("\r\n", "\n").replace('\r', '\n'),
+        richBodyHtml = textBlocks.firstOrNull()?.text.orEmpty(),
         richTextEnabled = resolved.richTextEnabled
     )
 }

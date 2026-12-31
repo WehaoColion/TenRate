@@ -1,8 +1,8 @@
-# 3.0.3.148 - Compile and sign only. No device or publishing jobs.
-name: Android build only 3.0.3.148
+# 3.0.3.149 - Compile and sign only. No device or publishing jobs.
+name: Android build only 3.0.3.149
 on:
   push:
-    branches: ['fix/android-3.0.3.148']
+    branches: ['fix/android-3.0.3.149']
 
 permissions:
   contents: read
@@ -289,7 +289,7 @@ jobs:
             app/build/test-results/
           if-no-files-found: ignore
           retention-days: 14
-      - name: Check recent page and directory guards against the compiled candidate
+      - name: Check editing, save, response and directory guards against the compiled candidate
         run: |
           $ErrorActionPreference = 'Stop'
           $helper = 'app/build/generated/source/rustAndroid/main/com/ofairyo/gridtimer/data/KnowledgeDirectoryOrder.kt'
@@ -306,6 +306,15 @@ jobs:
           $case = 'canonicalDragRejectsChangedAccessAndWorkspaceEvenWithIdenticalRows'
           $result = "app/build/test-results/testReleaseUnitTest/TEST-$package.xml"
           $ui = 'app/build/generated/source/rustAndroid/main/com/ofairyo/gridtimer/ui'
+          $stickyFile = "$ui/SmartisanNoteUi.kt"
+          $pageFile = "$ui/NoteDocumentEditor.kt"
+          $sticky = [IO.File]::ReadAllText($stickyFile)
+          $page = [IO.File]::ReadAllText($pageFile)
+          $editSuite = 'com.ofairyo.gridtimer.ui.TenfoldEditingTest'
+          $editReport = "app/build/test-results/testReleaseUnitTest/TEST-$editSuite.xml"
+          $editCases = @('untitledStickyKeepsAuthoredSourceThroughEdits', 'lateStickyRewriteCannotReplaceAnotherDraft',
+              'knowledgeTitleOverflowKeepsExistingSuffix', 'unclassifiedVirtualSpacesStayWithDigitsOutsideComposition')
+          $editArgs = foreach ($editCase in $editCases) { '--tests'; "$editSuite.$editCase" }
           $receiptFile = "$ui/NoteEditorExitSaveGate.kt"
           $receipt = [IO.File]::ReadAllText($receiptFile)
           $exitSuite = 'com.ofairyo.gridtimer.ui.NoteEditorExitSaveGateTest'
@@ -324,6 +333,19 @@ jobs:
           )
           try {
             foreach ($variant in $variants) {
+              if ($variant.accepted) {
+                $stickyChange = $sticky.Replace('便签或设置已变更，已保留当前内容。', '保留了最新编辑。')
+                $pageChange = $page.Replace('未命名知识页', '未命名页面')
+              } else {
+                $lostHead = $sticky.Replace('plainBody = text.replace(', 'plainBody = text.trimStart().replace(')
+                $stickyChange = $lostHead.Replace('source == current && configuration == activeConfiguration', 'true')
+                $lostTail = $page.Replace('return boundedFieldEdit(TextFieldValue(previous), TextFieldValue(single), 120).text', 'return single.take(120)')
+                $pageChange = $lostTail.Replace('!unclassifiedEnter && !unclassifiedSpace &&', '!unclassifiedEnter &&')
+                if ($lostHead -ceq $sticky -or $lostTail -ceq $page -or $stickyChange -ceq $lostHead -or $pageChange -ceq $lostTail) { throw 'Missing editing guard' }
+              }
+              if ($stickyChange -ceq $sticky -or $pageChange -ceq $page) { throw 'Missing editor mutation anchor' }
+              [IO.File]::WriteAllText($stickyFile, $stickyChange)
+              [IO.File]::WriteAllText($pageFile, $pageChange)
               $candidate = $original.Replace($variant.old, $variant.new)
               if ($candidate -ceq $original) { throw 'Mutation anchor missing' }
               [IO.File]::WriteAllText($helper, $candidate)
@@ -342,8 +364,19 @@ jobs:
               $unchecked = $receipt.Replace('current == saved && (draft == submitted', '(draft == submitted')
               if ($unchecked -ceq $receipt) { throw 'Missing document receipt guard' }
               [IO.File]::WriteAllText($receiptFile, $(if ($variant.accepted) { $receipt } else { $unchecked }))
-              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" --tests "$recentPackage.$recentCase" --tests "$limitSuite.$limitCase" --tests "$exitSuite.$exitCase" -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
+              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" --tests "$recentPackage.$recentCase" --tests "$limitSuite.$limitCase" --tests "$exitSuite.$exitCase" @editArgs -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
               $code = $LASTEXITCODE
+              [xml]$editXml = [IO.File]::ReadAllText($editReport)
+              foreach ($editCase in $editCases) {
+                $ran = @($editXml.testsuite.testcase | Where-Object name -eq $editCase)
+                if ($ran.Count -ne 1 -or $ran[0].skipped) { throw "Missing domain case $editCase" }
+                if ($variant.accepted) {
+                  if ($ran[0].failure) { throw "Cosmetic change affected $editCase" }
+                } elseif ($ran[0].failure.type -ne 'java.lang.AssertionError') {
+                  throw "Removed guard was not detected by $editCase"
+                }
+                Write-Output "Checked $editCase cosmetic=$($variant.accepted)"
+              }
               [xml]$exitXml = [IO.File]::ReadAllText($exitResult)
               $exitTests = @($exitXml.testsuite.testcase | Where-Object name -eq $exitCase)
               if ($exitTests.Count -ne 1 -or $exitTests[0].skipped) { throw 'Document receipt case missing' }
@@ -378,6 +411,8 @@ jobs:
               }
             }
           } finally {
+            [IO.File]::WriteAllText($stickyFile, $sticky)
+            [IO.File]::WriteAllText($pageFile, $page)
             [IO.File]::WriteAllText($studioFile, $studio)
             [IO.File]::WriteAllText($filterFile, $filters)
             [IO.File]::WriteAllText($mediaFile, $media)

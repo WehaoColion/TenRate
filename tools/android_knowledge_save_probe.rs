@@ -2214,8 +2214,9 @@ fn main() {
     } else if mode.as_deref() == Some("--word") {
         android_functional_foreground::await_home(&path)
             .and_then(|_| android_word_acceptance::run(&path))
-    } else if matches!(mode.as_deref(), Some("--sticky-spaces" | "--sticky-untitled")) {
-        android_sticky_integrity::run(&path, mode.as_deref() == Some("--sticky-spaces"))
+    } else if matches!(mode.as_deref(), Some("--sticky-spaces" | "--sticky-untitled" | "--sticky-upgrade")) {
+        android_sticky_integrity::run(&path, mode.as_deref() == Some("--sticky-spaces"),
+            mode.as_deref() == Some("--sticky-upgrade"))
     } else if mode.as_deref() == Some("--sticky-newlines") {
         // Standalone signed APK regression on clean state, before heavy load.
         // Still exercises real editing, four version commits (one competing

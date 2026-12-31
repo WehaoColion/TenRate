@@ -57,10 +57,37 @@ fn exact_hex(input: &str) -> String {
     input.as_bytes().iter().map(|b| format!("{b:02X}")).collect()
 }
 
-pub(super) fn run(root: &Path, spaces: bool) -> Result<String, String> {
+fn installed_digest(expected: &str) -> Result<(), String> {
+    let paths = cmd(&["shell", "pm", "path", PACKAGE])?;
+    let base = paths.trim().strip_prefix("package:").ok_or("No APK for probe")?;
+    if paths.lines().count() != 1 || !base.starts_with("/data/app/") || !base.ends_with("/base.apk") ||
+        !base.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-_.=~+".contains(&b)) {
+        return Err("Unexpected installed APK path".into());
+    }
+    let digest = cmd(&["shell", "sha256sum", base])?;
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit())
+        || digest.split_whitespace().next() != Some(expected) {
+        return Err("Installed APK hash differs from the signed file".into());
+    }
+    println!("Verified installed APK SHA256={expected}");
+    Ok(())
+}
+
+pub(super) fn run(root: &Path, spaces: bool, upgrade: bool) -> Result<String, String> {
     android_knowledge_move_acceptance::require_hosted_fixture()?;
-    let version = installed_version(&cmd(&["shell", "dumpsys", "package", PACKAGE])?)?;
+    let expected_digest = std::env::var("APK_SHA256").map_err(|e| e.to_string())?;
+    let before = cmd(&["shell", "dumpsys", "package", PACKAGE])?;
     ensure_emulator_root()?;
+    if upgrade {
+        if !before.lines().any(|l| l.trim() == "versionName=3.0.3.148") ||
+            !before.lines().any(|l| l.trim().starts_with("versionCode=30281 ")) {
+            return Err("Upgrade fixture must start with the previous signed package".into());
+        }
+        installed_digest(&std::env::var("PRIOR_SHA256").map_err(|e| e.to_string())?)?;
+    } else {
+        installed_version(&before)?;
+        installed_digest(&expected_digest)?;
+    }
     android_functional_foreground::await_home(root)?;
     cmd(&["shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS"])?;
     start_session()?;
@@ -125,6 +152,22 @@ pub(super) fn run(root: &Path, spaces: bool) -> Result<String, String> {
     let receipt = format!("expected={stored}\nlive={live}\nstopped={durable}\n");
     println!("{receipt}");
     fs::write(root.join("source_receipt.txt"), receipt).map_err(|e| e.to_string())?;
+    if upgrade {
+        if typed != expected || live != stored || durable != stored {
+            return Err("Upgrade did not start with an exact previous document".into());
+        }
+        let path = std::env::var("TARGET_APK").map_err(|e| e.to_string())?;
+        let install = super::cmd_for(&["install", "-r", &path], Duration::from_secs(150))?;
+        if !install.lines().any(|l| l.trim() == "Success") {
+            return Err(format!("Overlay upgrade failed: {install}"));
+        }
+        installed_digest(&expected_digest)?;
+        if stopped_sqlite(&query)? != stored {
+            return Err("Overlay changed the old row before the first cold open".into());
+        }
+        println!("Previous package upgraded without clearing data. Exact stored note before launch.");
+    }
+    let version = installed_version(&cmd(&["shell", "dumpsys", "package", PACKAGE])?)?;
     start_session()?;
     let summary = find(&["最近便签"])?.ok_or("Missing recent summary")?;
     tap(&summary)?;
@@ -135,8 +178,38 @@ pub(super) fn run(root: &Path, spaces: bool) -> Result<String, String> {
             live == stored, durable == stored
         ));
     }
+    if !spaces {
+        let new_title = "7285130649";
+        tap(&fields()?[0])?;
+        cmd(&["shell", "input", "text", new_title])?;
+        let updated = (new_title.to_string(), body.clone());
+        if read_fields(root, "04_edited_title")? != updated || !tap_any(&["完成", "Done"])? {
+            return Err("Title-only edit lost body or could not be saved".into());
+        }
+        let deadline = Instant::now() + Duration::from_secs(24);
+        let exact = format!("{}:{}", exact_hex(new_title), exact_hex(&body));
+        loop {
+            let scene = dump()?;
+            if scene.contains("最近便签") && scene.contains("回收站") && read_live_sqlite(&query)?.trim() == exact {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err("Title edit and unmodified body did not commit to the same row".into());
+            }
+        }
+        cmd(&["shell", "am", "force-stop", PACKAGE])?;
+        let persisted = stopped_sqlite(&query)?;
+        fs::write(root.join("updated_receipt.txt"), format!("expected={exact}\nstopped={persisted}\n"))
+            .map_err(|e| e.to_string())?;
+        if persisted != exact { return Err("Stopped SQLite body differs after retitling".into()); }
+        start_session()?;
+        tap(&find(&["最近便签"])?.ok_or("Missing updated recent summary")?)?;
+        if read_fields(root, "05_edited_cold_open")? != updated {
+            return Err("Second cold launch differs after editing only the title".into());
+        }
+    }
     Ok(format!(
-        "PASS: Android {version} preserved {} in both fields, SQLite before and after process death, and the reopened recent note.",
+        "PASS: Android {version} preserved {} in both fields, SQLite before and after process death, and the reopened recent note. Previous signed installation upgraded={upgrade}.",
         if spaces { "two deliberate spaces" } else { "an empty title and all leading, internal and trailing lines" }
     ))
 }

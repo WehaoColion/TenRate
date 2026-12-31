@@ -1,3 +1,4 @@
+// 3.0.3.149 - Compare uniform input bursts on both real editors.
 // Signed-APK acceptance. The same tall field remains composed and focused while the
 // reader pans. A semantic EditText can report its entire text even when the caret
 // is off screen: use recognizable glyphs from the actual rendered line as well.
@@ -9,6 +10,10 @@ use std::{fs, path::Path, process::Command, thread::sleep, time::{Duration, Inst
 
 type Check<T> = Result<T, String>;
 type Rect = [i32; 4];
+
+#[path = "android_input_burst.rs"]
+mod android_input_burst;
+pub(super) use android_input_burst::measure as burst;
 
 fn words() -> String {
     // Distinct lines even at different densities/font sizes. Short numeric words

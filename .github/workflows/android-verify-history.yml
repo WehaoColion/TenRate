@@ -1,0 +1,89 @@
+# 3.0.3.149 - Independent readback and migration. No signing or publishing.
+name: Android history verification
+on:
+  push:
+    branches: ['verify/android-3.0.3.149']
+    paths: ['.github/workflows/android-verify-history.yml']
+permissions:
+  contents: read
+
+env:
+  SOURCE_SHA: dae11bcb5d41ca21cdefb124da6e668b9078352d
+
+jobs:
+  verify-probes:
+    name: Check driver compilation and source identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Check Android sources are identical before executing the drivers
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$SOURCE_SHA"
+          for path in app native gradle; do
+            test "$(git rev-parse HEAD:$path)" = "$(git -C candidate rev-parse HEAD:$path)"
+          done
+          for probe in android_knowledge_save_probe android_document_typing_probe android_clean_launcher; do
+            rustc --edition=2021 -D warnings "tools/$probe.rs" -o "$RUNNER_TEMP/$probe"
+          done
+
+  history-reclaim-extreme:
+    name: Rust SQLite physical reclaim and exact 500000-row history recovery
+    needs: verify-probes
+    runs-on: windows-2022
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Prepare Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          cargo fetch --locked --manifest-path native/gridtimer_native/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile extreme migration test
+        shell: pwsh
+        run: |
+          cargo test --locked --offline --release --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests::physical_sqlite_reclaim_retains_all_500000_verified_history_rows --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Migrate and independently restore the 100000 and 500000 history fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixtureRoot = Join-Path $env:RUNNER_TEMP 'tenrate-history-reclaim'
+          New-Item -ItemType Directory -Force $fixtureRoot | Out-Null
+          $env:TEMP = $fixtureRoot
+          $env:TMP = $fixtureRoot
+          $free = (Get-Item $fixtureRoot).PSDrive.Free
+          Write-Host "Available fixture bytes: $free"
+          if ($free -lt 40GB) { throw "Insufficient disk for the full 500000-row SQLite fixture and VACUUM; refusing to shrink workload." }
+          cargo test --locked --offline --release --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests::physical_sqlite_reclaim_retains_all_100000_verified_history_rows -- --ignored --exact --nocapture 2>&1 | Tee-Object -FilePath history_reclaim_100000.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Select-String -Path history_reclaim_100000.txt -Pattern '^verified_history_rows=100000$')) { throw 'Missing independent 100000-row recovery receipt' }
+          if (!(Select-String -Path history_reclaim_100000.txt -SimpleMatch 'test result: ok. 1 passed')) { throw 'The 100000-row test did not execute successfully' }
+          cargo test --locked --offline --release --manifest-path native/gridtimer_native/Cargo.toml --lib android_history_sqlite::tests::physical_sqlite_reclaim_retains_all_500000_verified_history_rows -- --ignored --exact --nocapture 2>&1 | Tee-Object -FilePath history_reclaim_extreme.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Select-String -Path history_reclaim_extreme.txt -SimpleMatch 'verified_history_rows=500000')) { throw 'Missing complete recovery receipt' }
+          if (!(Select-String -Path history_reclaim_extreme.txt -SimpleMatch 'test result: ok. 1 passed')) { throw 'Extreme test did not execute successfully' }
+      - name: Upload extreme migration receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: history-reclaim-500000-${{ env.SOURCE_SHA }}
+          path: |
+            history_reclaim_100000.txt
+            history_reclaim_extreme.txt
+          if-no-files-found: warn
+          retention-days: 21

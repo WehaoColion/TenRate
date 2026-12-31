@@ -1,3 +1,4 @@
+// 3.0.3.149 - 让编辑器直接读取保存的标题和正文。
 // v3.0.2.15 - Preserve blank-only authored bodies rather than dropping them as empty.
 // v3.0.2.15 - Keep authored sticky-note line boundaries and trailing Enter in the editor and version draft.
 // v2.23.2.56 - Open Android sticky notes in the editable source, not rendered Markdown.
@@ -28,36 +29,6 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
         ));
     }
     let mut output = source.replacen(OLD_ENTRY_MODE, NEW_ENTRY_MODE, 1);
-    // A search/preview digest intentionally strips formatting and compresses
-    // whitespace. It must never serve as the editable source of a sticky note.
-    let old = r####"    val fullBody = editableDocument.plainText(preserveStructure = true)
-    val trimmedBody = if (title.trim().isBlank() && !editableDocument.richTextEnabled) {
-        editableDocument.withoutLeadingMeaningfulTextLine().plainText(preserveStructure = true)
-    } else {
-        fullBody
-    }"####;
-    let new = r####"    fun authoredBody(document: NoteDocument): String =
-        if (document.richTextEnabled) {
-            document.richTextPlainText.ifEmpty { document.plainText(preserveStructure = true) }
-                .replace("\r\n", "\n").replace('\r', '\n')
-        } else {
-            document.blocks.filter { it.type == NoteBlockType.TEXT }
-                .joinToString("\n\n") { it.text.replace("\r\n", "\n").replace('\r', '\n') }
-        }
-    val fullBody = authoredBody(editableDocument)
-    val trimmedBody = if (title.trim().isBlank() && !editableDocument.richTextEnabled) {
-        // For legacy notes with implicit titles, remove only the title line
-        // and its preceding whitespace, never trim the authored body tail.
-        val firstMeaningful = fullBody.split('\n').indexOfFirst { it.isNotBlank() }
-        if (firstMeaningful < 0) fullBody
-        else fullBody.split('\n').drop(firstMeaningful + 1).joinToString("\n")
-    } else {
-        fullBody
-    }"####;
-    if output.matches(old).count() != 1 {
-        return Err("sticky note editable body projection drifted".into());
-    }
-    output = output.replacen(old, new, 1);
     // Keep trailing Enter presses meaningful in the draft, dirty detection,
     // and version snapshots. Normalize only line-ending encodings.
     for (before, after) in [
@@ -78,8 +49,6 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
     // An existing titled note may consist only of authored blank lines.
     // Retain them in the authoritative body and when switching editor modes.
     for (before, after) in [
-        ("resolved.richTextPlainText.ifBlank { fullBody }",
-         "resolved.richTextPlainText.ifEmpty { fullBody }"),
         ("val normalizedRichHtml = if (richTextEnabled && normalizedBody.isNotBlank())",
          "val normalizedRichHtml = if (richTextEnabled && normalizedBody.isNotEmpty())"),
         ("if (normalizedBody.isNotBlank() || normalizedRichHtml.isNotBlank())",

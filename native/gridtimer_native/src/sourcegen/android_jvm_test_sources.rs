@@ -1,3 +1,4 @@
+// 3.0.3.149 - 校验便签原文、迟到的整理结果、标题边界和组字归属。
 // v2.22.49.2 - Cover encrypted-note unlock cancellation and account isolation.
 // v2.22.49.1 - Cover published/cold-start phase bells and collector handoff.
 // v2.22.49 - Require every asynchronous verdict and join workers before startup recovery.
@@ -321,6 +322,70 @@ class SnapshotStorageDigestTest {
 }
 
 class TenfoldEditingTest {
+    @Test fun untitledStickyKeepsAuthoredSourceThroughEdits() {
+        val content = "\n# 原文  标题\n\n第二行  \n"
+        val note = NoteEntry(id = "first", title = "", document = NoteDocument(
+            blocks = listOf(NoteBlock(id = "block", type = NoteBlockType.TEXT, text = content))))
+        val draft = note.toSmartisanDraft()
+        assertEquals("", draft.title)
+        assertEquals(content, draft.plainBody)
+        fun persisted(body: String) = note.toSmartisanDraftNote(draft.title, body, draft.richBodyHtml,
+            false, note.accentSeed, note.folderId, note.pinned, now = 42L)
+        assertSame(note, persisted(draft.plainBody))
+        val changed = persisted(content + "  新段落\n\n")
+        assertEquals("", changed.title)
+        assertEquals("block", changed.document.blocks.single().id)
+        assertEquals(content + "  新段落\n\n", changed.toSmartisanDraft().plainBody)
+        assertEquals("\n\n", note.copy(title = "保留空行").toSmartisanDraftNote("保留空行", "\n\n", "",
+            false, note.accentSeed, note.folderId, note.pinned, now = 43L).toSmartisanDraft().plainBody)
+    }
+
+    @Test fun lateStickyRewriteCannotReplaceAnotherDraft() {
+        val source = SmartisanNoteEditSnapshot("", "正文", "", "", false, "amber", null, false)
+        val configuration = AiConfiguration("", "", "local")
+        val request = StickyRewriteTarget("guest", "note", "revision", source, configuration)
+        fun accepts(owner: String = "guest", id: String = "note", version: String = "revision",
+            draft: SmartisanNoteEditSnapshot = source, settings: AiConfiguration = configuration) =
+            request.accepts(owner, id, version, draft, settings)
+        assertTrue(accepts(draft = source.copy()))
+        assertFalse(accepts(draft = source.copy(plainBody = "正文 ")))
+        assertFalse(accepts(draft = source.copy(title = "标题")))
+        assertFalse(accepts(draft = source.copy(richTextEnabled = true)))
+        assertFalse(accepts(owner = "account"))
+        assertFalse(accepts(id = "other"))
+        assertFalse(accepts(version = "new"))
+        assertFalse(accepts(settings = configuration.copy(model = "other")))
+    }
+
+    @Test fun knowledgeTitleOverflowKeepsExistingSuffix() {
+        val full = "a".repeat(117) + "🙂尾"
+        assertEquals(full, boundedKnowledgeTitle(full, "新" + full))
+        assertEquals("中" + full.drop(1), boundedKnowledgeTitle(full, "中文" + full.drop(1)))
+        assertEquals(full, boundedKnowledgeTitle(full, full + "🙂"))
+        val oneLeft = full.drop(1)
+        assertEquals(oneLeft, boundedKnowledgeTitle(oneLeft, "🙂" + oneLeft))
+        assertEquals("中" + oneLeft, boundedKnowledgeTitle(oneLeft, "中🙂" + oneLeft))
+        assertEquals("前 后", boundedKnowledgeTitle("", "前\r\n后"))
+        assertEquals(full + "长", boundedKnowledgeTitle(full + "长标题", full + "长"))
+    }
+
+    @Test fun unclassifiedVirtualSpacesStayWithDigitsOutsideComposition() {
+        val base = TextFieldValue("719", TextRange(1, 2))
+        fun edit(live: TextFieldValue = base, virtual: Boolean = true, soft: Boolean = false,
+            plain: Boolean = true, unicode: Int = ' '.code) = directDocumentEdit(live,
+            android.view.InputDevice.SOURCE_UNKNOWN, virtual, soft, plain, false, android.view.KeyEvent.KEYCODE_SPACE, unicode)
+        val first = edit()
+        assertEquals("7 9", first?.text)
+        val second = edit(requireNotNull(first))
+        assertEquals("7  9", second?.text)
+        assertEquals(TextRange(3), second?.selection)
+        assertNull(edit(soft = true))
+        assertNull(edit(virtual = false))
+        assertNull(edit(plain = false))
+        assertNull(edit(unicode = '7'.code))
+        assertNull(edit(base.copy(composition = TextRange(0, 1))))
+    }
+
 
     @Test fun hardwareBackDismissesOnlyOneKeyboardWithoutInterceptingComposition() {
         val press = DocumentKeyboardBack()

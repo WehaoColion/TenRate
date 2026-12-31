@@ -1,3 +1,4 @@
+// 3.0.3.149 - 数字与相邻空格共用当前选区，保留软键盘组字。
 // v3.0.3.42 - Complete a visible keyboard dismissal before leaving the editor.
 // v3.0.3.39 - Keep unclassified virtual digit presses in the same edit stream.
 // v3.0.3.34 - Route plain hardware digits through the live field before IME dispatch.
@@ -241,7 +242,7 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
     // Enter previously changed the literal heading (StableHeading -> Stable heading).
     // Use the Compose 1.6 KeyboardOptions API from the pinned BOM.
     replace_once(source, "                            value = textFieldState,\n                            onValueChange = onTextChanged,",
-        "                            value = textFieldState,\n                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),\n                            onValueChange = onTextChanged,")?;
+        "                            value = textFieldState,\n                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),\n                            onValueChange = { incoming ->\n                                if (preImeKeyCounts != null) {\n                                    val actual = readTextFieldState()\n                                    if (incoming.text.length + 1 < actual.text.length) {\n                                        android.util.Log.i(\"NoteSaveLatency\", \"phase=doc_reduction before=\" + actual.text.length +\n                                            \" after=\" + incoming.text.length + \" projected=\" + textFieldState.text.length +\n                                            \" selected=\" + (actual.selection.max - actual.selection.min))\n                                    }\n                                }\n                                onTextChanged(incoming)\n                            },")?;
     // The editor owns the latest TextFieldValue; a block's recomposed value is
     // only a projection. Focus loss must never replay that potentially stale
     // projection, especially after splitting a block or finishing an IME edit.
@@ -376,9 +377,13 @@ internal fun directDocumentEdit(
     // Limit this case to the virtual device and an exact key/character pair.
     val unclassifiedDigit = source == android.view.InputDevice.SOURCE_UNKNOWN &&
         virtual && number && keyCode - android.view.KeyEvent.KEYCODE_0 == value - '0'.code
+    // An unclassified separator must follow the same route as adjacent
+    // virtual digits. Never take a composing IME or a modified space.
+    val unclassifiedSpace = source == android.view.InputDevice.SOURCE_UNKNOWN &&
+        virtual && plain && !shifted && keyCode == android.view.KeyEvent.KEYCODE_SPACE && value == ' '.code
     val unclassifiedEnter = source == android.view.InputDevice.SOURCE_UNKNOWN && virtual && enter
     val directText = virtual && (plain || shifted) && value in ' '.code..'~'.code
-    if (!unclassifiedDigit && !unclassifiedEnter &&
+    if (!unclassifiedDigit && !unclassifiedEnter && !unclassifiedSpace &&
         !(fromKeyboard && (directText || number || enter))) return null
     val from = live.selection.min
     val inserted = if (enter) "\n" else value.toChar().toString()
