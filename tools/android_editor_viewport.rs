@@ -232,8 +232,23 @@ fn scenario(root:&Path, is_knowledge:bool)->Check<String>{
     durable(title,&expected)?;
     // Establish an interior selection. Physical navigation should legitimately
     // reveal it; this is setup, never a recovery after measuring unwanted movement.
-    let mut args=vec!["shell","input","keyevent"]; args.extend(["KEYCODE_DPAD_UP";16]);
-    command(&args)?;
+    evidence(root,"01_before_navigation");
+    for _ in 0..16 {
+        // USER navigation must reach a rendered selection before the next Up.
+        // This setup is separate from all typing and timed measurements.
+        key("KEYCODE_DPAD_UP")?;
+    }
+    evidence(root,"02_after_navigation");
+    if std::env::args().nth(2).as_deref() != Some("--viewport") {
+        // The full document journey also approaches the edit by touch. Do this
+        // exactly once BEFORE sampling. No probing for a better result or retry.
+        let (_, [l,t,r,b])=field(root,"02_before_initial_pan",prefix)?;
+        let h=b-t;
+        if h<320 || r-l<200 {return Err("No usable viewport for initial gesture".into());}
+        gesture(l+(r-l)/2,t+h/4,t+3*h/4)?;
+        sleep(Duration::from_millis(1100));
+        evidence(root,"02_after_initial_pan");
+    }
     ensure_ime()?;
     let (value,b)=field(root,"02_positioned",prefix)?;
     if value!=expected {return Err("Selection navigation changed text".into());}

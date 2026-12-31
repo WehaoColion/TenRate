@@ -9,9 +9,10 @@ permissions:
   actions: read
 
 env:
-  SOURCE_SHA: 8f664e58d26a3068d6278475bcb882d9b44370f9
-  SOURCE_RUN: '52312083431'
-  APK_SHA256: c4739414118ec73edef6360055de50cedef261066bc75a3c06367511e14739b9
+  SOURCE_SHA: 38655baac5b2baa9c128f520f0aca6ae4eca07a4
+  SOURCE_RUN: '52962252975'
+  PRIOR_SHA256: c4739414118ec73edef6360055de50cedef261066bc75a3c06367511e14739b9
+  APK_SHA256: 0b5761ab609b97d566395985770fd15625a7c09e6976d5acd4b5de20c24256df
 
 jobs:
   comparison:
@@ -22,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [burst_knowledge, burst_sticky]
+        scenario: [spaces, untitled, title_limit, upgrade, burst_knowledge, burst_sticky, viewport, document_typing, sticky, move]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -43,11 +44,17 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C signed-source rev-parse HEAD)" = "$SOURCE_SHA"
+          for path in app native gradle; do test "$(git rev-parse HEAD:$path)" = "$(git -C signed-source rev-parse HEAD:$path)"; done
           version=$(awk '/^        versionName /{gsub(/\047/,"",$2);print $2}' signed-source/app/build.gradle)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source.json"
           jq -e --arg sha "$SOURCE_SHA" --arg version "$version" '.head_sha==$sha and .conclusion=="success" and .name==("Android build only "+$version) and .path==".github/workflows/android-build-only.yml"' "$RUNNER_TEMP/source.json"
           gh run download "$SOURCE_RUN" --name tenrate-signed-apk --dir signed
+          if [[ $CASE = upgrade ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/52312083431" --jq '.head_sha+" "+.conclusion' | grep -Fx '8f664e58d26a3068d6278475bcb882d9b44370f9 success'
+            gh run download 52312083431 --name tenrate-signed-apk --dir prior
+            echo "$PRIOR_SHA256  prior/tenfold_v3.0.3.148.apk" | sha256sum --check
+          fi
           cd signed
           apk=tenfold_v$version.apk
           test "$(find . -name '*.apk' | wc -l)" -eq 1
@@ -79,10 +86,15 @@ jobs:
           set -euo pipefail
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
           timeout 520 ./preinstall_check
-          adb install -r signed/tenfold_v*.apk
+          export TARGET_APK="$GITHUB_WORKSPACE/signed/tenfold_v$EXPECTED_KNOWLEDGE_MOVE_VERSION.apk"
+          if [[ $CASE = upgrade ]]; then
+            adb install prior/tenfold_v3.0.3.148.apk
+          else
+            adb install -r "$TARGET_APK"
+          fi
           mkdir -p evidence
           adb shell dumpsys package com.ofairyo.gridtimer | grep -E 'versionName=|versionCode=' | tee evidence/package.txt
-          grep -F "versionName=$EXPECTED_KNOWLEDGE_MOVE_VERSION" evidence/package.txt
+          if [[ $CASE = upgrade ]]; then grep -F 'versionName=3.0.3.148' evidence/package.txt; else grep -F "versionName=$EXPECTED_KNOWLEDGE_MOVE_VERSION" evidence/package.txt; fi
           if [[ "$CASE" != locale ]]; then
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --user 0 --locales zh-CN
           fi
