@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [nav, audit_sticky, sticky_title]
+        scenario: [income, income_limit]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           case "$CASE" in
             title_limit|burst_knowledge|burst_sticky|viewport|audit_knowledge|audit_sticky|nav) driver=document_typing ;;
-            sticky|move|spaces|untitled|upgrade|folder_title|sticky_title) driver=knowledge_save ;;
+            sticky|move|spaces|untitled|upgrade|folder_title|sticky_title|income|income_limit) driver=knowledge_save ;;
             *) driver=$CASE ;;
           esac
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
@@ -94,6 +94,8 @@ jobs:
           trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I InputDispatcher:I > evidence/runtime.log || true' EXIT
           case "$CASE" in
             title_limit) ./probe evidence --title-limit ;;
+            income) ./probe evidence --income ;;
+            income_limit) ./probe evidence --income-limit ;;
             folder_title) ./probe evidence --folder-title ;;
             sticky_title) ./probe evidence --sticky-title ;;
             audit_knowledge) ./probe evidence --audit-knowledge ;;

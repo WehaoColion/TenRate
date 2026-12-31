@@ -325,3 +325,94 @@ pub(super) fn header(root:&Path, folder:bool) -> Result<String,String> {
     if full!=actual || full!=stored {return Err("Original suffix lost while editing title".into());}
     Ok(format!("{version} {}: selected title replaced with 119 keys, leading insert and subsequent edit verified in UI and stopped SQLite.",if folder {"folder rename"}else{"sticky title"}))
 }
+
+// Reproduce the 32-unit boundary on a synthetic guest ledger. Do not retry any
+// input, save only through the visible form and check the exact stored cents.
+fn income_node(xml:&str,id:&str) -> Result<Node,String> {
+    let rows=visible_app_nodes(xml).into_iter().filter(|n|n.enabled &&
+        n.class_name.ends_with("EditText") && n.resource_id.rsplit('/').next()==Some(id))
+        .collect::<Vec<_>>();
+    if rows.len()!=1 {return Err(format!("Expected one {id}, found {}",rows.len()));}
+    Ok(rows[0].clone())
+}
+fn empty_focus(root:&Path,id:&str) -> Result<(),String> {
+    let field=income_node(&dump()?,id)?;
+    if !field.label.is_empty(){return Err(format!("Unexpected content on {id}"));}
+    tap(&field)?;
+    let xml=dump()?;
+    let ready=xml.split("<node ").skip(1).filter_map(|n|n.split_once('>').map(|v|v.0)).filter(|n|
+        super::attr(n,"package")==PACKAGE && super::attr(n,"focused")=="true" &&
+        super::attr(n,"resource-id").rsplit('/').next()==Some(id)).count();
+    if ready!=1 || !income_node(&xml,id)?.label.is_empty() {return Err(format!("Focus not ready for {id}"));}
+    fs::write(root.join(format!("focus_{id}.xml")),xml).map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+pub(super) fn ledger(root:&Path,limit:bool) -> Result<String,String> {
+    android_knowledge_move_acceptance::require_hosted_fixture()?;
+    let version=installed_version(&cmd(&["shell","dumpsys","package",PACKAGE])?)?;
+    ensure_emulator_root()?;
+    installed_digest(&std::env::var("APK_SHA256").map_err(|e|e.to_string())?)?;
+    android_functional_foreground::await_home(root)?;
+    cmd(&["shell","pm","grant",PACKAGE,"android.permission.POST_NOTIFICATIONS"])?;
+    cmd(&["shell","am","start","-W","-n",ACTIVITY])?;
+    sleep(Duration::from_secs(6));
+    if !tap_any(&["风控"])? || !tap_any(&["记收入"])? {return Err("Income form unavailable".into());}
+    let source="finance_income_source";
+    let amount="finance_income_amount";
+    capture(root,"empty");
+    empty_focus(root,source)?;
+    let wanted=if limit {
+        let initial="6025917438602591743860987654321";
+        assert_eq!(initial.len(),31);
+        header_keys(initial)?;
+        if income_node(&dump()?,source)?.label!=initial {return Err("31 digits missing before limit".into());}
+        key("KEYCODE_MOVE_HOME")?;
+        header_keys("4")?;
+        let full=format!("4{initial}");
+        if income_node(&dump()?,source)?.label!=full {return Err("Leading insertion failed at 31".into());}
+        capture(root,"full");
+        header_keys("5")?;
+        full
+    } else {
+        cmd(&["shell","input","text","82731"])?;
+        "82731".to_string()
+    };
+    let observed=income_node(&dump()?,source)?.label;
+    if observed.is_empty() || !observed.bytes().all(|b|b.is_ascii_digit()) {return Err("Source is missing or invalid".into());}
+    capture(root,"typed");
+    empty_focus(root,amount)?;
+    cmd(&["shell","input","text","12.34"])?;
+    let xml=dump()?;
+    if income_node(&xml,source)?.label!=observed || income_node(&xml,amount)?.label!="12.34" {
+        return Err("Income changed while entering amount".into());
+    }
+    capture(root,"before_save");
+    let controls=visible_app_nodes(&xml);
+    let button=super::enabled_control(&controls,&["保存"]).ok_or("No unique enabled Save")?;
+    tap(button)?;
+    let query="SELECT json_extract(i.value,'$.name')||'|'||json_extract(i.value,'$.amountMinor') FROM current_snapshot s,json_each(s.app_data_json,'$.financeProfile.dailyLedgers') d,json_each(d.value,'$.incomes') i WHERE s.workspace_key='guest' AND coalesce(json_extract(i.value,'$.deletedAtEpochMillis'),0)=0 AND length(json_extract(i.value,'$.id'))>0 AND json_type(i.value,'$.amountMinor')='integer' AND json_extract(i.value,'$.amountMinor')>0;";
+    let start=Instant::now();
+    let expected_db=format!("{observed}|1234");
+    loop {
+        let live=read_live_sqlite(query)?;
+        if live.trim()==expected_db {break;}
+        if start.elapsed()>Duration::from_secs(15){return Err(format!("Live income mismatch: {live}"));}
+        sleep(Duration::from_millis(200));
+    }
+    capture(root,"saved");
+    cmd(&["shell","am","force-stop",PACKAGE])?;
+    let stored=stopped_sqlite(query)?;
+    cmd(&["shell","am","start","-W","-n",ACTIVITY])?;
+    sleep(Duration::from_secs(5));
+    let amount_visible=|xml:&str| xml.replace([' ','\u{a0}'],"").contains("收入¥12.34·支出") ||
+        xml.replace([' ','\u{a0}'],"").contains("收入￥12.34·支出");
+    if !amount_visible(&dump()?) && !tap_any(&["风控"])? {return Err("No ledger after restart".into());}
+    capture(root,"reopened");
+    if !amount_visible(&dump()?) {return Err("Missing exact 12.34 after relaunch".into());}
+    let report=format!("expected={wanted}\neditor={observed}\nSQLite={stored}\n");
+    fs::write(root.join("income_result.txt"),&report).map_err(|e|e.to_string())?;
+    println!("{report}");
+    if wanted!=observed || stored!=expected_db {return Err("Income source lost original suffix or amount".into());}
+    Ok(format!("{version} income: exact source and 1234 cents in stopped SQLite and 12.34 after restart."))
+}

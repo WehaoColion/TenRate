@@ -45,15 +45,28 @@ fn main() -> Result<(),String> {
         sleep(Duration::from_millis(950));
         Ok(())
     };
-    adb(&["shell","dumpsys","gfxinfo",SETTINGS,"reset"])?;
-    for _ in 0..2 { swipe(&bottom,&top)?; }
-    let after=screen()?;
-    if after==before { return Err("No movement in comparison list".into()); }
-    for _ in 0..3 {swipe(&top,&bottom)?;}
-    let frames=adb(&["shell","dumpsys","gfxinfo",SETTINGS,"framestats"])?;
+    // The rotating timestamp buffer holds 120 frames. Reset only Settings
+    // before each gesture and concatenate non-overlapping, complete windows.
+    // Product measurement and verdict have already finished at this point.
+    let mut frames = String::new();
+    let mut count = 0u32;
+    for index in 0..5 {
+        adb(&["shell","dumpsys","gfxinfo",SETTINGS,"reset"])?;
+        if index < 2 { swipe(&bottom,&top)?; } else { swipe(&top,&bottom)?; }
+        let section=adb(&["shell","dumpsys","gfxinfo",SETTINGS,"framestats"])?;
+        let n=section.lines().find_map(|l|l.trim().strip_prefix("Total frames rendered:")?.trim().parse::<u32>().ok())
+            .ok_or("Missing control frame count")?;
+        // Validate coverage directly. Do not infer completion from a numeric
+        // budget error or a substring in the human-readable report.
+        let rows:usize=section.split("---PROFILEDATA---").skip(1).step_by(2)
+            .map(|part| part.trim().lines().skip(1).filter(|l|!l.trim().is_empty()).count())
+            .sum();
+        if rows != n as usize { return Err(format!("Incomplete control {index}: {n} rendered, {rows} retained")); }
+        count += n;
+        frames.push_str(&format!("\n=== Gesture {index}: {n} frames ===\n{section}\n"));
+        if index == 1 && screen()? == before { return Err("No movement in comparison list".into()); }
+    }
     screen()?;
-    let count=frames.lines().find_map(|l|l.trim().strip_prefix("Total frames rendered:")?.trim().parse::<u32>().ok())
-        .ok_or("Missing control frame count")?;
     if count<10 {return Err("Control had too few frames".into());}
     let samples=android_frame_timings::Samples::parse(&frames);
     let check=samples.whole_scroll_budget(count);
