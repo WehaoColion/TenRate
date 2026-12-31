@@ -69,6 +69,44 @@ fn assert_editor(root:&Path,stage:&str,expected:&str)->Result<(),String>{
     }
     Ok(())
 }
+fn two_spaces(root:&Path,listener:&TcpListener)->Result<String,String>{
+    cmd(&["shell","input","keyboard","keyevent","KEYCODE_SPACE"])?;
+    sleep(Duration::from_secs(2));
+    assert_editor(root,"first_space",&format!("{INPUT} "))?;
+    cmd(&["shell","input","keyboard","keyevent","KEYCODE_SPACE"])?;
+    let _=read_fields(root,"second_space")?;
+    sleep(Duration::from_secs(4));
+    let automatic=match listener.take_error().map_err(io)? {
+        Some(_)=>return Err("Local responder unavailable".into()),
+        None=>dump()?.contains("模型正在整理"),
+    };
+    if automatic {
+        let pending=receive(listener,INPUT)?;
+        respond(pending,STALE)?;
+        wait_idle()?;
+        assert_editor(root,"unsolicited",STALE)?;
+        let receipt="automatic=1\nmanual=0\ncompleted=1\n";
+        fs::write(root.join("space_requests.txt"),receipt).map_err(io)?;
+        println!("{receipt}");
+        return Err("Typing two ordinary spaces sent the draft without a toolbar action".into());
+    }
+    assert_editor(root,"no_action",&format!("{INPUT}  "))?;
+    match listener.accept(){Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{},_=>return Err("Request before manual action".into())}
+    header_keys("815")?;
+    let body=format!("{INPUT}  815");
+    assert_editor(root,"authored",&body)?;
+    if !tap_any(&["AI"])?{return Err("No manual button after two spaces".into());}
+    let positive=receive(listener,&body)?;
+    if !dump()?.contains("模型正在整理"){return Err("Missing manual busy state".into());}
+    respond(positive,ACCEPTED)?;
+    wait_idle()?;
+    assert_editor(root,"manual_result",ACCEPTED)?;
+    match listener.accept(){Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{},_=>return Err("Duplicate manual request".into())}
+    let receipt="automatic=0\nmanual=1\ncompleted=1\n";
+    fs::write(root.join("space_requests.txt"),receipt).map_err(io)?;
+    println!("{receipt}");
+    Ok("The two authored spaces sent nothing. Only the toolbar sent the precise draft to the test responder.".into())
+}
 fn exercise(root:&Path,listener:&TcpListener,device_port:u16)->Result<String,String>{
     // A migrated, local-only configuration lets this test use the real JNI response
     // path. Refuse existing settings or data. Never read or change real credentials.
@@ -98,6 +136,7 @@ restorecon . sync_account.json
     tap(&fields()?[1])?;
     header_keys(INPUT)?;
     assert_editor(root,"input",INPUT)?;
+    if std::env::var("CASE").as_deref()==Ok("spaces_configured"){return two_spaces(root,listener);}
     if !tap_any(&["AI"])?{return Err("No manual rewrite action".into());}
     let first=receive(listener,INPUT)?;
     if !dump()?.contains("模型正在整理"){return Err("Missing first busy state".into());}
@@ -139,7 +178,7 @@ restorecon . sync_account.json
 }
 pub(super) fn run(root:&Path)->Result<String,String>{
     android_knowledge_move_acceptance::require_hosted_fixture()?;
-    if std::env::var("CASE").as_deref()!=Ok("rewrite"){return Err("Wrong isolated job".into());}
+    if !matches!(std::env::var("CASE").as_deref(),Ok("rewrite"|"spaces_configured")){return Err("Wrong isolated job".into());}
     installed_version(&cmd(&["shell","dumpsys","package",PACKAGE])?)?;
     ensure_emulator_root()?;
     installed_digest(&std::env::var("APK_SHA256").map_err(|e|e.to_string())?)?;
