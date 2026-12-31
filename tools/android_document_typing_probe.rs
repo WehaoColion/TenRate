@@ -1,3 +1,4 @@
+// 3.0.3.149 - Verify the committed page title before typing and after restart.
 // v3.0.2.56 - Use compile-time IME-safe markers for document body assertions.
 // v3.0.2.45 - Require fresh, complete accessibility evidence.
 // v3.0.2.37 - Current editor state owns composition, exact selection evidence, same-instant timer comparison.
@@ -17,7 +18,7 @@ mod android_ime_marker;
 use android_ime_marker::ImeStableMarker;
 
 const GRIP: &str = "拖动调整块顺序，点击打开操作菜单";
-const TITLE: &str = "TypingStabilityCheck";
+const TITLE: &str = ImeStableMarker::new("7391804025006016").as_str();
 const HEADING_TEXT: ImeStableMarker = ImeStableMarker::new("7391804025006017");
 const PARAGRAPH_TEXT: ImeStableMarker = ImeStableMarker::new("7391804025006018");
 const NO_JUMP_TEXT: ImeStableMarker = ImeStableMarker::new("7391804025006019");
@@ -209,7 +210,12 @@ fn run(out:&Path)->Result<String,String>{
     if fields.is_empty(){return Err("Document editor did not show any editable fields".into());}
     tap(&fields[0])?;
     write_text(TITLE)?;
-    let body=edit_fields()?.into_iter().last()
+    let titled = edit_fields()?;
+    if !titled.first().is_some_and(|field| field.text == TITLE) {
+        evidence(out, "title_not_committed");
+        return Err("The editor did not accept the exact title before body input".into());
+    }
+    let body=titled.into_iter().last()
         .ok_or("Document body EditText missing")?;
     tap(&body)?;
     let before=grips()?.len();
@@ -369,6 +375,9 @@ fn run(out:&Path)->Result<String,String>{
     knowledge(out)?;
     open_persisted_page(out)?;
     evidence(out,"07_reopened_saved_heading");
+    if !edit_fields()?.first().is_some_and(|field| field.text == TITLE) {
+        return Err("Saved title changed after process restart".into());
+    }
     if seek_marker(HEADING_TEXT)?.is_none() || seek(&[expected_body_after_exit.as_str()])?.is_none() {
         return Err("Heading or paragraph disappeared after process restart".into());
     }

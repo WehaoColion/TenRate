@@ -22,7 +22,11 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [spaces, untitled]
+        scenario: [document_typing]
+        include:
+          - {api: 35, scenario: ai_conversation}
+          - {api: 35, scenario: locale}
+          - {api: 35, scenario: sticky}
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
