@@ -15018,8 +15018,17 @@ internal data class SnapshotPrivacyRewrite(
 
 // Local SQLite v1 digest protocol. Keep payload and envelope SHA-256 independent.
 internal object SnapshotStorageDigests {
-    fun payload(value: String): String =
-        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).toHex()
+    fun payload(value: String): String = payloadBytes(value.toByteArray(Charsets.UTF_8))
+
+    fun payloadBytes(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
+
+    // A real U+FFFD round-trips. Only ask the pinned cursor for bytes when
+    // decoding could have substituted a replacement for malformed input.
+    inline fun lossySource(text: String, read: () -> ByteArray): ByteArray? {
+        if ('\uFFFD' !in text) return null
+        return read().takeUnless { it.contentEquals(text.toByteArray(Charsets.UTF_8)) }
+    }
 
     fun envelope(
         sourceTable: String,
@@ -15029,6 +15038,18 @@ internal object SnapshotStorageDigests {
         revision: Long,
         itemCount: Int,
         appDataJson: String,
+        timestamp: Long
+    ): String = envelopeBytes(sourceTable, sourceRowId, workspaceKey, schemaVersion, revision,
+        itemCount, appDataJson.toByteArray(Charsets.UTF_8), timestamp)
+
+    fun envelopeBytes(
+        sourceTable: String,
+        sourceRowId: String,
+        workspaceKey: String,
+        schemaVersion: Int,
+        revision: Long,
+        itemCount: Int,
+        appDataJson: ByteArray,
         timestamp: Long
     ): String {
         val prefix = listOf(
@@ -15045,7 +15066,7 @@ internal object SnapshotStorageDigests {
         // No concatenated copy of the JSON is needed under the writer lock.
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(prefix.toByteArray(Charsets.UTF_8))
-        return digest.digest(appDataJson.toByteArray(Charsets.UTF_8)).toHex()
+        return digest.digest(appDataJson).toHex()
     }
 
     private fun ByteArray.toHex(): String {
@@ -16000,15 +16021,15 @@ internal class AppStateDatabase(context: Context) :
                 null
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val raw = cursor.getString(6) ?: error("Backup contains an empty quarantined snapshot.")
+                    val raw = cursor.getBlob(6) ?: error("Backup contains an empty quarantined snapshot.")
                     val observed = cursor.getString(7)
                         ?: error("Backup contains an empty observed quarantine digest.")
-                    check(sha256(raw).equals(observed, ignoreCase = true)) {
+                    check(SnapshotStorageDigests.payloadBytes(raw).equals(observed, ignoreCase = true)) {
                         "Database backup contains an invalid quarantined snapshot digest."
                     }
                     val observedEnvelope = cursor.getString(8).orEmpty()
                     if (observedEnvelope.isNotBlank()) {
-                        val recomputedEnvelope = snapshotEnvelopeSha256(
+                        val recomputedEnvelope = SnapshotStorageDigests.envelopeBytes(
                             sourceTable = cursor.getString(0),
                             sourceRowId = cursor.getString(1),
                             workspaceKey = cursor.getString(2),
@@ -16105,8 +16126,14 @@ internal class AppStateDatabase(context: Context) :
         val storedEnvelopeSha256: String,
         val observedEnvelopeSha256: String,
         val sourceTimestampEpochMillis: Long,
-        val reason: String
+        val reason: String,
+        val originalBytes: ByteArray? = null
     )
+
+    private fun lossySnapshotBytes(cursor: Cursor, stored: String): ByteArray? =
+        SnapshotStorageDigests.lossySource(stored) {
+            checkNotNull(cursor.getBlob(cursor.getColumnIndexOrThrow("app_data_json")))
+        }
 
     private fun quarantineDigestMismatchesInTransaction(
         database: SQLiteDatabase,
@@ -16138,9 +16165,10 @@ internal class AppStateDatabase(context: Context) :
             while (cursor.moveToNext()) {
                 val raw = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
                     ?: error("Current snapshot JSON is null.")
+                val originalBytes = lossySnapshotBytes(cursor, raw)
                 val storedDigest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
                     ?: error("Current snapshot digest is null.")
-                val observedDigest = sha256(raw)
+                val observedDigest = originalBytes?.let(SnapshotStorageDigests::payloadBytes) ?: sha256(raw)
                 val rowWorkspaceKey = cursor.getString(cursor.getColumnIndexOrThrow("workspace_key"))
                     ?: error("Current snapshot workspace key is null.")
                 val schemaVersion = cursor.getInt(cursor.getColumnIndexOrThrow("schema_version"))
@@ -16156,12 +16184,13 @@ internal class AppStateDatabase(context: Context) :
                     revision = revision,
                     itemCount = itemCount,
                     appDataJson = raw,
-                    timestamp = timestamp
+                    timestamp = timestamp,
+                    originalBytes = originalBytes
                 )
                 val jsonMismatch = !observedDigest.equals(storedDigest, ignoreCase = true)
                 val envelopeMismatch = storedEnvelope.isNotBlank() &&
                     !observedEnvelope.equals(storedEnvelope, ignoreCase = true)
-                if (jsonMismatch || envelopeMismatch) {
+                if (jsonMismatch || envelopeMismatch || originalBytes != null) {
                     mismatches += DigestMismatchRow(
                         sourceTable = CURRENT_TABLE,
                         sourceRowId = rowWorkspaceKey,
@@ -16175,10 +16204,12 @@ internal class AppStateDatabase(context: Context) :
                         storedEnvelopeSha256 = storedEnvelope,
                         observedEnvelopeSha256 = observedEnvelope,
                         sourceTimestampEpochMillis = timestamp,
+                        originalBytes = originalBytes,
                         reason = when {
                             jsonMismatch && envelopeMismatch -> "sha256_and_envelope_mismatch"
                             jsonMismatch -> "sha256_mismatch"
-                            else -> "envelope_mismatch"
+                            envelopeMismatch -> "envelope_mismatch"
+                            else -> "invalid_utf8"
                         }
                     )
                 }
@@ -16215,11 +16246,13 @@ internal class AppStateDatabase(context: Context) :
     }
 
     private fun historyDigestMismatch(cursor: Cursor): DigestMismatchRow? {
-        val raw = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
+        val storedHistoryJson = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
             ?: error("History snapshot JSON is null.")
+        val originalBytes = lossySnapshotBytes(cursor, storedHistoryJson)
+        val raw = storedHistoryJson
         val storedDigest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
             ?: error("History snapshot digest is null.")
-        val observedDigest = sha256(raw)
+        val observedDigest = originalBytes?.let(SnapshotStorageDigests::payloadBytes) ?: sha256(raw)
         val rowId = cursor.getLong(cursor.getColumnIndexOrThrow("id")).toString()
         val rowWorkspaceKey = cursor.getString(cursor.getColumnIndexOrThrow("workspace_key"))
             ?: error("History snapshot workspace key is null.")
@@ -16236,12 +16269,13 @@ internal class AppStateDatabase(context: Context) :
             revision = revision,
             itemCount = itemCount,
             appDataJson = raw,
-            timestamp = timestamp
+            timestamp = timestamp,
+            originalBytes = originalBytes
         )
         val jsonMismatch = !observedDigest.equals(storedDigest, ignoreCase = true)
         val envelopeMismatch = storedEnvelope.isNotBlank() &&
             !observedEnvelope.equals(storedEnvelope, ignoreCase = true)
-        if (!jsonMismatch && !envelopeMismatch) return null
+        if (!jsonMismatch && !envelopeMismatch && originalBytes == null) return null
         return DigestMismatchRow(
             sourceTable = HISTORY_TABLE,
             sourceRowId = rowId,
@@ -16255,10 +16289,12 @@ internal class AppStateDatabase(context: Context) :
             storedEnvelopeSha256 = storedEnvelope,
             observedEnvelopeSha256 = observedEnvelope,
             sourceTimestampEpochMillis = timestamp,
+            originalBytes = originalBytes,
             reason = when {
                 jsonMismatch && envelopeMismatch -> "sha256_and_envelope_mismatch"
                 jsonMismatch -> "sha256_mismatch"
-                else -> "envelope_mismatch"
+                envelopeMismatch -> "envelope_mismatch"
+                else -> "invalid_utf8"
             }
         )
     }
@@ -16283,6 +16319,7 @@ internal class AppStateDatabase(context: Context) :
             } else {
                 val raw = cursor.getString(cursor.getColumnIndexOrThrow("app_data_json"))
                     ?: error("Unverified current snapshot JSON is null.")
+                val originalBytes = lossySnapshotBytes(cursor, raw)
                 val timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at_epoch_millis"))
                 val schemaVersion = cursor.getInt(cursor.getColumnIndexOrThrow("schema_version"))
                 val revision = cursor.getLong(cursor.getColumnIndexOrThrow("revision"))
@@ -16296,7 +16333,7 @@ internal class AppStateDatabase(context: Context) :
                     itemCount = itemCount,
                     appDataJson = raw,
                     storedSha256 = cursor.getString(cursor.getColumnIndexOrThrow("sha256")),
-                    observedSha256 = sha256(raw),
+                    observedSha256 = originalBytes?.let(SnapshotStorageDigests::payloadBytes) ?: sha256(raw),
                     storedEnvelopeSha256 = "",
                     observedEnvelopeSha256 = snapshotEnvelopeSha256(
                         sourceTable = CURRENT_TABLE,
@@ -16306,9 +16343,11 @@ internal class AppStateDatabase(context: Context) :
                         revision = revision,
                         itemCount = itemCount,
                         appDataJson = raw,
-                        timestamp = timestamp
+                        timestamp = timestamp,
+                        originalBytes = originalBytes
                     ),
                     sourceTimestampEpochMillis = timestamp,
+                    originalBytes = originalBytes,
                     reason = "legacy_envelope_unverified"
                 )
             }
@@ -16321,7 +16360,31 @@ internal class AppStateDatabase(context: Context) :
         mismatch: DigestMismatchRow,
         now: Long
     ) {
-        val values = ContentValues().apply {
+        if (mismatch.originalBytes != null) {
+            // Never bind a decoded replacement string as the original payload.
+            // The source and its evidence are pinned until the readback below.
+            val source = when (mismatch.sourceTable) {
+                CURRENT_TABLE -> "$CURRENT_TABLE WHERE workspace_key = ?"
+                HISTORY_TABLE -> "$HISTORY_TABLE WHERE id = ?"
+                else -> error("Unexpected snapshot source table.")
+            }
+            database.execSQL(
+                """
+                INSERT OR IGNORE INTO $QUARANTINE_TABLE (
+                    source_table, source_row_id, workspace_key, schema_version, revision, item_count,
+                    app_data_json, stored_sha256, observed_sha256, stored_envelope_sha256,
+                    observed_envelope_sha256, reason, source_timestamp_epoch_millis, quarantined_at_epoch_millis
+                )
+                SELECT ?, ?, workspace_key, schema_version, revision, item_count, app_data_json,
+                    sha256, ?, envelope_sha256, ?, ?, ?, ?
+                FROM $source AND workspace_key = ?
+                """.trimIndent(),
+                arrayOf<Any>(mismatch.sourceTable, mismatch.sourceRowId, mismatch.observedSha256,
+                    mismatch.observedEnvelopeSha256, mismatch.reason, mismatch.sourceTimestampEpochMillis,
+                    now, mismatch.sourceRowId, mismatch.workspaceKey)
+            )
+        } else {
+            val values = ContentValues().apply {
                 put("source_table", mismatch.sourceTable)
                 put("source_row_id", mismatch.sourceRowId)
                 put("workspace_key", mismatch.workspaceKey)
@@ -16336,25 +16399,33 @@ internal class AppStateDatabase(context: Context) :
                 put("reason", mismatch.reason)
                 put("source_timestamp_epoch_millis", mismatch.sourceTimestampEpochMillis)
                 put("quarantined_at_epoch_millis", now)
-        }
-        database.insertWithOnConflict(
+            }
+            database.insertWithOnConflict(
                 QUARANTINE_TABLE,
                 null,
                 values,
                 SQLiteDatabase.CONFLICT_IGNORE
             )
+        }
         val preserved = database.query(
                 QUARANTINE_TABLE,
                 arrayOf("app_data_json", "observed_sha256", "observed_envelope_sha256"),
                 "source_table = ? AND source_row_id = ? AND observed_sha256 = ? AND stored_sha256 = ? " +
-                    "AND observed_envelope_sha256 = ? AND stored_envelope_sha256 = ?",
+                    "AND observed_envelope_sha256 = ? AND stored_envelope_sha256 = ? " +
+                    "AND workspace_key = ? AND schema_version = ? AND revision = ? " +
+                    "AND item_count = ? AND source_timestamp_epoch_millis = ?",
                 arrayOf(
                     mismatch.sourceTable,
                     mismatch.sourceRowId,
                     mismatch.observedSha256,
                     mismatch.storedSha256,
                     mismatch.observedEnvelopeSha256,
-                    mismatch.storedEnvelopeSha256
+                    mismatch.storedEnvelopeSha256,
+                    mismatch.workspaceKey,
+                    mismatch.schemaVersion.toString(),
+                    mismatch.revision.toString(),
+                    mismatch.itemCount.toString(),
+                    mismatch.sourceTimestampEpochMillis.toString()
                 ),
                 null,
                 null,
@@ -16364,14 +16435,14 @@ internal class AppStateDatabase(context: Context) :
                 if (!cursor.moveToFirst()) {
                     false
                 } else {
-                    val raw = cursor.getString(0)
+                    val raw = cursor.getBlob(0) ?: return@use false
                     val observed = cursor.getString(1)
                     val observedEnvelope = cursor.getString(2)
-                    raw == mismatch.appDataJson &&
+                    raw.contentEquals(mismatch.originalBytes ?: mismatch.appDataJson.toByteArray(Charsets.UTF_8)) &&
                         observed.equals(mismatch.observedSha256, ignoreCase = true) &&
-                        sha256(raw).equals(observed, ignoreCase = true) &&
+                        SnapshotStorageDigests.payloadBytes(raw).equals(observed, ignoreCase = true) &&
                         observedEnvelope.equals(mismatch.observedEnvelopeSha256, ignoreCase = true) &&
-                        snapshotEnvelopeSha256(
+                        SnapshotStorageDigests.envelopeBytes(
                             sourceTable = mismatch.sourceTable,
                             sourceRowId = mismatch.sourceRowId,
                             workspaceKey = mismatch.workspaceKey,
@@ -16502,9 +16573,11 @@ internal class AppStateDatabase(context: Context) :
         revision: Long,
         itemCount: Int,
         appDataJson: String,
-        timestamp: Long
-    ): String = SnapshotStorageDigests.envelope(
-        sourceTable, sourceRowId, workspaceKey, schemaVersion, revision, itemCount, appDataJson, timestamp
+        timestamp: Long,
+        originalBytes: ByteArray? = null
+    ): String = SnapshotStorageDigests.envelopeBytes(
+        sourceTable, sourceRowId, workspaceKey, schemaVersion, revision, itemCount,
+        originalBytes ?: appDataJson.toByteArray(Charsets.UTF_8), timestamp
     )
 
     private fun sha256(value: String): String = SnapshotStorageDigests.payload(value)
@@ -56024,6 +56097,23 @@ internal data class SmartisanNoteDraft(
 
 private const val SMARTISAN_NOTE_EDIT_HISTORY_LIMIT = 60
 
+// A virtual Ctrl+A and its first replacement may arrive before the next
+// recomposition. Keep the range and all subsequent characters on one value.
+// Physical keyboards, a composing IME and other shortcuts retain their route.
+internal fun directStickyTitleEdit(
+    live: TextFieldValue, source: Int, virtual: Boolean, soft: Boolean,
+    plain: Boolean, shifted: Boolean, ctrlOnly: Boolean, keyCode: Int, value: Int
+): TextFieldValue? {
+    if (!virtual || soft || live.composition != null || keyCode == android.view.KeyEvent.KEYCODE_ENTER) return null
+    if (ctrlOnly) {
+        val keyboard = android.view.InputDevice.SOURCE_KEYBOARD
+        if (keyCode != android.view.KeyEvent.KEYCODE_A ||
+            (source != android.view.InputDevice.SOURCE_UNKNOWN && (source and keyboard) != keyboard)) return null
+        return live.copy(selection = TextRange(0, live.text.length))
+    }
+    return directDocumentEdit(live, source, virtual, soft, plain, shifted, keyCode, value)
+}
+
 // BasicTextField compares processor results with its last composed value.
 // Within that projection an IME finish can publish the same digit edit again,
 // after a physical Enter updated only our live value. Ignore just that echo.
@@ -56415,11 +56505,18 @@ internal fun SmartisanNoteEditorContent(
     val initialDraft = remember(note.id) { initialVersionedNote.toSmartisanDraft() }
     val blankDraftDeletionEligibleAtEntry = remember(note.id) { note.isBlankDraft() }
     val titleTextState = if (note.encryption != null) {
-        remember(note.id) { mutableStateOf(initialDraft.title) }
+        remember(note.id) { mutableStateOf(TextFieldValue(initialDraft.title)) }
     } else {
-        rememberSaveable(note.id) { mutableStateOf(initialDraft.title) }
+        rememberSaveable(note.id, stateSaver = TextFieldValue.Saver) {
+            mutableStateOf(TextFieldValue(initialDraft.title))
+        }
     }
-    var titleText by titleTextState
+    val titleText by remember(titleTextState) {
+        androidx.compose.runtime.derivedStateOf { titleTextState.value.text }
+    }
+    fun replaceTitle(text: String) {
+        if (text != titleText) titleTextState.value = TextFieldValue(text, TextRange(text.length))
+    }
     val bodyFieldState = if (note.encryption != null) {
         remember(note.id) {
             mutableStateOf(TextFieldValue(initialDraft.plainBody, TextRange(initialDraft.plainBody.length)))
@@ -56604,8 +56701,16 @@ internal fun SmartisanNoteEditorContent(
         redoStack.clear()
     }
 
+    fun acceptTitleEdit(next: TextFieldValue) {
+        if (next.text != titleText) {
+            pushUndoSnapshot()
+            journalLatestDraft(titleOverride = next.text)
+        }
+        titleTextState.value = next
+    }
+
     fun restoreEditSnapshot(snapshot: SmartisanNoteEditSnapshot) {
-        titleText = snapshot.title
+        replaceTitle(snapshot.title)
         bodyFieldValue = TextFieldValue(snapshot.plainBody, TextRange(snapshot.plainBody.length))
         richBodyHtml = snapshot.richBodyHtml
         richPlainBody = snapshot.richPlainBody
@@ -56642,7 +56747,7 @@ internal fun SmartisanNoteEditorContent(
 
     fun applyDraftFromNote(source: NoteEntry) {
         val refreshed = source.toSmartisanDraft()
-        titleText = refreshed.title
+        replaceTitle(refreshed.title)
         bodyFieldValue = TextFieldValue(refreshed.plainBody, TextRange(refreshed.plainBody.length))
         richBodyHtml = refreshed.richBodyHtml
         richPlainBody = refreshed.plainBody
@@ -57163,7 +57268,7 @@ internal fun SmartisanNoteEditorContent(
         }
         pushUndoSnapshot()
         if (titleWillChange) {
-            titleText = template.suggestedTitle
+            replaceTitle(template.suggestedTitle)
         }
         if (accentWillChange) {
             accentSeed = template.accentSeed
@@ -57221,7 +57326,7 @@ internal fun SmartisanNoteEditorContent(
             .joinToString("\n\n")
         pushUndoSnapshot()
         if (titleText.isBlank()) {
-            titleText = result.suggestedNoteTitle()
+            replaceTitle(result.suggestedNoteTitle())
         }
         if (richTextEnabled) {
             richPlainBody = mergedBody
@@ -57566,15 +57671,8 @@ internal fun SmartisanNoteEditorContent(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         BasicTextField(
-                            value = titleText,
-                            onValueChange = {
-                                val safeTitle = it
-                                if (safeTitle != titleText) {
-                                    pushUndoSnapshot()
-                                    journalLatestDraft(titleOverride = safeTitle)
-                                }
-                                titleText = safeTitle
-                            },
+                            value = titleTextState.value,
+                            onValueChange = { acceptTitleEdit(it) },
                             textStyle = MaterialTheme.typography.headlineSmall.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -57583,6 +57681,24 @@ internal fun SmartisanNoteEditorContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .bringIntoViewRequester(editorTitleBringIntoViewRequester)
+                                .onPreInterceptKeyBeforeSoftKeyboard { event ->
+                                    val key = event.nativeKeyEvent
+                                    if (key.isCanceled || key.action != android.view.KeyEvent.ACTION_DOWN) {
+                                        false
+                                    } else {
+                                        val next = directStickyTitleEdit(
+                                            titleTextState.value, key.source,
+                                            key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+                                            key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0,
+                                            key.hasNoModifiers(),
+                                            key.hasModifiers(android.view.KeyEvent.META_SHIFT_ON),
+                                            key.hasModifiers(android.view.KeyEvent.META_CTRL_ON),
+                                            key.keyCode, key.unicodeChar
+                                        )
+                                        if (next != null) acceptTitleEdit(next)
+                                        next != null
+                                    }
+                                }
                                 .onFocusChanged {
                                     titleFieldFocused = it.isFocused
                                     if (it.isFocused) {

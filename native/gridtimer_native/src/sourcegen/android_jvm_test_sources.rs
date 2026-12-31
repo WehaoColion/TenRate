@@ -322,6 +322,49 @@ class SnapshotStorageDigestTest {
 }
 
 class TenfoldEditingTest {
+    @Test fun quarantinedBytesDistinguishLiteralReplacementFromInvalidEncoding() {
+        val verifier = com.ofairyo.gridtimer.data.SnapshotStorageDigests
+        assertNull(verifier.lossySource("正文🙂") { error("ordinary text must not require a second read") })
+        val visible = "原文\uFFFD"
+        assertNull(verifier.lossySource(visible) { visible.toByteArray(Charsets.UTF_8) })
+        val damaged = "原文".toByteArray(Charsets.UTF_8) + byteArrayOf(0xc0.toByte(), 0xaf.toByte())
+        val decoded = damaged.toString(Charsets.UTF_8)
+        val exact = verifier.lossySource(decoded) { damaged } ?: throw AssertionError("Missing original bytes")
+        assertTrue(damaged.contentEquals(exact))
+        assertFalse(verifier.payload(decoded) == verifier.payloadBytes(exact))
+        assertEquals("22045650bd136bfab4ee5d3618d84f2848ce6cfcc330897be9a34dbb9c600976", verifier.payloadBytes(exact))
+        assertEquals("79672c434abc8119ce626bef8a65f4235c6fe14c14ed1f18be9961df43c3e05a", verifier.envelopeBytes("snapshot_history", "43", "guest",
+            15, 42, 1, exact, 99L))
+    }
+
+    @Test fun selectingStickyTitleReplacesTheEntirePreviousValueBeforeLayout() {
+        val input = "6025917438".repeat(11) + "987654321"
+        val initial = TextFieldValue("62490713", TextRange(8))
+        fun select(field: TextFieldValue = initial, source: Int = android.view.InputDevice.SOURCE_KEYBOARD,
+            virtual: Boolean = true, soft: Boolean = false, key: Int = android.view.KeyEvent.KEYCODE_A) =
+            directStickyTitleEdit(field, source, virtual, soft, false, false, true, key, 0)
+        for (source in listOf(android.view.InputDevice.SOURCE_KEYBOARD, android.view.InputDevice.SOURCE_UNKNOWN)) {
+            var live = requireNotNull(select(source = source))
+            assertEquals(TextRange(0, initial.text.length), live.selection)
+            for (digit in input) {
+                live = requireNotNull(directStickyTitleEdit(live, source, true, false, true, false,
+                    false, android.view.KeyEvent.KEYCODE_0 + (digit - '0'), digit.code))
+            }
+            assertEquals(input, live.text)
+            assertEquals(TextRange(input.length), live.selection)
+            val extended = directStickyTitleEdit(live.copy(selection = TextRange(0)), source,
+                true, false, true, false, false, android.view.KeyEvent.KEYCODE_1, '1'.code)
+            assertEquals("1" + input, extended?.text)
+        }
+        assertNull(select(virtual = false))
+        assertNull(select(soft = true))
+        assertNull(select(key = android.view.KeyEvent.KEYCODE_C))
+        assertNull(select(source = android.view.InputDevice.SOURCE_DPAD))
+        assertNull(select(initial.copy(composition = TextRange(1, 3))))
+        assertNull(directStickyTitleEdit(initial, android.view.InputDevice.SOURCE_KEYBOARD, true,
+            false, true, false, false, android.view.KeyEvent.KEYCODE_ENTER, 10))
+    }
+
     @Test fun untitledStickyKeepsAuthoredSourceThroughEdits() {
         val content = "\n# 原文  标题\n\n第二行  \n"
         val note = NoteEntry(id = "first", title = "", document = NoteDocument(

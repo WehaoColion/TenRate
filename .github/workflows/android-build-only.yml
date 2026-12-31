@@ -318,7 +318,9 @@ jobs:
           $page = [IO.File]::ReadAllText($pageFile)
           $editSuite = 'com.ofairyo.gridtimer.ui.TenfoldEditingTest'
           $editReport = "app/build/test-results/testReleaseUnitTest/TEST-$editSuite.xml"
-          $editCases = @('untitledStickyKeepsAuthoredSourceThroughEdits', 'lateStickyRewriteCannotReplaceAnotherDraft',
+          $editCases = @('quarantinedBytesDistinguishLiteralReplacementFromInvalidEncoding',
+              'selectingStickyTitleReplacesTheEntirePreviousValueBeforeLayout',
+              'untitledStickyKeepsAuthoredSourceThroughEdits', 'lateStickyRewriteCannotReplaceAnotherDraft',
               'knowledgeTitleOverflowKeepsExistingSuffix', 'unclassifiedVirtualSpacesStayWithDigitsOutsideComposition',
               'verticalKeysRequireACollapsedCommittedCaretAndCurrentLayout', 'fullIncomeSourceAcceptsOnlyTheAvailableReplacement',
               'legacyHistoryRequiresUncompressedTextAndAnOriginalDigest', 'idleReclaimYieldsToManualStorageEvenAfterPacking')
@@ -349,9 +351,13 @@ jobs:
                 $historyChange = $historySource.Replace('Compressed history write did not round-trip', 'Stored history did not match')
               } else {
                 $lostHead = $sticky.Replace('plainBody = text.replace(', 'plainBody = text.trimStart().replace(')
-                $stickyChange = $lostHead.Replace('source == current && configuration == activeConfiguration', 'true')
+                $lostIdentity = $lostHead.Replace('source == current && configuration == activeConfiguration', 'true')
+                $stickyChange = $lostIdentity.Replace('return live.copy(selection = TextRange(0, live.text.length))', 'return live')
+                if ($lostIdentity -ceq $lostHead -or $stickyChange -ceq $lostIdentity) { throw 'Missing title selection or request identity guard' }
                 $repoChange = $repoSource.Replace('maxOf(resumedSweepAt, manualEndedAt)', 'resumedSweepAt')
-                $historyChange = $historySource.Replace('encoding == 0 && type == "text" && bytes in 1L..2097152L', 'type == "text" && bytes in 1L..2097152L')
+                $lostEncoding = $historySource.Replace('encoding == 0 && type == "text" && bytes in 1L..2097152L', 'type == "text" && bytes in 1L..2097152L')
+                $historyChange = $lostEncoding.Replace('return read().takeUnless { it.contentEquals(text.toByteArray(Charsets.UTF_8)) }', 'return null')
+                if ($lostEncoding -ceq $historySource -or $historyChange -ceq $lostEncoding) { throw 'Missing stored bytes guard' }
                 $boundedChange = $bounded.Replace('return boundedFieldEdit(TextFieldValue(previous), TextFieldValue(incoming), limit).text', 'return incoming.take(limit)')
                 $lostSpace = $page.Replace('!unclassifiedEnter && !unclassifiedSpace &&', '!unclassifiedEnter &&')
                 $pageChange = $lostSpace.Replace('if (shown != live.text) return null', 'if (shown == null) return null')

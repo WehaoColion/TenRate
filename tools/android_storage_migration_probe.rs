@@ -312,6 +312,13 @@ pub(super) fn run(root: &Path) -> Result<String, String> {
     }
     let version = installed_version(&cmd(&["shell", "dumpsys", "package", PACKAGE])?)?;
     ensure_emulator_root()?;
+    // Keep the full decision prefix during a long migration, including
+    // every earlier case in the same disposable job. Never clear the log.
+    if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
+        cmd(&["logcat", "-b", "main", "-G", "16M"])?;
+        let capacity = cmd(&["logcat", "-b", "main", "-g"])?;
+        receipt(root, "main_log_capacity.txt", &capacity)?;
+    }
     cmd(&[
         "shell",
         &format!("test ! -e {RESERVE} && test ! -e {ORACLE}"),

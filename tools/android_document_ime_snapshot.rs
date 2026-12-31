@@ -33,13 +33,25 @@ fn parse_full(s: &str) -> Result<bool, String> {
     Err("incomplete, malformed or ambiguous current IME observation".into())
 }
 
-fn sample(full: bool) -> Result<String, String> {
+fn sample(full: bool, compress: bool) -> Result<String, String> {
     // wait-for-device and the query share a single hard cap. In CI the adb
     // target was pinned at scenario start. No remote files or previous results.
     let serial = std::env::var("ANDROID_SERIAL").map_err(|_| "Missing pinned adb serial")?;
     let (cap, script) = if full { ("35s", READ_FULL) } else { ("20s", READ) };
-    let out = Command::new("timeout").args(["-k", "2s", cap, "adb", "-s", serial.as_str(),
-        "wait-for-device", "shell", script]).output().map_err(|e| e.to_string())?;
+    // Long IME histories can lose the shell exit packet while streaming
+    // hundreds of KiB. Keep the entire observation and CRC-check the gzip
+    // stream on the host. pipefail on both sides rejects partial transfers.
+    let mut child = Command::new("timeout");
+    child.args(["-k", "2s", cap]);
+    if compress {
+        let remote = format!("set -o pipefail && ( {script} ) | gzip -c");
+        child.args(["bash", "-o", "pipefail", "-c",
+            r#"adb -s "$1" wait-for-device shell -T "$2" | gzip -dc"#,
+            "read-ime", serial.as_str(), remote.as_str()]);
+    } else {
+        child.args(["adb", "-s", serial.as_str(), "wait-for-device", "shell", script]);
+    }
+    let out = child.output().map_err(|e| e.to_string())?;
     if !out.status.success() || !out.stderr.is_empty() {
         return Err(format!("IME snapshot status={} stderr={} stdout_bytes={}",
             out.status, String::from_utf8_lossy(&out.stderr), out.stdout.len()));
@@ -60,7 +72,11 @@ fn observe(mut read: impl FnMut(bool) -> Result<String,String>, mut retry: impl 
 }
 
 pub(super) fn shown() -> Result<bool,String> {
-    observe(sample, |attempt| sleep(Duration::from_millis(500 * attempt)))
+    let mut index = 0;
+    observe(|full| {
+        index += 1;
+        sample(full, index != 2)
+    }, |attempt| sleep(Duration::from_millis(500 * attempt)))
 }
 
 #[cfg(test)]
