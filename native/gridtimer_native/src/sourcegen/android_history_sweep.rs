@@ -125,6 +125,16 @@ const AUTOMATIC: &str = r####"    internal fun packIdleHistory(owner: String): P
 const METHODS: &str = r####"    private fun storageBytesOnDisk(): Long =
         databaseFile.length() + java.io.File(databaseFile.path + "-wal").length()
 
+    // A complete row cursor can still be waiting for a safe physical rewrite.
+    // Check the per-owner receipt, never the number of rows or the global schema.
+    internal fun hasInterruptedSweep(workspaceKey: String): Boolean {
+        val db = writableDatabase
+        check(db.inTransaction())
+        val exists = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_storage_sweep'", null)
+            .use { it.moveToFirst() }
+        return exists && db.rawQuery("__LOAD__", arrayOf(sha256(workspaceKey))).use { it.moveToFirst() }
+    }
+
     internal fun advanceStorageSweep(workspaceKey: String): StorageSweepProgress {
         val db = writableDatabase
         check(db.inTransaction())

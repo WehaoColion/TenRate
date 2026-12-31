@@ -1,3 +1,4 @@
+// 3.0.3.149 - 让重启后的手动整理优先，避免后台立即重复改写数据库。
 // 3.0.3.147 - 整理结束后比较文件长度和逻辑页数
 // v3.0.2.100 - Consume the upstream batch API without rewriting its body.
 // v3.0.2.62 - Repository-owned storage maintenance stages and outcomes.
@@ -238,6 +239,7 @@ const MAINTENANCE_JOB: &str = r####"    private val documentEditors = DocumentEd
         var nextIdleDelay = 1_000L
         var nextAutoCheck = 0L
         var lastPhysicalCheck = 0L
+        var resumedSweepAt: Long? = null
         var packing = false
         var idleProof: PersistPreflightStamp? = null
         while (true) {
@@ -259,6 +261,7 @@ const MAINTENANCE_JOB: &str = r####"    private val documentEditors = DocumentEd
                     afterId = 0L
                     nextAutoCheck = 0L
                     lastPhysicalCheck = 0L
+                    resumedSweepAt = null
                     packing = false
                     idleProof = null
                 }
@@ -269,6 +272,10 @@ const MAINTENANCE_JOB: &str = r####"    private val documentEditors = DocumentEd
                     if (maintenanceStarted >= nextAutoCheck) {
                         val batch = try {
                             guardedStorageStep(workspaceKey, idleProof, { idleProof = it }) {
+                                if (resumedSweepAt == null) {
+                                    resumedSweepAt = if (stateDatabase.hasInterruptedSweep(workspaceKey))
+                                        maintenanceStarted else 0L
+                                }
                                 stateDatabase.packIdleHistory(workspaceKey)
                             }
                         } catch (rejected: StorageGroupNotSmaller) {
@@ -281,13 +288,17 @@ const MAINTENANCE_JOB: &str = r####"    private val documentEditors = DocumentEd
                             admitted = true
                             return@withContext afterId
                         }
-                        val physicalDue = lastPhysicalCheck == 0L || (packing && !batch.first) ||
-                            maintenanceStarted - lastPhysicalCheck >= 60_000L
+                        // Foreground maintenance may have started while the row
+                        // transaction was finishing. Check again before taking the
+                        // database-wide checkpoint, even if no rewrite is needed.
+                        val finishedPacking = packing && !batch.first
                         packing = batch.first
-                        if (physicalDue && historyMayStart()) {
+                        if (idleReclaimDue(maintenanceStarted, checkNotNull(resumedSweepAt),
+                            explicitMaintenanceRunning(), lastManualStorageEnd, lastPhysicalCheck,
+                            finishedPacking) && historyMayStart() && !explicitMaintenanceRunning()) {
+                            lastPhysicalCheck = maintenanceStarted
                             stateDatabase.reclaimUnusedStorage(workspaceKey, -1L, batch.second,
                                 allowRewrite = !packing) { }
-                            lastPhysicalCheck = maintenanceStarted
                         }
                         if (packing) {
                             idleBatch = true
@@ -368,6 +379,16 @@ internal class DocumentEditorActivity {
 
 internal fun historyCompactionIdleDelay(heldMs: Long): Long =
     (heldMs.coerceIn(0L, 3_000L) * 8L).coerceAtLeast(1_000L)
+
+// Keep the normal first checkpoint. After an interrupted sweep or a
+// manual result, give the user one retry interval before the next
+// database-wide check. Small row batches are independent of this window.
+internal fun idleReclaimDue(now: Long, resumedSweepAt: Long, manualRunning: Boolean,
+    manualEndedAt: Long, lastPhysicalAt: Long, finishedPacking: Boolean): Boolean {
+    val foreground = maxOf(resumedSweepAt, manualEndedAt)
+    return !manualRunning && (foreground == 0L || now - foreground >= 60_000L) &&
+        (lastPhysicalAt == 0L || finishedPacking || now - lastPhysicalAt >= 60_000L)
+}
 
 internal data class HistoryMaintenanceResult<S>(val nextRow: Long?, val stamp: S?)
 
@@ -894,6 +915,7 @@ const STORAGE_DATABASE: &str = r####"    // Only physical allocation changes. No
 
 const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance = MutableStateFlow(StorageMaintenanceState())
     internal val storageMaintenanceState = mutableStorageMaintenance.asStateFlow()
+    @Volatile private var lastManualStorageEnd = 0L
     private fun explicitMaintenanceRunning() = mutableStorageMaintenance.value.phase.running
 
     // Called only while holding writeMutex. Never promote a current-only stamp
@@ -991,6 +1013,8 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
                 terminal = StorageMaintenanceState(StorageMaintenancePhase.FAILED, progress = progress)
                 Log.w("StorageReclaim", "Storage maintenance deferred", failure)
             } finally {
+                // Publish the time before the terminal phase releases idle work.
+                lastManualStorageEnd = android.os.SystemClock.elapsedRealtime()
                 mutableStorageMaintenance.value = terminal
             }
         }

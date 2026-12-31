@@ -357,6 +357,22 @@ class TenfoldEditingTest {
         assertFalse(accepts(settings = configuration.copy(model = "other")))
     }
 
+    @Test fun idleReclaimYieldsToManualStorageEvenAfterPacking() {
+        fun due(now: Long, resumed: Long = 1_000L, running: Boolean = false,
+            ended: Long = 0L, physical: Long = 0L, finished: Boolean = false) =
+            idleReclaimDue(now, resumed, running, ended, physical, finished)
+        assertTrue(due(2_000L, resumed = 0L))
+        assertFalse(due(60_999L))
+        assertTrue(due(61_000L))
+        assertFalse(due(500_000L, resumed = 499_000L, finished = true))
+        assertFalse(due(500_000L, running = true, finished = true))
+        assertFalse(due(500_000L, ended = 440_001L, finished = true))
+        assertTrue(due(500_000L, ended = 440_000L))
+        assertFalse(due(500_000L, physical = 490_000L))
+        assertTrue(due(500_000L, physical = 490_000L, finished = true))
+        assertTrue(due(500_000L, physical = 440_000L))
+    }
+
     @Test fun legacyHistoryRequiresUncompressedTextAndAnOriginalDigest() {
         val sha = "ab04".repeat(16)
         fun accepts(encoding: Int = 0, type: String = "text", bytes: Long = 24312L,

@@ -234,7 +234,8 @@ internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
                 "知识页标题、文件夹名称和收入来源写满后，从前面插字不会再挤掉末尾的字。"
             )),
             AndroidUpdateSection("本机存储", listOf(
-                "旧版历史记录会在空闲时分批核对、压缩。已跳过的原文会重新检查，中断后继续。"
+                "旧版历史记录会在空闲时分批核对、压缩。已跳过的原文会重新检查，中断后继续。",
+                "手动整理结束后，后台会等一分钟再回收磁盘空间，避免空间不足时连续重试。"
             ))
         )
     ),
