@@ -103,8 +103,16 @@ jobs:
           if [[ $side = prior ]]; then hash=$PRIOR_APK; fi
           mkdir "$GITHUB_WORKSPACE/results/$side"
           cd "$GITHUB_WORKSPACE/results/$side"
+          if [[ $1 = first ]]; then export ANDROID_SERIAL=emulator-5554; else export ANDROID_SERIAL=emulator-5556; fi
+          test "$(adb get-serialno | tr -d '\r')" = "$ANDROID_SERIAL"
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
           timeout 520 "$GITHUB_WORKSPACE/preinstall_check"
+          boot=$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
+          [[ $boot =~ ^[a-f0-9-]{36}$ ]]
+          printf '%s %s\n' "$ANDROID_SERIAL" "$boot" > guest.txt
+          if [[ $1 = second && -s ../$FIRST/guest.txt ]]; then
+            [[ $boot != "$(awk '{print $2}' "../$FIRST/guest.txt")" ]]
+          fi
           version=$(cat "$GITHUB_WORKSPACE/$side/expected-version")
           adb install -r "$GITHUB_WORKSPACE/$side/released/tenfold_v$version.apk"
           pkg=com.ofairyo.gridtimer
@@ -151,12 +159,12 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          avd-name: paired_first
+          avd-name: test
           force-avd-creation: true
           emulator-port: 5554
           disable-animations: ${{ matrix.mode == 'timer' }}
           emulator-boot-timeout: 600
-          emulator-options: -no-window -gpu ${{ matrix.mode == 'timer' && 'swiftshader_indirect' || 'swiftshader' }} -noaudio -no-boot-anim -no-snapshot -camera-back none
+          emulator-options: -wipe-data -no-window -gpu ${{ matrix.mode == 'timer' && 'swiftshader_indirect' || 'swiftshader' }} -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: bash "$GITHUB_WORKSPACE/pair.sh" first
       - name: Measure the second build on its own fresh Pixel 6
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -166,12 +174,12 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          avd-name: paired_second
+          avd-name: test
           force-avd-creation: true
           emulator-port: 5556
           disable-animations: ${{ matrix.mode == 'timer' }}
           emulator-boot-timeout: 600
-          emulator-options: -no-window -gpu ${{ matrix.mode == 'timer' && 'swiftshader_indirect' || 'swiftshader' }} -noaudio -no-boot-anim -no-snapshot -camera-back none
+          emulator-options: -wipe-data -no-window -gpu ${{ matrix.mode == 'timer' && 'swiftshader_indirect' || 'swiftshader' }} -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: bash "$GITHUB_WORKSPACE/pair.sh" second
       - uses: actions/upload-artifact@v4
         if: always()
