@@ -242,8 +242,20 @@ def image_note(title, observe=None):
     # The pinned, old editor can miss characters when the whole mixed-case
     # synthetic title is delivered before its first layout. Type it once.
     if title not in (PAST,LIVE): raise ValueError("unexpected old fixture")
-    for char in title:
+    def title_field(n):
+        return (n.get("package")==PKG and n.get("class","").endswith("EditText")
+                and n.get("focused")=="true" and n.get("enabled")=="true")
+    target=wait_nodes(title_field)
+    if len(target)!=1 or target[0].get("text",""):
+        raise ValueError("Expected a single focused empty old title")
+    for size,char in enumerate(title,1):
         sh("input","text",char)
+        # This is untimed preparation of the old release only. Do not insert
+        # another code point until the real editor acknowledges the full prefix.
+        # Never resend on a lost acknowledgement or correct the stored bytes.
+        active=wait_nodes(lambda n:title_field(n) and n.get("text")==title[:size],12)
+        if len(active)!=1: raise ValueError("ambiguous old title prefix")
+        print("old_v5_title_ack="+str(size),flush=True)
     print("old_v5_title_sent="+("history" if title==PAST else "live"), flush=True)
     visible(title); choose(title, observe); visible(title)
     hit("完成","Done"); visible("最近便签","Recent notes")

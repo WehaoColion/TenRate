@@ -45,7 +45,7 @@ jobs:
           bash tools/install_android_storage_test_image.sh '${{ matrix.api }}'
           python3 -m unittest discover -s tools -p 'test_stable_v5*.py'
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
-      - name: Old UI only; never signifies upgrade acceptance
+      - name: Confirm exact old titles and both visible image generations
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
