@@ -1,0 +1,127 @@
+# 3.0.3.149 - Compare signed builds against identical on-device journeys.
+name: Android device comparison
+on:
+  push:
+    branches: ['verify/android-3.0.3.149']
+    paths: ['.github/workflows/android-device-check.yml', 'tools/device/**']
+permissions:
+  contents: read
+  actions: read
+
+env:
+  SOURCE_SHA: 8f664e58d26a3068d6278475bcb882d9b44370f9
+  SOURCE_RUN: '52312083431'
+  APK_SHA256: c4739414118ec73edef6360055de50cedef261066bc75a3c06367511e14739b9
+
+jobs:
+  comparison:
+    name: API ${{ matrix.api }} ${{ matrix.scenario }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+        scenario: [document_typing, sticky, move, game_timer_mode, knowledge_motion, ai_conversation, locale]
+    env:
+      CASE: ${{ matrix.scenario }}
+      API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify successful source build and installed package input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk '/^        versionName /{gsub(/\047/,"",$2);print $2}' app/build.gradle)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source.json"
+          jq -e --arg sha "$SOURCE_SHA" --arg version "$version" '.head_sha==$sha and .conclusion=="success" and .name==("Android build only "+$version) and .path==".github/workflows/android-build-only.yml"' "$RUNNER_TEMP/source.json"
+          gh run download "$SOURCE_RUN" --name tenrate-signed-apk --dir signed
+          cd signed
+          apk=tenfold_v$version.apk
+          test "$(find . -name '*.apk' | wc -l)" -eq 1
+          printf '%s  %s\n' "$APK_SHA256" "$apk" | sha256sum --check
+          test "$(tr -d '\r' < "$apk.sha256" | awk '{print $1,$2}')" = "$APK_SHA256 $apk"
+          printf 'EXPECTED_KNOWLEDGE_MOVE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          printf 'Source %s | build %s | SHA256 %s\n' "$SOURCE_SHA" "$SOURCE_RUN" "$APK_SHA256" >> "$GITHUB_STEP_SUMMARY"
+      - name: Prepare Rust driver and hardware acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$CASE" in
+            sticky|move) driver=knowledge_save ;;
+            *) driver=$CASE ;;
+          esac
+          rustc --edition=2021 -D warnings -O "tools/android_${driver}_probe.rs" -o probe
+          if [[ $CASE = sticky || $CASE = document_typing ]]; then
+            command -v convert || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          test -e /dev/kvm
+          cat > run-device.sh <<'SH'
+          set -euo pipefail
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          adb install -r signed/tenfold_v*.apk
+          mkdir -p evidence
+          adb shell dumpsys package com.ofairyo.gridtimer | grep -E 'versionName=|versionCode=' | tee evidence/package.txt
+          grep -F "versionName=$EXPECTED_KNOWLEDGE_MOVE_VERSION" evidence/package.txt
+          if [[ "$CASE" != locale ]]; then
+            adb shell cmd locale set-app-locales com.ofairyo.gridtimer --user 0 --locales zh-CN
+          fi
+          trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I > evidence/runtime.log || true' EXIT
+          case "$CASE" in
+            game_timer_mode) ./probe evidence "$API" ;;
+            sticky) ./probe evidence --sticky-newlines ;;
+            move) ./probe evidence --knowledge-move ;;
+            knowledge_motion)
+              adb shell wm size
+              adb shell wm density
+              adb shell dumpsys SurfaceFlinger | sed -n '/GLES:/p'
+              adb shell settings put global window_animation_scale 1.0
+              adb shell settings put global transition_animation_scale 1.0
+              adb shell settings put global animator_duration_scale 1.0
+              ./probe evidence ;;
+            locale) ./probe ;;
+            *) ./probe evidence ;;
+          esac
+          SH
+          bash -n run-device.sh
+      - name: Set capacity for functional checks
+        if: matrix.api == 35 && (matrix.scenario == 'locale' || matrix.scenario == 'ai_conversation')
+        id: capacity
+        run: bash tools/android_functional_avd_capacity.sh
+      - name: Run signed APK on an isolated Pixel 6
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: ${{ steps.capacity.outputs.cores || '2' }}
+          ram-size: ${{ steps.capacity.outputs.ram || '' }}
+          disable-animations: ${{ matrix.scenario != 'knowledge_motion' }}
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu ${{ matrix.scenario == 'knowledge_motion' && 'swiftshader' || 'swiftshader_indirect' }} -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: bash run-device.sh
+      - name: Collect runtime evidence
+        if: always()
+        run: |
+          for report in evidence/report.md locale_evidence/report.md; do
+            if test -s "$report"; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.scenario }}-api${{ matrix.api }}-${{ github.run_attempt }}
+          path: |
+            evidence/
+            locale_evidence/
+          retention-days: 10
+          if-no-files-found: error
