@@ -9,11 +9,11 @@ permissions:
   actions: read
 
 env:
-  SOURCE_SHA: 7ad28c72cc568e3a261a26bc1b95222af6d37413
-  SOURCE_TREE: 97da182ea0a8b3952df0b6dc97437f9dc16ecfea
-  SOURCE_RUN: '52971914578'
+  SOURCE_SHA: 62e70806bf4b564d23ae62e8c679f0d13f343b10
+  SOURCE_TREE: 26d5adedf15d54cd8c9ca64800298a7f4d42c028
+  SOURCE_RUN: '52976281776'
   PRIOR_SHA256: c4739414118ec73edef6360055de50cedef261066bc75a3c06367511e14739b9
-  APK_SHA256: 94a1980e820965e451b645c103d4fa00a58a35ee81b2620e38b922926be795ff
+  APK_SHA256: 132065b150217f7b9532239eb217f3a1e47130d13271d0d5635a74029226f058
 
 jobs:
   comparison:
@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [nav, sticky_lines, rewrite, viewport, document_typing, sticky, move, income_limit, upgrade, spaces]
+        scenario: [spaces_configured, nav, sticky_lines, rewrite, viewport, document_typing, sticky, move, income_limit, spaces, untitled, title_limit, upgrade, income, folder_title, burst_knowledge, burst_sticky, sticky_title]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -72,7 +72,7 @@ jobs:
           set -euo pipefail
           case "$CASE" in
             title_limit|burst_knowledge|burst_sticky|viewport|audit_knowledge|audit_sticky|nav) driver=document_typing ;;
-            sticky|move|spaces|untitled|upgrade|folder_title|sticky_title|income|income_limit|sticky_lines|rewrite) driver=knowledge_save ;;
+            sticky|move|spaces|untitled|upgrade|folder_title|sticky_title|income|income_limit|sticky_lines|rewrite|spaces_configured) driver=knowledge_save ;;
             *) driver=$CASE ;;
           esac
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
@@ -119,7 +119,7 @@ jobs:
           trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I InputDispatcher:I > evidence/runtime.log || true' EXIT
           case "$CASE" in
             title_limit) ./probe evidence --title-limit ;;
-            rewrite) ./probe evidence --rewrite-race ;;
+            rewrite|spaces_configured) ./probe evidence --rewrite-race ;;
             sticky_lines) ./probe evidence --sticky-lines ;;
             income) ./probe evidence --income ;;
             income_limit) ./probe evidence --income-limit ;;
