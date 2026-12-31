@@ -86,12 +86,17 @@ def diagnostic_counts(nodes, raw, p, idx):
 
     # The fixed 8px observation lattice is bounded by frame() and contains only
     # aggregate match counts. It cannot recover the screenshot or any labels.
-    grid_exact = grid_near = 0
+    grid_exact = grid_near = grid_red = grid_blue = grid_alternate = 0
     for y in range(4, h, 8):
         for x in range(4, w, 8):
             exact, near = matches(x,y)
             grid_exact += exact
             grid_near += near
+            off=4*(y*w+x)
+            red,green,blue=pixels[off:off+3]
+            grid_red+=int(red>2*max(green,blue) and red>60)
+            grid_blue+=int(blue>1.6*max(red,green) and blue>60)
+            grid_alternate+=int((red,green,blue)==RGB[1-idx])
 
     square = set()
     exact_max = near_max = 0
@@ -113,5 +118,7 @@ def diagnostic_counts(nodes, raw, p, idx):
         exact_max=max(exact_max,sum(x for x,_ in counts))
         near_max=max(near_max,sum(x for _,x in counts))
     return {"untagged_eligible_cells":len(square), "grid_exact_matches":grid_exact,
+            "large_cells":sum(1 for a,b,c,d in square if c-a>=w*.2),
+            "red_dominant":grid_red, "blue_dominant":grid_blue, "alternate":grid_alternate,
             "grid_near_matches":grid_near, "cell_exact_max_of_25":exact_max,
             "cell_near_max_of_25":near_max}

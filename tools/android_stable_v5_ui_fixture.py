@@ -151,6 +151,23 @@ def stage(file):
     if sh("sha256sum",IMAGE).split()[0]!=hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest(): raise ValueError("staged gallery hash mismatch")
     sh("am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file://"+IMAGE)
     await_gallery_index(hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest())
+def refresh_picker_library():
+    # Only this empty guest with the pinned old release. MediaStore may know
+    # the new bytes before Photo Picker has updated its own media collection.
+    if sh("getprop","ro.build.version.sdk")!="36": return
+    guard()
+    tool="/apex/com.android.mediaprovider/bin/media_provider"
+    if sh("if test -x "+tool+"; then echo present; fi")!="present":
+        print("old_v5_picker_cli=absent",flush=True)
+        return
+    help_text=sh(tool,"help")
+    if "sync-library" not in help_text:
+        print("old_v5_picker_cli=sync-unavailable",flush=True)
+        return
+    info=sh(tool,"cloud-provider","sync-library")
+    if "Syncing" not in info or "Error:" in info:
+        raise RuntimeError("Photo Picker provider did not acknowledge refresh")
+    print("old_v5_picker_cli=refresh-requested",flush=True)
 def thumbnail(n):
     pkg=n.get("package","")
     return (pkg in ("com.android.providers.media.module","com.google.android.providers.media.module","com.android.providers.media","com.google.android.photopicker","com.android.photopicker")) and n.get("resource-id","").rsplit("/",1)[-1] in ("icon_thumbnail","media_thumbnail","thumbnail")
@@ -275,9 +292,9 @@ def seed(d, observe=None):
         time.sleep(.5)
     if not any(n.get("package")==PKG and exact(n,"最近便签","Recent notes") for n in tree()): hit("便签","Sticky notes","Quick notes")
     visible("最近便签","Recent notes")
-    stage(d/"historical.png"); image_note(PAST, observe)
+    stage(d/"historical.png"); refresh_picker_library(); image_note(PAST, observe)
     time.sleep(47)  # allow the old stable snapshot cadence before the next durable change
-    stage(d/"live.png"); image_note(LIVE, observe)
+    stage(d/"live.png"); refresh_picker_library(); image_note(LIVE, observe)
     # .14 retention policy can depend on durable revision cadence, not merely UI visibility.
     time.sleep(47)
     archive_old_note(observe)

@@ -40,6 +40,9 @@ def picker_semantics(root):
     profiles=collections.Counter()
     known={"photos":("Photos","照片"),"albums":("Albums","相册"),
            "empty":("No photos","No photos or videos","没有照片","暂无照片"),
+           "got_it":("Got it","知道了","了解"),"recent":("Recent","Recently added","最近"),
+           "today":("Today","今天"),"search":("Search","搜索"),"selected":("Selected","已选择"),
+           "choose":("Choose photos","Select photos","选择照片"),"gallery":("Gallery","图库"),
            "allow":("Allow","允许"),"add":("Add","添加"),"done":("Done","完成")}
     seen=set()
     for n in root.iter("node"):
