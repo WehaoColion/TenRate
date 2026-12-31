@@ -278,7 +278,7 @@ def image_note(title, observe=None):
     hit("完成","Done"); visible("最近便签","Recent notes")
     # Real old release may batch persistence/snapshots. Wait before changing our source.
     time.sleep(6)
-def seed(d, observe=None, sample_only=None):
+def seed(d, observe=None):
     guard()
     sh("mkdir","-p","/sdcard/Pictures"); sh("mkdir",PUBLIC)
     sh("cmd","locale","set-app-locales",PKG,"--locales","zh-CN")
@@ -292,18 +292,6 @@ def seed(d, observe=None, sample_only=None):
         time.sleep(.5)
     if not any(n.get("package")==PKG and exact(n,"最近便签","Recent notes") for n in tree()): hit("便签","Sticky notes","Quick notes")
     visible("最近便签","Recent notes")
-    if sample_only:
-        if observe is None or sample_only not in ("historical","live"):
-            raise ValueError("unknown unscored sample")
-        phase={"historical":PAST,"live":LIVE}[sample_only]
-        stage(d/(sample_only+".png")); refresh_picker_library()
-        hit("新建","New")
-        wait_nodes(lambda n:n.get("package")==PKG and n.get("class","").endswith("EditText"))
-        hit("图片","Image","Photo","图片库","添加图片")
-        wait_nodes(lambda n:n.get("package") in witness.PACKAGES and exact(n,"Photos","照片"))
-        time.sleep(4)
-        observe(phase,"diagnostic-only")
-        return
     stage(d/"historical.png"); refresh_picker_library(); image_note(PAST, observe)
     time.sleep(47)  # allow the old stable snapshot cadence before the next durable change
     stage(d/"live.png"); refresh_picker_library(); image_note(LIVE, observe)

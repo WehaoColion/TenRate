@@ -1,10 +1,20 @@
 """Recognize only the CI fixture's typed, synthetic Photo Picker tiles (Android 16)."""
+import hashlib
 import re
 import struct
 
 PACKAGES = frozenset(("com.android.photopicker", "com.google.android.photopicker"))
 RGB = ((198, 39, 42), (28, 82, 174))
 FOUND = ("thumbnail-found", "color-thumbnail-found")
+# API 36 Google Photo Picker in the clean, pinned Pixel 6 image. The
+# thumbnails are rendered darker than the source files. Two isolated
+# fixtures (52971304367, 52970432719) recorded the 25-sample digests.
+# Keep raw RGB matching everywhere. This second exact representation
+# still requires a single eligible cell, focus and the exact source URI bytes.
+GOOGLE_36_THUMBNAIL = (
+    "5018d0006405375646c667e52dd9918a26f27bb6f91d9d4dae0082c29e0ded29",
+    "95885ee3fa6255b56a41a02a2c892bc99c9c3213d4f3b559d7aab8c4af3129d2",
+)
 
 
 def package(nodes):
@@ -62,8 +72,11 @@ def color_tiles(nodes, raw, p, idx):
             continue
         # Central 60% sampled at 25 separated points; checker overlays and
         # clipped cells cannot turn a missing witness into an arbitrary tap.
-        if all(bytes(buf[off:off+3]) == rgb for j in (2, 3, 5, 7, 8) for i in (2, 3, 5, 7, 8)
-               for off in [4*((b+dy*j//10)*w+a+dx*i//10)]):
+        samples = b"".join(bytes(buf[off:off+3]) for j in (2, 3, 5, 7, 8) for i in (2, 3, 5, 7, 8)
+                           for off in [4*((b+dy*j//10)*w+a+dx*i//10)])
+        if (samples == rgb*25 or
+            (p=="com.google.android.photopicker" and (w,h)==(1080,2400) and dx>=w*.20
+             and hashlib.sha256(samples).hexdigest()==GOOGLE_36_THUMBNAIL[idx])):
             matches[(a,b,c,d)] = n
     return list(matches.values())
 
@@ -100,7 +113,6 @@ def diagnostic_counts(nodes, raw, p, idx):
 
     square = set()
     exact_max = near_max = 0
-    reports = []
     for n in nodes:
         if (n.get("package") != p or n.get("class") != "android.view.View" or
                 n.get("enabled") != "true" or n.get("clickable") != "true" or n.get("resource-id")):
@@ -115,30 +127,10 @@ def diagnostic_counts(nodes, raw, p, idx):
         square.add((a,b,c,d))
     for a,b,c,d in square:
         dx,dy=c-a,d-b
-        if dx>=w*.20:
-            # Unscored, old-release laboratory only. No exported labels,
-            # coordinates, pixel values or images. Quantify a uniform tint
-            # on an already scoped synthetic red/blue thumbnail.
-            import hashlib
-            key=0 if idx==0 else 2
-            points=[bytes(pixels[k:k+3]) for j in (2,3,5,7,8) for i in (2,3,5,7,8)
-                    for k in (4*((b+dy*j//10)*w+a+dx*i//10),)]
-            pure=sum(v[key] > max(v[(key+1)%3],v[(key+2)%3])*1.55 and v[key]>60 for v in points)
-            if pure==25:
-                match={}
-                for factor in range(128,256):
-                    for how in ('nearest','truncate','up'):
-                        fun={'nearest':127,'truncate':0,'up':254}[how]
-                        test=bytes((c*factor+fun)//255 for c in expected)
-                        if all(t==test for t in points):
-                            match.setdefault(how,[]).append(factor)
-                reports.append({'count':pure,'distinct':len(set(points)),
-                    'direct_alpha_models':match,
-                    'fixture_sample_digest':hashlib.sha256(b''.join(points)).hexdigest()})
         counts=[matches(a+dx*i//10,b+dy*j//10) for j in (2,3,5,7,8) for i in (2,3,5,7,8)]
         exact_max=max(exact_max,sum(x for x,_ in counts))
         near_max=max(near_max,sum(x for _,x in counts))
-    return {"fixture_models":reports, "untagged_eligible_cells":len(square), "grid_exact_matches":grid_exact,
+    return {"untagged_eligible_cells":len(square), "grid_exact_matches":grid_exact,
             "large_cells":sum(1 for a,b,c,d in square if c-a>=w*.2),
             "red_dominant":grid_red, "blue_dominant":grid_blue, "alternate":grid_alternate,
             "grid_near_matches":grid_near, "cell_exact_max_of_25":exact_max,

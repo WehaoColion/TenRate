@@ -8,7 +8,8 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: 38655baac5b2baa9c128f520f0aca6ae4eca07a4
+  SOURCE_SHA: 7ad28c72cc568e3a261a26bc1b95222af6d37413
+  SOURCE_TREE: 97da182ea0a8b3952df0b6dc97437f9dc16ecfea
 
 jobs:
   verify-probes:
@@ -18,6 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          path: driver
+          sparse-checkout: tools
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -28,9 +31,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C candidate rev-parse HEAD)" = "$SOURCE_SHA"
-          for path in app native gradle; do
-            test "$(git rev-parse HEAD:$path)" = "$(git -C candidate rev-parse HEAD:$path)"
-          done
+          test "$(git -C candidate show -s --format=%T HEAD)" = "$SOURCE_TREE"
+          test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
+          cp driver/tools/android_{document_ime_snapshot,document_typing_probe,editor_viewport,input_burst,knowledge_save_probe,sticky_integrity}.rs candidate/tools/
+          cd candidate
           for probe in android_knowledge_save_probe android_document_typing_probe android_clean_launcher; do
             rustc --edition=2021 -D warnings "tools/$probe.rs" -o "$RUNNER_TEMP/$probe"
           done
@@ -45,6 +49,10 @@ jobs:
         with:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
+      - name: Verify the complete, pinned Android checkout
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -cne $env:SOURCE_SHA -or (git show -s --format=%T HEAD) -cne $env:SOURCE_TREE) { throw 'Unexpected source' }
       - name: Prepare Rust
         shell: pwsh
         run: |

@@ -88,7 +88,7 @@ class Observer:
         if failure:self.failure_started=True
         ui.guard()
         ph={ui.PAST:"historical",ui.LIVE:"live","fixture":"fixture"}[phase]
-        assert event in (*ui.witness.FOUND,"diagnostic-only","thumbnail-failure","failure") or (ph=="fixture" and specific)
+        assert event in (*ui.witness.FOUND,"thumbnail-failure","failure") or (ph=="fixture" and specific)
         stem=ph+"-"+event
         report={"phase":ph,"event":event,"api":ui.sh("getprop","ro.build.version.sdk"),
                 "old_sha256":ui.OLD,"source":os.environ["GITHUB_SHA"],
@@ -115,7 +115,7 @@ class Observer:
                     pixel_frame=binary_adb("exec-out","screencap")
                     info["visible_witness_color_tiles"]=len(ui.witness.color_tiles(
                         nodes,pixel_frame,pkg,int(ph=="live")))
-                    if failure or event=="diagnostic-only":
+                    if failure:
                         # Structural evidence only; this is not an acceptance fallback.
                         info["witness_pixel_counts"]=ui.witness.diagnostic_counts(
                             nodes,pixel_frame,pkg,int(ph=="live"))
@@ -133,10 +133,6 @@ class Observer:
                            (event=="color-thumbnail-found" and report["hierarchy"].get("visible_witness_color_tiles")==1)) and
                            len(index)==1 and index[0].get("matches_expected") is True and index[0].get("mime")=="image/png")
         (self.out/(stem+".json")).write_text(json.dumps(report,sort_keys=True,indent=2)+"\n")
-        if event=="diagnostic-only":
-            if ph not in ("historical","live") or not g or len(index)!=1 or not index[0].get("matches_expected"):
-                raise RuntimeError("incomplete synthetic input evidence")
-            print("old_v5_observed_fixture="+ph+" "+json.dumps(report["hierarchy"]["witness_pixel_counts"],sort_keys=True),flush=True)
         if failure:print("old_v5_first_failure_receipt="+json.dumps(report,sort_keys=True,separators=(",",":")),flush=True)
 
 def main():
@@ -153,10 +149,6 @@ def main():
     if any((d/(n+".png")).read_bytes()!=ui.png(i) for i,n in enumerate(("historical","live"))):
         raise ValueError("old-only preflight inputs must be the two exact generated samples")
     observer=Observer(d,raw,out)
-    if not scored and os.environ.get("SAMPLE_ONLY"):
-        ui.seed(d,observer,os.environ["SAMPLE_ONLY"])
-        print("Unscored: observed one synthetic photo on the old app. No selection or upgrade.")
-        return
     try:
         # In the scored run observe only a failure, never insert capture latency in
         # the actions or evidence for a passing seed.

@@ -114,6 +114,20 @@ class PickerWitnessTests(unittest.TestCase):
             result=ui.wait_photo(phase,1.5)
         if result[1]=="color-thumbnail-found":self.assertEqual(rows.call_args.args[0],hashlib.sha256(ui.png(idx)).hexdigest())
         return result
+    def test_picker_shading_still_requires_the_exact_current_generation(self):
+        width,height=1080,2400
+        box=(60,800,420,1160)
+        tile=node(box=box)
+        for idx,shade in enumerate(((158,31,34),(22,65,138))):
+            frame=bytearray(struct.pack("<IIII",width,height,1,0)+bytes(width*height*4))
+            for y in range(box[1],box[3]):
+                at=16+4*(y*width+box[0])
+                frame[at:at+360*4]=bytes((*shade,255))*360
+            self.assertEqual(w.color_tiles(tabs()+[tile],frame,P,idx),[tile])
+            self.assertEqual(w.color_tiles(tabs()+[tile],frame,P,1-idx),[])
+            frame[16+4*(980*width+240)]^=1
+            self.assertEqual(w.color_tiles(tabs()+[tile],frame,P,idx),[])
+
     def test_both_generations_with_exact_uri_and_focus(self):
         for i,phase in enumerate((ui.PAST,ui.LIVE)):
             tile=node()

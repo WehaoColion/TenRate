@@ -15,7 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         api: [36]
-        photo: [historical]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,8 +44,25 @@ jobs:
           test -e /dev/kvm
           bash tools/install_android_storage_test_image.sh '${{ matrix.api }}'
           python3 -m unittest discover -s tools -p 'test_stable_v5*.py'
+          # A label can change. Confusing generations must fail the domain case.
+          python3 -B - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "tools")
+          import stable_v5_picker_witness as w
+          import test_stable_v5_picker_witness as spec
+          original=Path(w.__file__).read_text()
+          for old,new,failures in (("color-thumbnail-found","alternate-label",0),
+                                   ("==GOOGLE_36_THUMBNAIL[idx]"," in GOOGLE_36_THUMBNAIL",1)):
+              candidate=original.replace(old,new)
+              assert candidate!=original
+              exec(compile(candidate,w.__file__,"exec"),vars(w))
+              result=spec.PickerWitnessTests("test_picker_shading_still_requires_the_exact_current_generation").run()
+              assert result.testsRun==1 and len(result.failures)==failures and not result.errors, result
+              print("Picker generation check, expected failures:", failures)
+          PY
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
-      - name: Check historical sample metadata in isolation without selecting it
+      - name: Check both original media digests and exact Google picker thumbnails
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
@@ -58,12 +74,12 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: |
             timeout 520 ./preinstall_check
-            SAMPLE_ONLY='${{ matrix.photo }}' bash tools/stable_v5_preflight_ci.sh '${{ matrix.api }}'
+            bash tools/stable_v5_preflight_ci.sh '${{ matrix.api }}'
       - name: Keep synthetic structural receipts only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: old-ui-diag-${{ matrix.photo }}-${{ matrix.api }}-${{ github.sha }}-${{ github.run_attempt }}
+          name: old-ui-diag-${{ matrix.api }}-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/old-ui-receipts/*.json
           if-no-files-found: warn
           retention-days: 3
@@ -71,7 +87,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: preinstall-${{ matrix.photo }}-api${{ matrix.api }}-${{ github.run_attempt }}
+          name: preinstall-api${{ matrix.api }}-${{ github.run_attempt }}
           path: preinstall/
           if-no-files-found: ignore
           retention-days: 3
