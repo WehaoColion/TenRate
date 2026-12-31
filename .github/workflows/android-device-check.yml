@@ -9,9 +9,11 @@ permissions:
   actions: read
 
 env:
-  SOURCE_SHA: 38655baac5b2baa9c128f520f0aca6ae4eca07a4
-  SOURCE_RUN: '52962252975'
-  APK_SHA256: 0b5761ab609b97d566395985770fd15625a7c09e6976d5acd4b5de20c24256df
+  SOURCE_SHA: 7ad28c72cc568e3a261a26bc1b95222af6d37413
+  SOURCE_TREE: 97da182ea0a8b3952df0b6dc97437f9dc16ecfea
+  SOURCE_RUN: '52971914578'
+  PRIOR_SHA256: c4739414118ec73edef6360055de50cedef261066bc75a3c06367511e14739b9
+  APK_SHA256: 94a1980e820965e451b645c103d4fa00a58a35ee81b2620e38b922926be795ff
 
 jobs:
   comparison:
@@ -22,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [income, income_limit]
+        scenario: [nav, sticky_lines, rewrite, viewport, document_typing, sticky, move, income_limit, upgrade, spaces]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -31,6 +33,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
+          sparse-checkout: tools
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_SHA }}
@@ -43,12 +46,19 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C signed-source rev-parse HEAD)" = "$SOURCE_SHA"
-          for path in app native gradle; do test "$(git rev-parse HEAD:$path)" = "$(git -C signed-source rev-parse HEAD:$path)"; done
+          test "$(git -C signed-source show -s --format=%T HEAD)" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C signed-source status --porcelain -- app native)" = ""
           version=$(awk '/^        versionName /{gsub(/\047/,"",$2);print $2}' signed-source/app/build.gradle)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source.json"
           jq -e --arg sha "$SOURCE_SHA" --arg version "$version" '.head_sha==$sha and .conclusion=="success" and .name==("Android build only "+$version) and .path==".github/workflows/android-build-only.yml"' "$RUNNER_TEMP/source.json"
           gh run download "$SOURCE_RUN" --name tenrate-signed-apk --dir signed
+          if [[ $CASE = upgrade ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/52312083431" --jq '.head_sha+" "+.conclusion' | grep -Fx '8f664e58d26a3068d6278475bcb882d9b44370f9 success'
+            gh run download 52312083431 --name tenrate-signed-apk --dir prior
+            echo "$PRIOR_SHA256  prior/tenfold_v3.0.3.148.apk" | sha256sum --check
+          fi
           cd signed
           apk=tenfold_v$version.apk
           test "$(find . -name '*.apk' | wc -l)" -eq 1
@@ -62,12 +72,14 @@ jobs:
           set -euo pipefail
           case "$CASE" in
             title_limit|burst_knowledge|burst_sticky|viewport|audit_knowledge|audit_sticky|nav) driver=document_typing ;;
-            sticky|move|spaces|untitled|upgrade|folder_title|sticky_title|income|income_limit) driver=knowledge_save ;;
+            sticky|move|spaces|untitled|upgrade|folder_title|sticky_title|income|income_limit|sticky_lines|rewrite) driver=knowledge_save ;;
             *) driver=$CASE ;;
           esac
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
           rustc --edition=2021 -D warnings tools/android_settings_scroll_control.rs -o settings_control
-          cp tools/android_{document_typing_probe,editor_viewport,input_burst,document_ime_snapshot,knowledge_save_probe,sticky_integrity}.rs signed-source/tools/
+          if [[ $CASE != document_typing && $CASE != sticky && $CASE != move ]]; then
+            cp tools/android_{document_typing_probe,editor_viewport,input_burst,knowledge_save_probe,sticky_integrity,rewrite_race}.rs signed-source/tools/
+          fi
           if [[ $CASE = nav ]]; then
             rustc --edition=2021 -D warnings --test signed-source/tools/android_document_typing_probe.rs -o input_tests
             ./input_tests android_document_ime_snapshot::tests
@@ -84,16 +96,31 @@ jobs:
           set -euo pipefail
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
           timeout 520 ./preinstall_check
-          adb install -r signed/tenfold_v*.apk
+          export TARGET_APK="$GITHUB_WORKSPACE/signed/tenfold_v$EXPECTED_KNOWLEDGE_MOVE_VERSION.apk"
+          if [[ $CASE = upgrade ]]; then
+            adb install prior/tenfold_v3.0.3.148.apk
+          else
+            adb install -r "$TARGET_APK"
+          fi
           mkdir -p evidence
+          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
+          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          expected="$APK_SHA256"
+          if [[ $CASE = upgrade ]]; then expected="$PRIOR_SHA256"; fi
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual" | tee evidence/installed.sha256
           adb shell dumpsys package com.ofairyo.gridtimer | grep -E 'versionName=|versionCode=' | tee evidence/package.txt
-          grep -F "versionName=$EXPECTED_KNOWLEDGE_MOVE_VERSION" evidence/package.txt
+          if [[ $CASE = upgrade ]]; then grep -F 'versionName=3.0.3.148' evidence/package.txt; else grep -F "versionName=$EXPECTED_KNOWLEDGE_MOVE_VERSION" evidence/package.txt; fi
           if [[ "$CASE" != locale ]]; then
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --user 0 --locales zh-CN
           fi
           trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I InputDispatcher:I > evidence/runtime.log || true' EXIT
           case "$CASE" in
             title_limit) ./probe evidence --title-limit ;;
+            rewrite) ./probe evidence --rewrite-race ;;
+            sticky_lines) ./probe evidence --sticky-lines ;;
             income) ./probe evidence --income ;;
             income_limit) ./probe evidence --income-limit ;;
             folder_title) ./probe evidence --folder-title ;;
