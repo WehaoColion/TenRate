@@ -2749,8 +2749,13 @@ internal fun KnowledgeHierarchyActionDialog(request: KnowledgeHierarchyRequest, 
         "move" -> "移动到"; "to_folder" -> "转为文件夹"; else -> "转为页面"
     }) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (naming) OutlinedTextField(value = title, onValueChange = { title = boundedKnowledgeTitle(title, it) }, singleLine = true,
-                enabled = !busy, label = { Text("名称") }, modifier = Modifier.fillMaxWidth())
+            if (naming) {
+                val input = rememberKnowledgeTitleField(title) { if (!busy) title = it }
+                OutlinedTextField(value = input.value, onValueChange = input::edit, singleLine = true,
+                    enabled = !busy, label = { Text("名称") },
+                    modifier = if (busy) Modifier.fillMaxWidth() else Modifier.fillMaxWidth()
+                        .titleEditingKeys(true, { input.value }, input::edit))
+            }
             if (moving) {
                 OutlinedTextField(value = query, onValueChange = { query = it.take(120) }, singleLine = true,
                     enabled = !busy, label = { Text("查找位置") }, modifier = Modifier.fillMaxWidth())

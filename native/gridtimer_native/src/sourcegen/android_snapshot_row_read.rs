@@ -243,13 +243,17 @@ private fun android.database.sqlite.SQLiteDatabase.querySnapshotRows(
 // through CursorWindow. The table selects storage, not envelope provenance.
 internal fun readFrozenSnapshotText(
     database: android.database.sqlite.SQLiteDatabase, table: String, rowId: Long
-): String {
+): String = readFrozenSnapshotBytes(database, table, rowId).toString(Charsets.UTF_8)
+
+internal fun readFrozenSnapshotBytes(
+    database: android.database.sqlite.SQLiteDatabase, table: String, rowId: Long
+): ByteArray {
     check(database.isReadOnly)
     require(table == "current_snapshot" || table == "snapshot_history" || table == "snapshot_quarantine")
     return database.querySnapshotRows(table, arrayOf("app_data_json"), "rowid = ?",
         arrayOf(rowId.toString()), null, null, null, "1", readOnlyCursor = true).use { cursor ->
         check(cursor.moveToFirst()) { "Frozen snapshot row is missing." }
-        checkNotNull(cursor.getString(0)) { "Frozen snapshot payload is missing." }
+        checkNotNull(cursor.getBlob(0)) { "Frozen snapshot payload is missing." }
     }
 }
 

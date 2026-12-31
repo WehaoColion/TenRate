@@ -15023,6 +15023,21 @@ internal object SnapshotStorageDigests {
     fun payloadBytes(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
 
+    fun verifyQuarantinedBytes(sourceTable: String, sourceRowId: String, workspaceKey: String,
+        schemaVersion: Int, revision: Long, itemCount: Int, bytes: ByteArray, timestamp: Long,
+        observedDigest: String, recordedEnvelope: String) {
+        check(payloadBytes(bytes).equals(observedDigest, ignoreCase = true)) {
+            "Database backup contains an invalid quarantined snapshot digest."
+        }
+        if (recordedEnvelope.isNotBlank()) {
+            val actual = envelopeBytes(sourceTable, sourceRowId, workspaceKey, schemaVersion, revision,
+                itemCount, bytes, timestamp)
+            check(actual.equals(recordedEnvelope, ignoreCase = true)) {
+                "Database backup contains invalid quarantined envelope evidence."
+            }
+        }
+    }
+
     // A real U+FFFD round-trips. Only ask the pinned cursor for bytes when
     // decoding could have substituted a replacement for malformed input.
     inline fun lossySource(text: String, read: () -> ByteArray): ByteArray? {
@@ -16024,25 +16039,11 @@ internal class AppStateDatabase(context: Context) :
                     val raw = cursor.getBlob(6) ?: error("Backup contains an empty quarantined snapshot.")
                     val observed = cursor.getString(7)
                         ?: error("Backup contains an empty observed quarantine digest.")
-                    check(SnapshotStorageDigests.payloadBytes(raw).equals(observed, ignoreCase = true)) {
-                        "Database backup contains an invalid quarantined snapshot digest."
-                    }
-                    val observedEnvelope = cursor.getString(8).orEmpty()
-                    if (observedEnvelope.isNotBlank()) {
-                        val recomputedEnvelope = SnapshotStorageDigests.envelopeBytes(
-                            sourceTable = cursor.getString(0),
-                            sourceRowId = cursor.getString(1),
-                            workspaceKey = cursor.getString(2),
-                            schemaVersion = cursor.getInt(3),
-                            revision = cursor.getLong(4),
-                            itemCount = cursor.getInt(5),
-                            appDataJson = raw,
-                            timestamp = cursor.getLong(9)
-                        )
-                        check(recomputedEnvelope.equals(observedEnvelope, ignoreCase = true)) {
-                            "Database backup contains invalid quarantined envelope evidence."
-                        }
-                    }
+                    SnapshotStorageDigests.verifyQuarantinedBytes(
+                        cursor.getString(0), cursor.getString(1), cursor.getString(2),
+                        cursor.getInt(3), cursor.getLong(4), cursor.getInt(5), raw, cursor.getLong(9),
+                        observed, cursor.getString(8).orEmpty()
+                    )
                 }
             }
         } finally {
@@ -26732,6 +26733,8 @@ import com.ofairyo.gridtimer.data.APP_DATA_SCHEMA_VERSION
 import com.ofairyo.gridtimer.data.AppStateDatabase
 import com.ofairyo.gridtimer.data.AtomicFileStore
 import com.ofairyo.gridtimer.data.readFrozenSnapshotText
+import com.ofairyo.gridtimer.data.readFrozenSnapshotBytes
+import com.ofairyo.gridtimer.data.SnapshotStorageDigests
 import com.ofairyo.gridtimer.data.NoteMediaStore
 import com.ofairyo.gridtimer.data.PreparedDataExport
 import com.ofairyo.gridtimer.data.TimerSession
@@ -27256,10 +27259,25 @@ object DiagnosticsExporter {
                             snapshotSource.startsWith("sqlite-quarantine:") -> "snapshot_quarantine"
                             else -> error("Unexpected frozen snapshot source.")
                         }
-                        val raw = com.ofairyo.gridtimer.data.SnapshotPayload.decode(
-                            readFrozenSnapshotText(database, payloadTable, cursor.getLong(4))
-                        )
+                        val saved = readFrozenSnapshotText(database, payloadTable, cursor.getLong(4))
+                        val original = SnapshotStorageDigests.lossySource(saved) {
+                            readFrozenSnapshotBytes(database, payloadTable, cursor.getLong(4))
+                        }
                         val expectedDigest = cursor.getString(5)
+                        if (original != null) {
+                            // Keep the bytes inside the verified SQLite archive. Decoding a
+                            // damaged row must never select or omit a file for the user.
+                            check(payloadTable == "snapshot_quarantine") { "Invalid UTF-8 outside quarantine." }
+                            SnapshotStorageDigests.verifyQuarantinedBytes(
+                                cursor.getString(6), cursor.getString(7), workspaceKey, schemaVersion,
+                                snapshotRevision, cursor.getInt(8), original, cursor.getLong(9),
+                                expectedDigest, cursor.getString(10).orEmpty()
+                            )
+                            conservativeWorkspaceKeys += workspaceKey
+                            conservativeAllWorkspaces = true
+                            continue
+                        }
+                        val raw = com.ofairyo.gridtimer.data.SnapshotPayload.decode(saved)
                         check(sha256(raw.toByteArray(Charsets.UTF_8)).equals(expectedDigest, ignoreCase = true)) {
                             "Frozen database snapshot digest mismatch"
                         }
@@ -27432,6 +27450,9 @@ object DiagnosticsExporter {
                     "Active workspace has neither a current snapshot nor quarantined current evidence."
                 }
                 val raw = readFrozenSnapshotText(database, "snapshot_quarantine", cursor.getLong(3))
+                check(SnapshotStorageDigests.lossySource(raw) {
+                    readFrozenSnapshotBytes(database, "snapshot_quarantine", cursor.getLong(3))
+                } == null) { "Cannot promote a damaged snapshot to the active workspace." }
                 val observedDigest = cursor.getString(4)
                 check(sha256(raw.toByteArray(Charsets.UTF_8)).equals(observedDigest, ignoreCase = true)) {
                     "Quarantined active workspace snapshot digest mismatch."
@@ -46928,6 +46949,41 @@ internal fun boundedKnowledgeTitle(previous: String, incoming: String): String {
     return boundedPlainField(previous, single, 120)
 }
 
+// Keep a pending caret until the owner has recomposed. Selection changes
+// never submit an edit. An external undo replaces the projection only when
+// there was no newer keystroke after that composition.
+internal class KnowledgeTitleField(initial: String, private val emit: (String) -> Unit) {
+    var value by mutableStateOf(TextFieldValue(initial))
+        private set
+
+    fun sync(previous: TextFieldValue, text: String) {
+        if (value == previous && value.text != text) value = TextFieldValue(text, TextRange(text.length))
+    }
+
+    fun edit(incoming: TextFieldValue) {
+        val before = value
+        val limited = boundedKnowledgeTitle(before.text, incoming.text)
+        value = when {
+            limited == incoming.text -> incoming
+            limited == before.text -> before.copy(composition = null)
+            else -> {
+                val normalized = incoming.text.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
+                boundedFieldEdit(before, incoming.copy(text = normalized, composition = null), 120)
+            }
+        }
+        if (before.text != value.text) emit(value.text)
+    }
+}
+
+@Composable
+internal fun rememberKnowledgeTitleField(text: String, emit: (String) -> Unit): KnowledgeTitleField {
+    val latestEmit by rememberUpdatedState(emit)
+    val input = remember { KnowledgeTitleField(text) { latestEmit(it) } }
+    val previous = input.value
+    if (previous.text != text) androidx.compose.runtime.SideEffect { input.sync(previous, text) }
+    return input
+}
+
 @Composable
 private fun DocumentCanvasTitleField(
     value: String,
@@ -46936,6 +46992,7 @@ private fun DocumentCanvasTitleField(
     onNext: () -> Unit,
     onValueChange: (String) -> Unit
 ) {
+    val input = rememberKnowledgeTitleField(value, onValueChange)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -46943,11 +47000,12 @@ private fun DocumentCanvasTitleField(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
+            value = input.value,
+            onValueChange = input::edit,
             modifier = Modifier
                 .fillMaxWidth()
-                .focusRequester(focusRequester),
+                .focusRequester(focusRequester)
+                .titleEditingKeys(true, { input.value }, input::edit),
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(onNext = { onNext() }),
@@ -56100,18 +56158,49 @@ private const val SMARTISAN_NOTE_EDIT_HISTORY_LIMIT = 60
 // A virtual Ctrl+A and its first replacement may arrive before the next
 // recomposition. Keep the range and all subsequent characters on one value.
 // Physical keyboards, a composing IME and other shortcuts retain their route.
-internal fun directStickyTitleEdit(
+internal fun directTitleEdit(
     live: TextFieldValue, source: Int, virtual: Boolean, soft: Boolean,
-    plain: Boolean, shifted: Boolean, ctrlOnly: Boolean, keyCode: Int, value: Int
+    plain: Boolean, shifted: Boolean, ctrlOnly: Boolean, keyCode: Int, value: Int,
+    singleLine: Boolean = false
 ): TextFieldValue? {
     if (!virtual || soft || live.composition != null || keyCode == android.view.KeyEvent.KEYCODE_ENTER) return null
+    val keyboard = android.view.InputDevice.SOURCE_KEYBOARD
+    if (source != android.view.InputDevice.SOURCE_UNKNOWN && (source and keyboard) != keyboard) return null
+    if (singleLine && plain && !shifted && !ctrlOnly) {
+        when (keyCode) {
+            android.view.KeyEvent.KEYCODE_MOVE_HOME -> return live.copy(selection = TextRange(0))
+            android.view.KeyEvent.KEYCODE_MOVE_END -> return live.copy(selection = TextRange(live.text.length))
+        }
+    }
     if (ctrlOnly) {
-        val keyboard = android.view.InputDevice.SOURCE_KEYBOARD
-        if (keyCode != android.view.KeyEvent.KEYCODE_A ||
-            (source != android.view.InputDevice.SOURCE_UNKNOWN && (source and keyboard) != keyboard)) return null
+        if (keyCode != android.view.KeyEvent.KEYCODE_A) return null
         return live.copy(selection = TextRange(0, live.text.length))
     }
     return directDocumentEdit(live, source, virtual, soft, plain, shifted, keyCode, value)
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+internal fun Modifier.titleEditingKeys(
+    singleLine: Boolean,
+    current: () -> TextFieldValue,
+    accept: (TextFieldValue) -> Unit
+): Modifier = onPreInterceptKeyBeforeSoftKeyboard { event ->
+    val key = event.nativeKeyEvent
+    if (key.isCanceled || key.action != android.view.KeyEvent.ACTION_DOWN) {
+        false
+    } else {
+        val next = directTitleEdit(
+            current(), key.source,
+            key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+            key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0,
+            key.hasNoModifiers(),
+            key.hasModifiers(android.view.KeyEvent.META_SHIFT_ON),
+            key.hasModifiers(android.view.KeyEvent.META_CTRL_ON),
+            key.keyCode, key.unicodeChar, singleLine
+        )
+        if (next != null) accept(next)
+        next != null
+    }
 }
 
 // BasicTextField compares processor results with its last composed value.
@@ -57681,24 +57770,7 @@ internal fun SmartisanNoteEditorContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .bringIntoViewRequester(editorTitleBringIntoViewRequester)
-                                .onPreInterceptKeyBeforeSoftKeyboard { event ->
-                                    val key = event.nativeKeyEvent
-                                    if (key.isCanceled || key.action != android.view.KeyEvent.ACTION_DOWN) {
-                                        false
-                                    } else {
-                                        val next = directStickyTitleEdit(
-                                            titleTextState.value, key.source,
-                                            key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
-                                            key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0,
-                                            key.hasNoModifiers(),
-                                            key.hasModifiers(android.view.KeyEvent.META_SHIFT_ON),
-                                            key.hasModifiers(android.view.KeyEvent.META_CTRL_ON),
-                                            key.keyCode, key.unicodeChar
-                                        )
-                                        if (next != null) acceptTitleEdit(next)
-                                        next != null
-                                    }
-                                }
+                                .titleEditingKeys(false, { titleTextState.value }, ::acceptTitleEdit)
                                 .onFocusChanged {
                                     titleFieldFocused = it.isFocused
                                     if (it.isFocused) {

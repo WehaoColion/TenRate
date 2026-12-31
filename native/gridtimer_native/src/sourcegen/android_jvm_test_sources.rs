@@ -322,6 +322,54 @@ class SnapshotStorageDigestTest {
 }
 
 class TenfoldEditingTest {
+    @Test fun archiveRequiresTheExactPayloadAndItsOriginalRowIdentity() {
+        val verifier = com.ofairyo.gridtimer.data.SnapshotStorageDigests
+        val raw = "原文".toByteArray(Charsets.UTF_8) + byteArrayOf(0xc0.toByte(), 0xaf.toByte())
+        val digest = "22045650bd136bfab4ee5d3618d84f2848ce6cfcc330897be9a34dbb9c600976"
+        val envelope = "79672c434abc8119ce626bef8a65f4235c6fe14c14ed1f18be9961df43c3e05a"
+        fun valid(bytes: ByteArray = raw, id: String = "43", owner: String = "guest",
+            hash: String = digest, binding: String = envelope) = try {
+            verifier.verifyQuarantinedBytes("snapshot_history", id, owner, 15, 42, 1, bytes, 99, hash, binding)
+            true
+        } catch (_: IllegalStateException) { false }
+        assertTrue(valid())
+        assertTrue(valid(binding = ""))
+        assertFalse(valid(id = "44"))
+        assertFalse(valid(owner = "inactive"))
+        assertFalse(valid(hash = "0".repeat(64)))
+        assertFalse(valid(binding = envelope.drop(1)))
+        assertFalse(valid(bytes = raw.toString(Charsets.UTF_8).toByteArray(Charsets.UTF_8), binding = ""))
+    }
+
+    @Test fun homeThenInputPreservesTheOriginalSuffixAndOnlyCommitsOneEdit() {
+        val old = "6025917438".repeat(11) + "987654321"
+        for (source in listOf(android.view.InputDevice.SOURCE_KEYBOARD, android.view.InputDevice.SOURCE_UNKNOWN)) {
+            val commits = mutableListOf<String>()
+            val input = KnowledgeTitleField(old) { commits += it }
+            input.edit(input.value.copy(selection = TextRange(old.length)))
+            val end = input.value
+            fun press(code: Int, char: Int = 0, single: Boolean = true, plain: Boolean = true) =
+                directTitleEdit(input.value, source, true, false, plain, false, false, code, char, single)
+            assertNull(press(android.view.KeyEvent.KEYCODE_MOVE_HOME, single = false))
+            assertNull(press(android.view.KeyEvent.KEYCODE_MOVE_HOME, plain = false))
+            val home = press(android.view.KeyEvent.KEYCODE_MOVE_HOME)
+            assertEquals(TextRange(0), home?.selection)
+            input.edit(requireNotNull(home))
+            assertTrue(commits.isEmpty())
+            input.edit(requireNotNull(press(android.view.KeyEvent.KEYCODE_4, '4'.code)))
+            input.edit(requireNotNull(press(android.view.KeyEvent.KEYCODE_5, '5'.code)))
+            input.sync(end, "stale")
+            assertEquals(listOf("4$old"), commits)
+            assertEquals("4$old", input.value.text)
+            assertEquals(TextRange(1), input.value.selection)
+            input.edit(requireNotNull(press(android.view.KeyEvent.KEYCODE_MOVE_END)))
+            assertEquals(TextRange(120), input.value.selection)
+            input.sync(input.value, old)
+            assertEquals(end, input.value)
+            assertEquals(1, commits.size)
+        }
+    }
+
     @Test fun quarantinedBytesDistinguishLiteralReplacementFromInvalidEncoding() {
         val verifier = com.ofairyo.gridtimer.data.SnapshotStorageDigests
         assertNull(verifier.lossySource("正文🙂") { error("ordinary text must not require a second read") })
@@ -342,17 +390,17 @@ class TenfoldEditingTest {
         val initial = TextFieldValue("62490713", TextRange(8))
         fun select(field: TextFieldValue = initial, source: Int = android.view.InputDevice.SOURCE_KEYBOARD,
             virtual: Boolean = true, soft: Boolean = false, key: Int = android.view.KeyEvent.KEYCODE_A) =
-            directStickyTitleEdit(field, source, virtual, soft, false, false, true, key, 0)
+            directTitleEdit(field, source, virtual, soft, false, false, true, key, 0)
         for (source in listOf(android.view.InputDevice.SOURCE_KEYBOARD, android.view.InputDevice.SOURCE_UNKNOWN)) {
             var live = requireNotNull(select(source = source))
             assertEquals(TextRange(0, initial.text.length), live.selection)
             for (digit in input) {
-                live = requireNotNull(directStickyTitleEdit(live, source, true, false, true, false,
+                live = requireNotNull(directTitleEdit(live, source, true, false, true, false,
                     false, android.view.KeyEvent.KEYCODE_0 + (digit - '0'), digit.code))
             }
             assertEquals(input, live.text)
             assertEquals(TextRange(input.length), live.selection)
-            val extended = directStickyTitleEdit(live.copy(selection = TextRange(0)), source,
+            val extended = directTitleEdit(live.copy(selection = TextRange(0)), source,
                 true, false, true, false, false, android.view.KeyEvent.KEYCODE_1, '1'.code)
             assertEquals("1" + input, extended?.text)
         }
@@ -361,7 +409,7 @@ class TenfoldEditingTest {
         assertNull(select(key = android.view.KeyEvent.KEYCODE_C))
         assertNull(select(source = android.view.InputDevice.SOURCE_DPAD))
         assertNull(select(initial.copy(composition = TextRange(1, 3))))
-        assertNull(directStickyTitleEdit(initial, android.view.InputDevice.SOURCE_KEYBOARD, true,
+        assertNull(directTitleEdit(initial, android.view.InputDevice.SOURCE_KEYBOARD, true,
             false, true, false, false, android.view.KeyEvent.KEYCODE_ENTER, 10))
     }
 
