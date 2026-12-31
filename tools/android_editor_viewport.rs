@@ -193,19 +193,42 @@ fn start(root:&Path, is_knowledge:bool, title:&str)->Check<()>{
     Ok(())
 }
 
+// input text gives the entire batch one timestamp. A busy virtual display
+// can age out its last keys in InputDispatcher before they reach the app.
+// Keep the same virtual keyboard, number of presses, order, and batch sizes.
+// Android's keyevent command timestamps each down/up pair as it is sent.
+// Never pause, replay a key, inject into SQLite or repair the resulting text.
+fn send_fresh_keys(batch: &str) -> Check<()> {
+    if batch.is_empty() || batch.len() > 96 { return Err("Unexpected key batch length".into()); }
+    let mut args = String::from("input keyboard keyevent");
+    for b in batch.bytes() {
+        match b {
+            b'0'..=b'9' => args.push_str(&format!(" KEYCODE_{}", b as char)),
+            b' ' => args.push_str(" KEYCODE_SPACE"),
+            _ => return Err("Only numeric fixture keys and literal spaces are allowed".into()),
+        }
+    }
+    command(&["shell",&args])?;
+    Ok(())
+}
+
 fn scenario(root:&Path, is_knowledge:bool)->Check<String>{
     let title=if is_knowledge {"8093710450"} else {"8093710451"};
     start(root,is_knowledge,title)?;
     let payload=words();
     let mut first=true;
     for group in payload.split(' ').collect::<Vec<_>>().chunks(12) {
-        let text=format!("{}{}",if first {""}else{"%s"},group.join("%s"));
-        command(&["shell","input","text",&text])?; first=false;
+        let text=format!("{}{}",if first {""}else{" "},group.join(" "));
+        send_fresh_keys(&text)?;
+        first=false;
     }
     let prefix=if is_knowledge {"# 8314719"}else{"8314719"};
     let expected=if is_knowledge {format!("# {payload}")}else{payload};
     let (initial,_)=field(root,"01_authored",prefix)?;
-    if initial!=expected {return Err("Full authored fixture differs in the actual editor".into());}
+    if initial!=expected {
+        let first=initial.bytes().zip(expected.bytes()).take_while(|(l,r)|l==r).count();
+        return Err(format!("Full authored fixture differs in the actual editor: expected {} bytes, saw {}, first mismatch at {first}",expected.len(),initial.len()));
+    }
     durable(title,&expected)?;
     // Establish an interior selection. Physical navigation should legitimately
     // reveal it; this is setup, never a recovery after measuring unwanted movement.

@@ -22,7 +22,7 @@ pub(crate) fn measure(root: &Path, is_knowledge: bool) -> Check<String> {
                 _ => format!("{}7", group.join(" ")),
             };
             if padded.len() != 96 { return Err("Broken burst fixture".into()); }
-            command(&["shell", "input", "text", &padded.replace(' ', "%s")])?;
+            super::send_fresh_keys(&padded)?;
             segment.push_str(&padded);
         }
         expected.push_str(&segment);
@@ -69,9 +69,7 @@ pub(crate) fn audit(root: &Path, is_knowledge: bool) -> Check<String> {
             sent_numbers += batch.bytes().filter(u8::is_ascii_digit).count() as u32;
             let start=Instant::now();
             if fresh {
-                let codes=batch.bytes().map(|b| if b==b' ' {62}else{7+b-b'0'})
-                    .map(|n|n.to_string()).collect::<Vec<_>>().join(" ");
-                command(&["shell",&format!("input keyboard keyevent {codes}")])?;
+                super::send_fresh_keys(&batch)?;
             } else {
                 command(&["shell","input","text",&batch.replace(' ', "%s")])?;
             }

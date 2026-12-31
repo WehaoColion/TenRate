@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [audit_knowledge, audit_sticky]
+        scenario: [viewport]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -86,7 +86,7 @@ jobs:
           if [[ "$CASE" != locale ]]; then
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --user 0 --locales zh-CN
           fi
-          trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I > evidence/runtime.log || true' EXIT
+          trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I InputDispatcher:I > evidence/runtime.log || true' EXIT
           case "$CASE" in
             title_limit) ./probe evidence --title-limit ;;
             audit_knowledge) ./probe evidence --audit-knowledge ;;
