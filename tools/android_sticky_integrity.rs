@@ -247,6 +247,8 @@ fn header_keys(digits: &str) -> Result<(),String> {
 pub(super) fn header(root:&Path, folder:bool) -> Result<String,String> {
     if !folder {
         match std::env::var("CASE").as_deref() {
+            #[cfg(verify_data_archive)]
+            Ok("archive")=>return archive_integrity(root),
             Ok("select_title_old")=>return replacement_trials(root,true),
             Ok("select_title")=>return replacement_trials(root,false),
             _=>{}
@@ -573,3 +575,6 @@ fn replacement_trials(root:&Path, old:bool) -> Result<String,String> {
     if failed!=0 {return Err(format!("{failed} failed title replacements. Each retained in title_trials.csv."));}
     Ok("18 exact title replacements, original body retained across all conditions".into())
 }
+
+#[cfg(verify_data_archive)]
+include!("android_archive_integrity.rs");
