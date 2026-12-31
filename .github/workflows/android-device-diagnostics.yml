@@ -1,5 +1,5 @@
-# 3.0.3.149 - Compare signed builds against identical on-device journeys.
-name: Android two spaces delivery check
+# 3.0.3.149 - Check eight boundary controls after upgrade, interruption and repeated cold launches.
+name: Android history isolation
 on:
   push:
     branches: ['verify/android-3.0.3.149']
@@ -7,166 +7,244 @@ on:
 permissions:
   contents: read
   actions: read
-
 env:
-  SOURCE_SHA: 8f664e58d26a3068d6278475bcb882d9b44370f9
-  SOURCE_TREE: 89af764790b7f7d50fb815357019d5a85b721ec1
-  SOURCE_RUN: '52312083431'
-  APK_SHA256: c4739414118ec73edef6360055de50cedef261066bc75a3c06367511e14739b9
+  SOURCE_SHA: 46e9a48cbf251f9b974c888d47b9736c191e9a54
+  SOURCE_TREE: e1314f7dfc1b6470883a0ef96f44848ddceb55ae
+  SOURCE_RUN: '52981774163'
+  ISOLATION_FIXTURE: '1'
+  CASE: legacy_resume
+  PRIOR_SHA256: c4739414118ec73edef6360055de50cedef261066bc75a3c06367511e14739b9
+  APK_SHA256: 80668d8399d4b1f60fdb98eb80a7ed3e4cc3c16c5d4fad93a3b79e24d11ccd79
 
 jobs:
-  comparison:
-    name: API ${{ matrix.api }} ${{ matrix.scenario }}
+  release:
+    name: Verify source, workflow, signature artifact and revision
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    strategy:
-      fail-fast: false
-      matrix:
-        api: [35, 36]
-        scenario: [spaces_configured]
-    env:
-      CASE: ${{ matrix.scenario }}
-      API: ${{ matrix.api }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-          fetch-depth: 1
-          sparse-checkout: tools
-      - uses: actions/checkout@v4
-        with:
           ref: ${{ env.SOURCE_SHA }}
-          path: signed-source
           persist-credentials: false
-      - name: Verify successful source build and installed package input
+      - name: Check the exact signed artifact from the build-only workflow
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C signed-source rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git -C signed-source show -s --format=%T HEAD)" = "$SOURCE_TREE"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C signed-source status --porcelain -- app native)" = ""
-          version=$(awk '/^        versionName /{gsub(/\047/,"",$2);print $2}' signed-source/app/build.gradle)
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
+          version=$(awk '/^        versionName /{gsub(/\047/,"",$2);print $2}' app/build.gradle)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source.json"
-          jq -e --arg sha "$SOURCE_SHA" --arg version "$version" '.head_sha==$sha and .conclusion=="success" and .name==("Android build only "+$version) and .path==".github/workflows/android-build-only.yml"' "$RUNNER_TEMP/source.json"
+          jq -e --arg sha "$SOURCE_SHA" --arg version "$version" '.head_sha==$sha and .head_branch==("fix/android-"+$version) and .conclusion=="success" and .name==("Android build only "+$version) and .path==".github/workflows/android-build-only.yml"' "$RUNNER_TEMP/source.json"
           gh run download "$SOURCE_RUN" --name tenrate-signed-apk --dir signed
           cd signed
           apk=tenfold_v$version.apk
           test "$(find . -name '*.apk' | wc -l)" -eq 1
           printf '%s  %s\n' "$APK_SHA256" "$apk" | sha256sum --check
           test "$(tr -d '\r' < "$apk.sha256" | awk '{print $1,$2}')" = "$APK_SHA256 $apk"
-          printf 'EXPECTED_KNOWLEDGE_MOVE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           printf 'Source %s | build %s | SHA256 %s\n' "$SOURCE_SHA" "$SOURCE_RUN" "$APK_SHA256" >> "$GITHUB_STEP_SUMMARY"
-      - name: Prepare Rust driver and hardware acceleration
+
+  history-readback-probe:
+    name: Build the read-only Android SQLite history verifier
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;27.1.12297006'
+      - name: Test exact recovery and cross-compile the device verifier
+        shell: bash
+        working-directory: native/gridtimer_native
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/27.1.12297006"
+          tools="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$tools/x86_64-linux-android26-clang"
+          rustup toolchain install stable --profile minimal --target x86_64-linux-android
+          cargo +stable fetch --locked
+          cargo +stable test --locked --offline -p android_history_fixture --features device-readback
+          export CC_x86_64_linux_android="$tools/x86_64-linux-android26-clang"
+          export CXX_x86_64_linux_android="$tools/x86_64-linux-android26-clang++"
+          export AR_x86_64_linux_android="$tools/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+          cargo +stable build --locked --offline --release --target x86_64-linux-android -p android_history_fixture --features device-readback
+          tar -cf "$GITHUB_WORKSPACE/tenrate-readback.tar" -C target/x86_64-linux-android/release android_history_fixture
+          cd "$GITHUB_WORKSPACE"
+          sha256sum tenrate-readback.tar > tenrate-readback.tar.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-sqlite-readback-x86_64
+          path: |
+            tenrate-readback.tar
+            tenrate-readback.tar.sha256
+          if-no-files-found: error
+
+  knowledge-save-emulator:
+    name: Android ${{ matrix.api }} ${{ matrix.history }} legacy data with malformed records and an inactive owner
+    needs: [release, history-readback-probe]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+        history: [baseline]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Download the exact signed APK from the verified build
+        uses: actions/download-artifact@v4
+        with:
+          name: tenrate-signed-apk
+          run-id: ${{ env.SOURCE_RUN }}
+          github-token: ${{ github.token }}
+          path: signed_apk
+      - uses: actions/checkout@v4
+        with:
+          path: driver
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: Verify the previous signed package without a device override
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52312083431" --jq '.head_sha+" "+.conclusion' | grep -Fx '8f664e58d26a3068d6278475bcb882d9b44370f9 success'
+          gh run download 52312083431 --name tenrate-signed-apk --dir previous
+          echo "$PRIOR_SHA256  previous/tenfold_v3.0.3.148.apk" | sha256sum --check
+      - name: Require pinned installed input and a clean hosted launcher
         shell: bash
         run: |
           set -euo pipefail
-          case "$CASE" in
-            title_limit|burst_knowledge|burst_sticky|viewport|audit_knowledge|audit_sticky|nav) driver=document_typing ;;
-            sticky|move|spaces|untitled|upgrade|folder_title|sticky_title|income|income_limit|sticky_lines|rewrite|spaces_configured) driver=knowledge_save ;;
-            *) driver=$CASE ;;
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          shopt -s nullglob
+          candidates=(signed_apk/*.apk)
+          test "${#candidates[@]}" -eq 1
+          printf '%s  %s\n' "$APK_SHA256" "${candidates[0]}" | sha256sum --check
+          test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
+          rustc --edition=2021 -D warnings -O driver/tools/android_clean_launcher.rs -o preinstall_check
+          cat > "$RUNNER_TEMP/installed-input.sh" <<'SCRIPT'
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
+          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$PRIOR_SHA256"
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          printf 'Verified installed APK SHA256=%s API=%s\n' "$actual" "$api"
+          SCRIPT
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-sqlite-readback-x86_64
+          path: readback_probe
+      - name: Verify and extract this run's device verifier
+        working-directory: readback_probe
+        run: |
+          sha256sum -c tenrate-readback.tar.sha256
+          tar -xf tenrate-readback.tar android_history_fixture
+          test -x android_history_fixture
+      - name: Check APK SHA256 and compile the Rust UI probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd signed_apk
+          shopt -s nullglob
+          packages=(tenfold_v*.apk)
+          test "${#packages[@]}" -eq 1
+          tr -d '\r' < "${packages[0]}.sha256" | sha256sum -c -
+          [[ "${packages[0]}" =~ ^tenfold_v([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)\.apk$ ]]
+          verified_apk_version="${BASH_REMATCH[1]}"
+          cd ..
+          grep -Fx "        versionName '${verified_apk_version}'" app/build.gradle
+          printf 'EXPECTED_KNOWLEDGE_MOVE_VERSION=%s\n' "$verified_apk_version" >> "$GITHUB_ENV"
+          case "${{ matrix.history }}" in
+            baseline) stress_flags=() ;;
+            extreme) stress_flags=(--cfg tenrate_extreme_history) ;;
+            *) echo "Unknown stress profile"; exit 1 ;;
           esac
-          rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
-          rustc --edition=2021 -D warnings tools/android_settings_scroll_control.rs -o settings_control
-          if [[ $CASE != document_typing && $CASE != sticky && $CASE != move ]]; then
-            cp tools/android_{document_typing_probe,editor_viewport,input_burst,knowledge_save_probe,sticky_integrity,rewrite_race}.rs signed-source/tools/
+          printf 'TARGET_APK=%s/%s\n' "$GITHUB_WORKSPACE" "signed_apk/${packages[0]}" >> "$GITHUB_ENV"
+          cp driver/tools/android_{knowledge_save_probe,sticky_integrity,rewrite_race,legacy_resume,legacy_isolation}.rs tools/
+          rustc --edition=2021 -D warnings -O --cfg verify_legacy_cursor --cfg verify_legacy_isolation tools/android_knowledge_save_probe.rs -o knowledge_save_probe
+      - name: Compile the independent original row manifest generator
+        working-directory: native/gridtimer_native
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked -p android_history_fixture --release
+          cp target/release/android_history_fixture "$GITHUB_WORKSPACE/android_history_fixture"
+      - name: Prepare SQLite for the Rust history-load fixture
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sqlite3 imagemagick
+          if [ "${{ matrix.history }}" = baseline ]; then
+            sudo apt-get install -y -qq zip unzip poppler-utils libxml2-utils
           fi
-          if [[ $CASE = nav ]]; then
-            rustc --edition=2021 -D warnings --test signed-source/tools/android_document_typing_probe.rs -o input_tests
-            ./input_tests android_document_ime_snapshot::tests
-          fi
-          rustc --edition=2021 -D warnings -O "signed-source/tools/android_${driver}_probe.rs" -o probe
-          if [[ $CASE = sticky || $CASE = document_typing || $CASE = viewport ]]; then
-            command -v convert || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
-          fi
+      - name: Enable hardware-assisted Android emulator
+        shell: bash
+        run: |
+          set -euo pipefail
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           test -e /dev/kvm
-          cat > run-device.sh <<'SH'
-          set -euo pipefail
-          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
-          timeout 520 ./preinstall_check
-          adb install -r signed/tenfold_v*.apk
-          mkdir -p evidence
-          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
-          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
-          file="${BASH_REMATCH[1]}"
-          expected="$APK_SHA256"
-          if [[ $CASE = upgrade ]]; then expected="$PRIOR_SHA256"; fi
-          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
-          test "$actual" = "$expected"
-          printf '%s\n' "$actual" | tee evidence/installed.sha256
-          adb shell dumpsys package com.ofairyo.gridtimer | grep -E 'versionName=|versionCode=' | tee evidence/package.txt
-          grep -F "versionName=$EXPECTED_KNOWLEDGE_MOVE_VERSION" evidence/package.txt
-          if [[ "$CASE" != locale ]]; then
-            adb shell cmd locale set-app-locales com.ofairyo.gridtimer --user 0 --locales zh-CN
-          fi
-          trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I InputDispatcher:I > evidence/runtime.log || true' EXIT
-          case "$CASE" in
-            title_limit) ./probe evidence --title-limit ;;
-            rewrite|spaces_configured) ./probe evidence --rewrite-race ;;
-            sticky_lines) ./probe evidence --sticky-lines ;;
-            income) ./probe evidence --income ;;
-            income_limit) ./probe evidence --income-limit ;;
-            folder_title) ./probe evidence --folder-title ;;
-            sticky_title) ./probe evidence --sticky-title ;;
-            audit_knowledge) ./probe evidence --audit-knowledge ;;
-            audit_sticky) ./probe evidence --audit-sticky ;;
-            nav) ./probe evidence --nav ;;
-            burst_knowledge) ./probe evidence --burst-knowledge ;;
-            burst_sticky) ./probe evidence --burst-sticky ;;
-            viewport) ./probe evidence --viewport ;;
-            game_timer_mode) ./probe evidence "$API" ;;
-            spaces|untitled|upgrade) ./probe evidence "--sticky-$CASE" ;;
-            sticky) ./probe evidence --sticky-newlines ;;
-            move) ./probe evidence --knowledge-move ;;
-            knowledge_motion)
-              adb shell wm size
-              adb shell wm density
-              adb shell dumpsys SurfaceFlinger | sed -n '/GLES:/p'
-              adb shell settings put global window_animation_scale 1.0
-              adb shell settings put global transition_animation_scale 1.0
-              adb shell settings put global animator_duration_scale 1.0
-              ./probe evidence ;;
-            locale) ./probe ;;
-            *) ./probe evidence ;;
-          esac
-          SH
-          bash -n run-device.sh
-      - name: Set capacity for functional checks
-        if: matrix.api == 35 && (matrix.scenario == 'locale' || matrix.scenario == 'ai_conversation')
-        id: capacity
-        run: bash tools/android_functional_avd_capacity.sh
-      - name: Run signed APK on an isolated Pixel 6
+      - name: Confirm the previous sweep and verify all original bytes across upgrade and process death
+        # The job ceiling is 240m; bound emulator provisioning, earlier probes and cleanup too.
+        timeout-minutes: ${{ matrix.history == 'extreme' && 195 || 240 }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          arch: x86_64
           target: google_apis
+          arch: x86_64
           profile: pixel_6
-          cores: ${{ steps.capacity.outputs.cores || '2' }}
-          ram-size: ${{ steps.capacity.outputs.ram || '' }}
-          disable-animations: ${{ matrix.scenario != 'knowledge_motion' }}
+          disk-size: ${{ matrix.history == 'extreme' && '64G' || '32G' }}
+          disable-animations: true
           emulator-boot-timeout: 600
-          emulator-options: -no-window -gpu ${{ matrix.scenario == 'knowledge_motion' && 'swiftshader' || 'swiftshader_indirect' }} -noaudio -no-boot-anim -no-snapshot -camera-back none
-          script: bash run-device.sh
-      - name: Collect runtime evidence
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: |
+            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
+            timeout 520 ./preinstall_check
+            adb install previous/tenfold_v3.0.3.148.apk
+            timeout 60 bash "$RUNNER_TEMP/installed-input.sh" "${{ matrix.api }}"
+            adb push readback_probe/android_history_fixture /data/local/tmp/tenrate_history_readback
+            adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN
+            status=0; ./knowledge_save_probe migration_evidence --legacy-resume || status=$?; adb logcat -b main -d -v threadtime -s StorageReclaim:I '*:S' > migration_evidence/storage.log; exit "$status"
+            test -s migration_evidence/isolation_cold.txt
+      - name: Keep only the comparison receipts and the two full original readbacks
         if: always()
-        run: |
-          for report in evidence/report.md locale_evidence/report.md; do
-            if test -s "$report"; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.scenario }}-api${{ matrix.api }}-${{ github.run_attempt }}
+          name: isolation-api${{ matrix.api }}-${{ github.run_attempt }}
           path: |
-            evidence/
-            locale_evidence/
-            preinstall/
+            migration_evidence/*.txt
+            migration_evidence/*.log
+            migration_evidence/*.sha256
+            migration_evidence/report.md
           retention-days: 10
           if-no-files-found: error
+      - name: Preserve unsuccessful launcher diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ github.job }}-${{ matrix.api }}-${{ matrix.history || 'run' }}-${{ github.run_attempt }}
+          path: preinstall/
+          if-no-files-found: ignore
+          retention-days: 7

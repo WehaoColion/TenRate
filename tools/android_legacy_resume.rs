@@ -88,6 +88,8 @@ pub(super) fn run(root:&Path)->Result<String,String>{
     installed_digest(&value("APK_SHA256")?)?;
     installed_version(&cmd(&["shell","dumpsys","package",PACKAGE])?)?;
     if prove(root,"overlaid",&stamp)?!=prior{return Err("Upgrade changed original bytes before first launch".into());}
+    #[cfg(verify_legacy_isolation)]
+    if value("ISOLATION_FIXTURE")?=="1" {return isolation(root,high,prior,&stamp);}
     open()?;
     observe(PACKED,prior+128)?;
     stop()?;
@@ -102,3 +104,6 @@ pub(super) fn run(root:&Path)->Result<String,String>{
     if device_manifest_sha256()?!=stamp{return Err("Independent manifest changed".into());}
     Ok(format!("PASS: {prior} to {mid} to {ROWS} with the real prior sweep cursor. Exact history bytes and independent SQLite integrity after each stop."))
 }
+
+#[cfg(verify_legacy_isolation)]
+include!("android_legacy_isolation.rs");
