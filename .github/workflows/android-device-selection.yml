@@ -1,0 +1,133 @@
+# 3.0.3.149 - Alternate title selection timing on the prior and candidate packages.
+name: Android title selection
+on:
+  push:
+    branches: ['verify/android-3.0.3.149']
+    paths: ['.github/workflows/android-device-selection.yml']
+permissions:
+  contents: read
+  actions: read
+
+env:
+  SOURCE_SHA: 46e9a48cbf251f9b974c888d47b9736c191e9a54
+  SOURCE_TREE: e1314f7dfc1b6470883a0ef96f44848ddceb55ae
+  SOURCE_RUN: '52981774163'
+  PRIOR_SHA256: c4739414118ec73edef6360055de50cedef261066bc75a3c06367511e14739b9
+  APK_SHA256: 80668d8399d4b1f60fdb98eb80a7ed3e4cc3c16c5d4fad93a3b79e24d11ccd79
+
+jobs:
+  comparison:
+    name: API ${{ matrix.api }} ${{ matrix.scenario }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+        scenario: [select_title, select_title_old]
+    env:
+      CASE: ${{ matrix.scenario }}
+      API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: tools
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: signed-source
+          persist-credentials: false
+      - name: Verify successful source build and installed package input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C signed-source rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C signed-source show -s --format=%T HEAD)" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C signed-source status --porcelain -- app native)" = ""
+          version=$(awk '/^        versionName /{gsub(/\047/,"",$2);print $2}' signed-source/app/build.gradle)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source.json"
+          jq -e --arg sha "$SOURCE_SHA" --arg version "$version" '.head_sha==$sha and .conclusion=="success" and .name==("Android build only "+$version) and .path==".github/workflows/android-build-only.yml"' "$RUNNER_TEMP/source.json"
+          gh run download "$SOURCE_RUN" --name tenrate-signed-apk --dir signed
+          if [[ $CASE = select_title_old ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/52312083431" --jq '.head_sha+" "+.conclusion' | grep -Fx '8f664e58d26a3068d6278475bcb882d9b44370f9 success'
+            gh run download 52312083431 --name tenrate-signed-apk --dir prior
+            echo "$PRIOR_SHA256  prior/tenfold_v3.0.3.148.apk" | sha256sum --check
+          fi
+          cd signed
+          apk=tenfold_v$version.apk
+          test "$(find . -name '*.apk' | wc -l)" -eq 1
+          printf '%s  %s\n' "$APK_SHA256" "$apk" | sha256sum --check
+          test "$(tr -d '\r' < "$apk.sha256" | awk '{print $1,$2}')" = "$APK_SHA256 $apk"
+          printf 'EXPECTED_KNOWLEDGE_MOVE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          printf 'Source %s | build %s | SHA256 %s\n' "$SOURCE_SHA" "$SOURCE_RUN" "$APK_SHA256" >> "$GITHUB_STEP_SUMMARY"
+      - name: Prepare Rust driver and hardware acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 -D warnings -O signed-source/tools/android_clean_launcher.rs -o preinstall_check
+          cp tools/android_{knowledge_save_probe,sticky_integrity,rewrite_race}.rs signed-source/tools/
+          rustc --edition=2021 -D warnings -O signed-source/tools/android_knowledge_save_probe.rs -o probe
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          test -e /dev/kvm
+          cat > run-device.sh <<'SH'
+          set -euo pipefail
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          timeout 520 ./preinstall_check
+          export TARGET_APK="$GITHUB_WORKSPACE/signed/tenfold_v$EXPECTED_KNOWLEDGE_MOVE_VERSION.apk"
+          if [[ $CASE = select_title_old ]]; then
+            adb install prior/tenfold_v3.0.3.148.apk
+          else
+            adb install -r "$TARGET_APK"
+          fi
+          mkdir -p evidence
+          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
+          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          expected="$APK_SHA256"
+          if [[ $CASE = select_title_old ]]; then expected="$PRIOR_SHA256"; fi
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual" | tee evidence/installed.sha256
+          adb shell dumpsys package com.ofairyo.gridtimer | grep -E 'versionName=|versionCode=' | tee evidence/package.txt
+          if [[ $CASE = select_title_old ]]; then grep -F 'versionName=3.0.3.148' evidence/package.txt; else grep -F "versionName=$EXPECTED_KNOWLEDGE_MOVE_VERSION" evidence/package.txt; fi
+          if [[ "$CASE" != locale ]]; then
+            adb shell cmd locale set-app-locales com.ofairyo.gridtimer --user 0 --locales zh-CN
+          fi
+          trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I InputDispatcher:I > evidence/runtime.log || true' EXIT
+          timeout 1800 ./probe evidence --sticky-title
+          SH
+          bash -n run-device.sh
+      - name: Run signed APK on an isolated Pixel 6
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: bash run-device.sh
+      - name: Collect runtime evidence
+        if: always()
+        run: |
+          for report in evidence/report.md; do
+            if test -s "$report"; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.scenario }}-api${{ matrix.api }}-${{ github.run_attempt }}
+          path: |
+            evidence/
+            preinstall/
+          retention-days: 10
+          if-no-files-found: error

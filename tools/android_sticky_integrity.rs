@@ -245,6 +245,13 @@ fn header_keys(digits: &str) -> Result<(),String> {
 }
 
 pub(super) fn header(root:&Path, folder:bool) -> Result<String,String> {
+    if !folder {
+        match std::env::var("CASE").as_deref() {
+            Ok("select_title_old")=>return replacement_trials(root,true),
+            Ok("select_title")=>return replacement_trials(root,false),
+            _=>{}
+        }
+    }
     android_knowledge_move_acceptance::require_hosted_fixture()?;
     let version=installed_version(&cmd(&["shell","dumpsys","package",PACKAGE])?)?;
     ensure_emulator_root()?;
@@ -497,4 +504,72 @@ pub(super) fn line_movement(root: &Path) -> Result<String,String> {
 mod rewrite_race;
 pub(super) fn rewrite(root:&Path)->Result<String,String>{
     rewrite_race::run(root)
+}
+
+// Separate diagnostic. Alternating order keeps the slow and rapid cases on
+// the same installed app, IME and emulator. Each result is recorded once.
+fn replacement_trials(root:&Path, old:bool) -> Result<String,String> {
+    android_knowledge_move_acceptance::require_hosted_fixture()?;
+    ensure_emulator_root()?;
+    let env=|name:&str| std::env::var(name).map_err(|e|e.to_string());
+    let sha=if old {env("PRIOR_SHA256")?} else {env("APK_SHA256")?};
+    installed_digest(&sha)?;
+    let info=cmd(&["shell","dumpsys","package",PACKAGE])?;
+    if old {
+        if !info.lines().any(|l|l.trim()=="versionName=3.0.3.148") {return Err("Wrong prior version".into());}
+    } else {installed_version(&info)?;}
+    android_functional_foreground::await_home(root)?;
+    cmd(&["shell","pm","grant",PACKAGE,"android.permission.POST_NOTIFICATIONS"])?;
+    start_session()?;
+    if !tap_any(&["新建"])? {return Err("Sticky create missing".into());}
+    tap(&fields()?[1])?;
+    header_keys("1049632840")?;
+    tap(&fields()?[0])?;
+    let write=|s:&str|fs::write(root.join("title_trials.csv"),s).map_err(|e|e.to_string());
+    let mut csv="round,mode,seed,expected,actual,body,ctrl_ms,typing_ms,exact\n".to_owned();
+    let mut failed=0usize;
+    let mut modes=Vec::new();
+    for _ in 0..3 {
+        modes.extend(["immediate","settled","keyboard","keyboard","settled","immediate"]);
+    }
+    for (round,mode) in modes.into_iter().enumerate() {
+        let seed=format!("{}",62490713+round);
+        if round>0 {
+            cmd(&["shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A"])?;
+            sleep(Duration::from_millis(900));
+        }
+        header_keys(&seed)?;
+        let before=fields()?;
+        if before[0].label!=seed || before[1].label!="1049632840" {
+            capture(root,&format!("setup_{round}"));
+            return Err(format!("Round {round}: cannot prepare an exact title for a new independent trial"));
+        }
+        tap(&before[0])?;
+        let start=Instant::now();
+        if mode=="keyboard" {
+            cmd(&["shell","input","keyboard","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A"])?;
+        } else {
+            cmd(&["shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A"])?;
+        }
+        let ctrl=start.elapsed().as_millis();
+        if mode=="settled" {sleep(Duration::from_millis(650));}
+        let input=format!("{}{}","6025917438".repeat(11),987654321-round);
+        let start=Instant::now();
+        header_keys(&input)?;
+        let typing=start.elapsed().as_millis();
+        let now=fields()?;
+        let actual=&now[0].label;
+        let body=&now[1].label;
+        let exact=*actual==input && body=="1049632840";
+        println!("Title selection: trial={round} mode={mode} actual={} expected={} ctrl_ms={ctrl} input_ms={typing} exact={exact}",actual.len(),input.len());
+        csv.push_str(&format!("{round},{mode},{seed},{input},{actual},{body},{ctrl},{typing},{exact}\n"));
+        write(&csv)?;
+        if !exact {
+            failed+=1;
+            capture(root,&format!("failure_{round}"));
+        }
+    }
+    installed_digest(&sha)?;
+    if failed!=0 {return Err(format!("{failed} failed title replacements. Each retained in title_trials.csv."));}
+    Ok("18 exact title replacements, original body retained across all conditions".into())
 }
