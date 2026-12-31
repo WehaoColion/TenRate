@@ -1,3 +1,4 @@
+// 3.0.3.150 - 启用分工作区的共享历史表，继续导出便携副本。
 // Build the portable sparse guard before filling its newly created history table.
 // v3.0.2.114 - Build a sparse schema rejection index for new migrations; retain existing full indexes.
 // v3.0.2.112 - Reject a known future history column before streaming payloads; never grant a receipt.
@@ -97,11 +98,11 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             // Full production generation has the v5 history codec already installed.
             if source.contains("const val DATABASE_VERSION = 5") {
             // Migrate existing v5 history storage in place, retaining all payloads.
-            replace(&mut source, "const val DATABASE_VERSION = 5", "const val DATABASE_VERSION = 11")?;
+            replace(&mut source, "const val DATABASE_VERSION = 5", "const val DATABASE_VERSION = 12")?;
             replace(&mut source, "        createHistoryEncodingSchema(database)\n    }\n\n    override fun onUpgrade",
-                "        createHistoryEncodingSchema(database)\n        createHistoryGuardIndexes(database)\n        NativeSnapshotVerifier.installHistoryChunkSchema(database)\n    }\n\n    override fun onUpgrade")?;
+                "        createHistoryEncodingSchema(database)\n        createHistoryGuardIndexes(database)\n        NativeSnapshotVerifier.installHistoryChunkSchema(database)\n        NativeSnapshotVerifier.installBlockSchema(database)\n    }\n\n    override fun onUpgrade")?;
             replace(&mut source, "        if (oldVersion < 5) createHistoryEncodingSchema(database)",
-                "        if (oldVersion < 5) createHistoryEncodingSchema(database)\n        if (oldVersion < 9) {\n            createHistoryGuardIndexes(database)\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_schema_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_digest_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_envelope_guard\")\n        }\n        if (oldVersion < 11) NativeSnapshotVerifier.installHistoryChunkSchema(database)")?;
+                "        if (oldVersion < 5) createHistoryEncodingSchema(database)\n        if (oldVersion < 9) {\n            createHistoryGuardIndexes(database)\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_schema_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_digest_guard\")\n            database.execSQL(\"DROP INDEX IF EXISTS snapshot_history_envelope_guard\")\n        }\n        if (oldVersion < 11) NativeSnapshotVerifier.installHistoryChunkSchema(database)\n        if (oldVersion < 12) NativeSnapshotVerifier.installBlockSchema(database)")?;
             replace(&mut source, "    private fun createHistoryEncodingSchema(database: SQLiteDatabase) {",
                 &format!("{}\n    private fun createHistoryEncodingSchema(database: SQLiteDatabase) {{", HISTORY_GUARD_INDEXES.replace("__HISTORY_GUARD_FLAGS__", HISTORY_GUARD_FLAGS).replace("__HISTORY_SCHEMA_COLUMNS__", HISTORY_SCHEMA_COLUMNS).replace("__HISTORY_SCHEMA_PREDICATE__", HISTORY_SCHEMA_PREDICATE).replace("__HISTORY_SCHEMA_FLOOR__", &HISTORY_SCHEMA_FLOOR.to_string())))?;
             // The portable destination is *new* and the copy is transactional. Build the

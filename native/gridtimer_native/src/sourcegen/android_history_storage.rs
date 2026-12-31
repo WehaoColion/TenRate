@@ -1,3 +1,4 @@
+// 3.0.3.150 - 保存、读取、整理和导出统一使用经验证的共享片段。
 // 3.0.3.149 - 经旧格式原有校验压缩历史原文，保留空封套和摘要。
 // 3.0.3.147 - 大工作区历史直接分块，事务内逐字节复核
 // v3.0.2.101 - Persist bounded per-workspace old-key resealing progress.
@@ -13,6 +14,8 @@
 // v2.22.49.8 - Authenticate compact canonical history without expanding it at launch.
 #[path = "android_history_chunk_schema.rs"]
 mod chunk_schema;
+#[path = "android_history_blocks.rs"]
+mod blocks;
 
 const DATABASE: &str = "com/ofairyo/gridtimer/data/AppStateDatabase.kt";
 
@@ -125,7 +128,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     replace(
         &mut source,
         "private object NativeSnapshotVerifier {",
-        &format!("private object NativeSnapshotVerifier {{\n{}\n{BRIDGE}", chunk_schema::android_installer()),
+        &format!("private object NativeSnapshotVerifier {{\n{}\n{}\n{BRIDGE}", chunk_schema::android_installer(), blocks::database_adapter()),
     )?;
     replace(&mut source, "nativeVerify(raw, length, prefix, digest, envelope, schema)",
         "if (raw.isNotEmpty() && raw[0] == 33.toByte()) nativeVerifyPacked(raw, length, prefix, digest, envelope, schema, key)\n            else nativeVerify(raw, length, prefix, digest, envelope, schema)")?;
@@ -141,13 +144,18 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
 // Never insert the full packed snapshot just to shrink it in-place: it
 // splits SQLite pages on every edit. The original current row is pinned and
 // still authoritative until either representation is finalized and committed.
-const ROTATION_PREPARE: &str = r#"                val wideBytes = if (current.appDataJson.length in 699051..12582912)
-                    current.appDataJson.toByteArray(Charsets.UTF_8).size else 0
-                val sharedHistory = wideBytes in 2097153..12582912 && manualLargeRawFitsHeap(wideBytes.toLong()) &&
+const ROTATION_PREPARE: &str = r#"                val largeSource = if (current.appDataJson.length in 43691..33554432)
+                    current.appDataJson.toByteArray(Charsets.UTF_8) else null
+                val wideBytes = largeSource?.size ?: 0
+                val blockHistory = largeSource != null && wideBytes in 131072..33554432 &&
+                    NativeSnapshotVerifier.publishBlocks(database, workspaceKey, historyId, largeSource,
+                        historyPrefix(historyId.toString(), workspaceKey, current.schemaVersion, current.revision,
+                            current.itemCount, now), currentDigest, historyEnvelope, 0, rotating = true)
+                val sharedHistory = blockHistory || (wideBytes in 2097153..12582912 && manualLargeRawFitsHeap(wideBytes.toLong()) &&
                     NativeSnapshotVerifier.publishHistoryChunks(database, workspaceKey, historyId, "",
                         current.appDataJson, historyPrefix(historyId.toString(), workspaceKey, current.schemaVersion,
-                            current.revision, current.itemCount, now), currentDigest, historyEnvelope, rotating = true)
-                val packedHistory = if (!sharedHistory && current.appDataJson.length <= 2_097_152)
+                            current.revision, current.itemCount, now), currentDigest, historyEnvelope, rotating = true))
+                val packedHistory = if (!sharedHistory && current.appDataJson.length <= 33_554_432)
                     packHistory(current.appDataJson, historyId.toString(), workspaceKey, current.schemaVersion,
                         current.revision, current.itemCount, now, currentDigest, historyEnvelope)
                 else null
@@ -195,14 +203,10 @@ const COPY_BACKUP_HISTORY: &str = r#"                    INSERT INTO app_state_b
 // silently omit a row: the backup verifier rejects an unresolved marker.
 const PORTABLE_HISTORY: &str = r#"    private fun materializeBackupHistory(database: SQLiteDatabase) {
         check(database.inTransaction())
-        val hasManifests = database.rawQuery(
-            "SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='history_chunk_manifest'", null
-        ).use { it.moveToFirst() }
-        if (!hasManifests) return
         database.rawQuery(
-            "SELECT h.id,h.workspace_key,h.schema_version,h.revision,h.item_count,h.created_at_epoch_millis,h.sha256,h.envelope_sha256 " +
-                "FROM main.history_chunk_manifest m JOIN main.snapshot_history h ON h.id=m.history_id AND h.workspace_key=m.workspace_key " +
-                "WHERE h.app_data_json=?", arrayOf(SnapshotPayload.CHUNK_MARKER)
+            "SELECT h.id,h.workspace_key,h.schema_version,h.revision,h.item_count,h.created_at_epoch_millis,h.sha256,h.envelope_sha256,h.app_data_json " +
+                "FROM main.snapshot_history h WHERE h.app_data_json IN (?,?)",
+            arrayOf(SnapshotPayload.CHUNK_MARKER, SnapshotPayload.BLOCK_MARKER)
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(0)
@@ -214,7 +218,7 @@ const PORTABLE_HISTORY: &str = r#"    private fun materializeBackupHistory(datab
                     put("app_data_json", portable)
                     put("storage_encoding", if (SnapshotPayload.isPacked(portable)) 1 else 0)
                 }, "id=? AND workspace_key=? AND app_data_json=?",
-                    arrayOf(id.toString(), owner, SnapshotPayload.CHUNK_MARKER)) == 1) {
+                    arrayOf(id.toString(), owner, cursor.getString(8))) == 1) {
                     "Archived history row changed during its verified backup."
                 }
             }
@@ -303,7 +307,7 @@ const MIGRATION: &str = r####"
     private fun compactHistoryRow(database: SQLiteDatabase, workspaceKey: String, id: Long, manual: Boolean,
         onSaving: ((Long) -> Unit)? = null, shareOnly: Boolean = false): Boolean {
         check(database.inTransaction())
-        val filter = if (manual) "id = ? AND workspace_key = ? AND length(CAST(app_data_json AS BLOB)) <= 12582912"
+        val filter = if (manual) "id = ? AND workspace_key = ? AND length(CAST(app_data_json AS BLOB)) <= 33554432"
             else "id = ? AND workspace_key = ?"
         val columns = if (manual) HISTORY_QUERY_COLUMNS + arrayOf(
             "storage_encoding", "typeof(app_data_json) AS payload_type",
@@ -313,15 +317,44 @@ const MIGRATION: &str = r####"
             arrayOf(id.toString(), workspaceKey), null, null, null, "1").use { cursor ->
             if (!cursor.moveToFirst()) return@use false
             val measuredBytes = if (manual) cursor.getLong(cursor.getColumnIndexOrThrow("stored_bytes")) else 0L
+            if (manual && !shareOnly) {
+                val originalEncoding = cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding"))
+                if (originalEncoding !in 0..2) return@use false
+                val oldDigest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
+                val oldEnvelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
+                val legacyBlocks = originalEncoding == 2
+                val eligible = when {
+                    legacyBlocks -> database.rawQuery(
+                        "SELECT raw_bytes FROM history_chunk_manifest WHERE workspace_key=? AND history_id=?",
+                        arrayOf(workspaceKey, id.toString())
+                    ).use { manifest -> manifest.moveToFirst() && manifest.getLong(0) in 131072L..12582912L }
+                    originalEncoding == 1 -> measuredBytes >= 4096L
+                    else -> measuredBytes >= 131072L
+                }
+                if (eligible && oldDigest.length == 64 && oldEnvelope.length == 64) {
+                    val oldPrefix = historyPrefix(id.toString(), workspaceKey,
+                        cursor.getInt(cursor.getColumnIndexOrThrow("schema_version")),
+                        cursor.getLong(cursor.getColumnIndexOrThrow("revision")),
+                        cursor.getInt(cursor.getColumnIndexOrThrow("item_count")),
+                        cursor.getLong(cursor.getColumnIndexOrThrow("created_at_epoch_millis")))
+                    val original = cursor.getBlob(cursor.getColumnIndexOrThrow("app_data_json")) ?: return@use false
+                    if (NativeSnapshotVerifier.publishBlocks(database, workspaceKey, id, original,
+                            oldPrefix, oldDigest, oldEnvelope, originalEncoding, rotating = false)) return@use true
+                }
+                // A v11 manifest is either staged atomically above or left intact.
+                if (legacyBlocks || measuredBytes > 12582912L) return@use false
+            }
             val largeRaw = manual && measuredBytes > 2L * 1024L * 1024L &&
                 cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding")) == 0
             if (manual && measuredBytes > 2L * 1024L * 1024L && !manualLargeRawFitsHeap(measuredBytes))
                 throw StorageMaintenanceInsufficientMemory()
             val digest = cursor.getString(cursor.getColumnIndexOrThrow("sha256"))
             val envelope = cursor.getString(cursor.getColumnIndexOrThrow("envelope_sha256"))
-            val legacyRaw = onSaving != null && manual && envelope.isEmpty() &&
-                canPackLegacyHistory(cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding")),
-                    cursor.getString(cursor.getColumnIndexOrThrow("payload_type")), measuredBytes, digest, envelope)
+            val legacyRaw = manual && envelope.isEmpty() &&
+                (canPackLegacyHistory(cursor.getInt(cursor.getColumnIndexOrThrow("storage_encoding")),
+                    cursor.getString(cursor.getColumnIndexOrThrow("payload_type")), measuredBytes, digest, envelope) ||
+                    (largeRaw && measuredBytes <= 12582912L && digest.length == 64 &&
+                        cursor.getString(cursor.getColumnIndexOrThrow("payload_type")) == "text"))
             if (onSaving != null && !legacyRaw && (digest.length != 64 || envelope.length != 64)) return@use false
             val payloadColumn = cursor.getColumnIndexOrThrow("app_data_json")
             val stored = if (legacyRaw) {
@@ -652,7 +685,7 @@ const BRIDGE: &str = r####"
         check(database.inTransaction()) { "History manifest requires a pinned SQLite transaction." }
         require(historyId > 0L)
         val identity = database.rawQuery(
-            "SELECT workspace_key,schema_version,revision,item_count,created_at_epoch_millis,sha256,envelope_sha256 FROM snapshot_history WHERE id=?",
+            "SELECT workspace_key,schema_version,revision,item_count,created_at_epoch_millis,sha256,envelope_sha256,storage_encoding FROM snapshot_history WHERE id=?",
             arrayOf(historyId.toString())
         ).use { cursor ->
             check(cursor.moveToFirst()) { "History manifest source row missing." }
@@ -662,7 +695,10 @@ const BRIDGE: &str = r####"
                 historyId.toString(), owner, cursor.getInt(1).toString(),
                 cursor.getLong(2).toString(), cursor.getInt(3).toString(),
                 cursor.getLong(4).toString()).joinToString("\u0000", postfix = "\u0000")
-            Triple(prefix, checkNotNull(cursor.getString(5)), checkNotNull(cursor.getString(6))) to owner
+            val expected = checkNotNull(cursor.getString(5))
+            val envelope = checkNotNull(cursor.getString(6))
+            if (cursor.getInt(7) == 3) return readBlocks(database, historyId, owner, prefix, expected, envelope)
+            Triple(prefix, expected, envelope) to owner
         }
         val (proof, owner) = identity
         val (prefix, expected, envelope) = proof
@@ -737,10 +773,13 @@ internal fun canPackLegacyHistory(encoding: Int, type: String, bytes: Long, dige
 internal object SnapshotPayload {
     fun isPacked(raw: String): Boolean = raw.startsWith("!gridtimer-history-v1:")
     const val CHUNK_MARKER = "!gridtimer-history-chunks-v1"
+    // Both markers are exactly 28 ASCII bytes for the API 35+ stream reader.
+    const val BLOCK_MARKER = "!gridtimer-history-blocks-v1"
+    private val blockMarkerBytes = BLOCK_MARKER.toByteArray(Charsets.UTF_8)
     private val chunkMarkerBytes = CHUNK_MARKER.toByteArray(Charsets.UTF_8)
-    fun isChunkMarker(raw: ByteArray): Boolean = raw.contentEquals(chunkMarkerBytes)
+    fun isChunkMarker(raw: ByteArray): Boolean = raw.contentEquals(chunkMarkerBytes) || raw.contentEquals(blockMarkerBytes)
     fun decode(raw: String): String {
-        check(raw != CHUNK_MARKER) { "Chunk history requires its pinned database reader." }
+        check(raw != CHUNK_MARKER && raw != BLOCK_MARKER) { "Chunk history requires its pinned database reader." }
         return if (!isPacked(raw)) raw else
             checkNotNull(NativeSnapshotVerifier.decode(raw)) { "History payload cannot be verified; original bytes retained" }
     }

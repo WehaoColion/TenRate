@@ -1,3 +1,4 @@
+// 3.0.3.150 - 显示历史整理与回收变化。
 // 3.0.3.149 - 修复便签输入、文字截尾和旧历史整理停滞。
 // 3.0.3.148 - 独立验证历史版本读写
 // 3.0.3.147 - 大工作区历史复用
@@ -220,6 +221,17 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.150",
+        updatedAt = "",
+        summary = "减少重复保存，整理旧历史并显示实际占用",
+        sections = listOf(
+            AndroidUpdateSection("历史记录", listOf(
+                "大工作区连续保存时，没改过的内容会在多次记录之间复用。旧记录逐条转换，读回与原文一致后再提交。",
+                "在「我的」中查看数据库大小和历史条数。整理中断后可以继续，结束时显示实际收回的空间。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.149",
         updatedAt = "",

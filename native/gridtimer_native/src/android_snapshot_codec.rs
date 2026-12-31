@@ -1,3 +1,4 @@
+// 3.0.3.150 - 在原行校验通过后提供有界的迁移读取。
 // v3.0.2.10 - Seal and recover Android history with bounded decoding.
 use crate::android_snapshot_verifier::verify_snapshot;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -211,6 +212,19 @@ impl Packed {
         }
         String::from_utf8(raw).ok()
     }
+}
+
+/// Read only a stored frame bound to this particular database row. Neither
+/// a cached key nor the queue encoding can authorize a migration.
+pub(super) fn decode_for_sharing(
+    stored: &[u8], prefix: &str, expected: &str, envelope: &str, supported: i32,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let frame = Packed::parse(stored)?;
+    if frame.raw_len > limit || !frame.matches_row(prefix, expected, envelope) {
+        return None;
+    }
+    Some(frame.decode_verified(supported)?.into_bytes())
 }
 
 /// Only verified history is packed. Current rows remain plain JSON. A successful

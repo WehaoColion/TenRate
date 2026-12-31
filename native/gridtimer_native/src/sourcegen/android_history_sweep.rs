@@ -1,3 +1,4 @@
+// 3.0.3.150 - 为旧原文、单条压缩和旧分块建立独立于新版的可恢复整理进度。
 // 3.0.3.149 - 在原有进度之前补查旧版跳过的原文记录。
 // 3.0.3.147 - 重新遍历旧版已跳过的历史
 //! Bounded explicit Android maintenance, with a crash-resumable per-owner cursor.
@@ -5,7 +6,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history_storage_sweep (owner_ha
 const LOAD: &str = "SELECT through_id,after_id,examined,rewritten,baseline_bytes FROM history_storage_sweep WHERE owner_hash=?";
 const STORE: &str = "INSERT OR REPLACE INTO history_storage_sweep(owner_hash,through_id,after_id,examined,rewritten,baseline_bytes) VALUES(?,?,?,?,?,?)";
 const LAST: &str = "SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=? AND storage_encoding=? ORDER BY id DESC LIMIT 1";
-const NEXT: &str = "SELECT id,storage_encoding,length(sha256),length(envelope_sha256) FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=0 AND id>?2 AND id<=?3 UNION ALL SELECT id,storage_encoding,length(sha256),length(envelope_sha256) FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=1 AND id>?2 AND id<=?3 ORDER BY id LIMIT 32";
+const NEXT: &str = "SELECT id,storage_encoding,length(sha256),length(envelope_sha256) FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=0 AND id>?2 AND id<=?3 UNION ALL SELECT id,storage_encoding,length(sha256),length(envelope_sha256) FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=1 AND id>?2 AND id<=?3 UNION ALL SELECT id,storage_encoding,length(sha256),length(envelope_sha256) FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=2 AND id>?2 AND id<=?3 ORDER BY id LIMIT 1";
 const FINISH: &str = "DELETE FROM history_storage_sweep WHERE owner_hash=? AND through_id=after_id";
 
 pub fn database_methods() -> String {
@@ -23,7 +24,7 @@ pub fn database_methods() -> String {
 const AUTO_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS history_auto_pack (owner_hash TEXT PRIMARY KEY, after_id INTEGER NOT NULL, saved_bytes INTEGER NOT NULL) WITHOUT ROWID";
 const AUTO_LOAD: &str = "SELECT after_id,saved_bytes FROM history_auto_pack WHERE owner_hash=?";
 const AUTO_STORE: &str = "INSERT OR REPLACE INTO history_auto_pack(owner_hash,after_id,saved_bytes) VALUES(?,?,?)";
-const AUTO_ROWS: &str = "SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=0 AND id>?2 UNION ALL SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=1 AND id>?2 ORDER BY id LIMIT 16";
+const AUTO_ROWS: &str = "SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=0 AND id>?2 UNION ALL SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=1 AND id>?2 UNION ALL SELECT id FROM snapshot_history INDEXED BY history_encoding_queue WHERE workspace_key=?1 AND storage_encoding=2 AND id>?2 ORDER BY id LIMIT 16";
 
 // A release may already have advanced its cursor past v5 records. Revisit
 // only raw IDs in the skipped prefix. Never scan through chunked/packed data.
@@ -37,7 +38,7 @@ const AUTOMATIC: &str = r####"    internal fun packIdleHistory(owner: String): P
         val db = writableDatabase
         check(db.inTransaction())
         check(NativeSnapshotVerifier.available && NativeSnapshotVerifier.key.size == 32)
-        val hash = "wide1:" + sha256(owner)
+        val hash = "blocks1:" + sha256(owner)
         val exists = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_auto_pack'", null)
             .use { it.moveToFirst() }
         val previous = if (exists) db.rawQuery("__AUTO_LOAD__", arrayOf(hash)).use {
@@ -109,20 +110,20 @@ const AUTOMATIC: &str = r####"    internal fun packIdleHistory(owner: String): P
     internal fun finishIdleGroup(owner: String, through: Long) {
         val db = writableDatabase
         check(db.inTransaction())
-        db.execSQL("__AUTO_STORE__", arrayOf<Any>("chunks:wide1:" + sha256(owner), through, 0L))
+        db.execSQL("__AUTO_STORE__", arrayOf<Any>("chunks:blocks1:" + sha256(owner), through, 0L))
     }
 
     private fun acknowledgeIdleRewrite(db: SQLiteDatabase, owner: String) {
         if (db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_auto_pack'", null)
                 .use { it.moveToFirst() }) {
             db.execSQL("UPDATE history_auto_pack SET saved_bytes=0 WHERE owner_hash=? AND saved_bytes>0",
-                arrayOf("wide1:" + sha256(owner)))
+                arrayOf("blocks1:" + sha256(owner)))
         }
     }
 
 "####;
 
-const METHODS: &str = r####"    private fun storageBytesOnDisk(): Long =
+const METHODS: &str = r####"    internal fun storageBytesOnDisk(): Long =
         databaseFile.length() + java.io.File(databaseFile.path + "-wal").length()
 
     // A complete row cursor can still be waiting for a safe physical rewrite.
@@ -132,13 +133,26 @@ const METHODS: &str = r####"    private fun storageBytesOnDisk(): Long =
         check(db.inTransaction())
         val exists = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_storage_sweep'", null)
             .use { it.moveToFirst() }
-        return exists && db.rawQuery("__LOAD__", arrayOf(sha256(workspaceKey))).use { it.moveToFirst() }
+        return exists && db.rawQuery("__LOAD__", arrayOf("blocks1:" + sha256(workspaceKey))).use { it.moveToFirst() }
+    }
+
+    // A few rows share a sync barrier. Never hold the writer for an unbounded
+    // batch. Cursors and converted rows commit together or not at all.
+    internal fun runStorageBatch(workspaceKey: String): StorageSweepProgress {
+        val start = android.os.SystemClock.elapsedRealtime()
+        var progress = advanceStorageSweep(workspaceKey)
+        var rows = 1
+        while (!progress.complete && rows < 12 && android.os.SystemClock.elapsedRealtime() - start < 140L) {
+            progress = advanceStorageSweep(workspaceKey)
+            rows++
+        }
+        return progress
     }
 
     internal fun advanceStorageSweep(workspaceKey: String): StorageSweepProgress {
         val db = writableDatabase
         check(db.inTransaction())
-        val owner = sha256(workspaceKey)
+        val owner = "blocks1:" + sha256(workspaceKey)
         db.execSQL("__SCHEMA__")
         val saved = db.rawQuery("__LOAD__", arrayOf(owner)).use {
             if (it.moveToFirst()) StorageSweepProgress(it.getLong(0), it.getLong(1),
@@ -147,7 +161,7 @@ const METHODS: &str = r####"    private fun storageBytesOnDisk(): Long =
         fun lastId(encoding: Int) = db.rawQuery("__LAST__", arrayOf(workspaceKey, encoding.toString())).use {
             if (it.moveToFirst()) it.getLong(0) else 0L
         }
-        val start = saved ?: StorageSweepProgress(maxOf(lastId(0), lastId(1)), 0, 0, 0, storageBytesOnDisk())
+        val start = saved ?: StorageSweepProgress(maxOf(lastId(0), lastId(1), lastId(2)), 0, 0, 0, storageBytesOnDisk())
         if (saved != null && start.complete) return start
         // Finish the cursor before changing any index entry it selected.
         val rows = db.rawQuery("__NEXT__", arrayOf(workspaceKey, start.afterId.toString(), start.throughId.toString())).use { cursor ->
@@ -174,7 +188,7 @@ const METHODS: &str = r####"    private fun storageBytesOnDisk(): Long =
         val db = writableDatabase
         check(db.inTransaction())
         db.compileStatement("__FINISH__").use { statement ->
-            statement.bindString(1, sha256(workspaceKey))
+            statement.bindString(1, "blocks1:" + sha256(workspaceKey))
             check(statement.executeUpdateDelete() == 1) { "Storage maintenance cursor was not complete." }
         }
     }
@@ -198,11 +212,11 @@ mod tests {
             db.prepare(AUTO_ROWS).unwrap().query_map(params![owner,after], |r| r.get::<_, i64>(0))
                 .unwrap().collect::<Result<Vec<_>, _>>().unwrap()
         };
-        assert_eq!(next("a"), [1,4]);
+        assert_eq!(next("a"), [1,3,4]);
         db.execute_batch("BEGIN; UPDATE snapshot_history SET app_data_json='smaller' WHERE id=1").unwrap();
         db.execute(AUTO_STORE, params!["a",1,300]).unwrap();
         db.execute_batch("ROLLBACK").unwrap();
-        assert_eq!(next("a"), [1,4]);
+        assert_eq!(next("a"), [1,3,4]);
         assert_eq!(db.query_row("SELECT app_data_json FROM snapshot_history WHERE id=1", [], |r| r.get::<_,String>(0)).unwrap(), "old");
         db.execute(AUTO_STORE, params!["a",4,300]).unwrap();
         assert!(next("a").is_empty());
@@ -246,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn manual_sweep_seeks_two_queues_resumes_after_rollback_and_isolates_owners() {
+    fn manual_sweep_seeks_three_queues_resumes_after_rollback_and_isolates_owners() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE snapshot_history(id INTEGER PRIMARY KEY, workspace_key TEXT, storage_encoding INTEGER, sha256 TEXT, envelope_sha256 TEXT);
             CREATE INDEX history_encoding_queue ON snapshot_history(workspace_key,storage_encoding,id);
@@ -258,17 +272,20 @@ mod tests {
         db.execute("INSERT INTO snapshot_history VALUES (9,'guest',0,'f','')", []).unwrap();
         let ids = |after| db.prepare(NEXT).unwrap().query_map(params!["guest",after,high],
             |r| r.get::<_,i64>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
-        assert_eq!(ids(2), [5,8]);
+        assert_eq!(ids(2), [4]);
+        assert_eq!(ids(4), [5]);
+        assert_eq!(ids(5), [8]);
         let plan = db.prepare(&format!("EXPLAIN QUERY PLAN {NEXT}")).unwrap()
             .query_map(params!["guest",2,high], |r| r.get::<_,String>(3)).unwrap()
             .collect::<Result<Vec<_>,_>>().unwrap().join("\n");
-        assert_eq!(plan.matches("SEARCH snapshot_history USING INDEX history_encoding_queue").count(), 2, "{plan}");
+        assert_eq!(plan.matches("SEARCH snapshot_history USING INDEX history_encoding_queue").count(), 3, "{plan}");
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
-        db.execute_batch("BEGIN; UPDATE snapshot_history SET storage_encoding=2 WHERE id=5").unwrap();
+        db.execute_batch("BEGIN; UPDATE snapshot_history SET storage_encoding=3 WHERE id=5").unwrap();
         db.execute(STORE, params!["guest hash",high,5,2,1,12345]).unwrap();
         db.execute_batch("ROLLBACK").unwrap();
         let after = db.query_row(LOAD, ["guest hash"], |r| r.get::<_,i64>(1)).unwrap();
-        assert_eq!(ids(after), [5,8]);
+        assert_eq!(ids(after), [4]);
+        assert_eq!(ids(4), [5]);
         assert_eq!(db.execute(FINISH, ["guest hash"]).unwrap(), 0);
         db.execute(STORE, params!["other hash",3,3,1,0,100]).unwrap();
         db.execute(STORE, params!["guest hash",high,high,3,1,12345]).unwrap();

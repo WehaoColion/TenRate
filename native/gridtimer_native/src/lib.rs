@@ -1,3 +1,4 @@
+// 3.0.3.150 - 接入历史记录分块存储。
 // v1.0.3.1 Windows - Export workspace-scoped desktop note encryption sessions.
 // v1.0.3 Windows - Export the single-decode desktop finance overview facade.
 // v2.22.48.1 Android - Verify persisted snapshot streams without JVM payload copies.
@@ -42,6 +43,7 @@ pub mod android_canvas;
 mod android_legal_session;
 pub mod android_snapshot_codec;
 pub mod android_history_chunks;
+mod android_shared_history;
 #[cfg(not(target_os = "android"))]
 pub mod android_history_sqlite;
 pub mod android_snapshot_verifier;

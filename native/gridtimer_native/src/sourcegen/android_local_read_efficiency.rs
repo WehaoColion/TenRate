@@ -1,3 +1,4 @@
+// 3.0.3.150 - 分批回收、暂停续做，校验历史身份和附件内容。
 // 3.0.3.149 - 让重启后的手动整理优先，避免后台立即重复改写数据库。
 // 3.0.3.147 - 整理结束后比较文件长度和逻辑页数
 // v3.0.2.100 - Consume the upstream batch API without rewriting its body.
@@ -847,18 +848,118 @@ pub fn finalize_storage(path: &str, source: &str) -> Result<String, String> {
         }
         "com/ofairyo/gridtimer/ui/TimerViewModel.kt" => {
             replace(&mut output, "    private val repository = GridTimerApplication.timerRepository(application)",
-                "    private val repository = GridTimerApplication.timerRepository(application)\n    internal val storageMaintenanceState = repository.storageMaintenanceState\n    internal fun startStorageMaintenance() = repository.startStorageMaintenance()")?;
+                "    private val repository = GridTimerApplication.timerRepository(application)\n    internal val storageMaintenanceState = repository.storageMaintenanceState\n    internal val storageInfo = repository.storageInfo\n    internal fun refreshStorageInfo() = repository.refreshStorageInfo()\n    internal fun pauseStorageMaintenance() = repository.pauseStorageMaintenance()\n    internal fun startStorageMaintenance() = repository.startStorageMaintenance()")?;
         }
         "com/ofairyo/gridtimer/ui/GridTimerScreen.kt" => {
             replace(&mut output, "                                onLogout = viewModel::logoutSyncAccount,",
-                "                                onLogout = viewModel::logoutSyncAccount,\n                                storageMaintenance = viewModel.storageMaintenanceState.collectAsState().value,\n                                onReclaimStorage = viewModel::startStorageMaintenance,")?;
+                "                                onLogout = viewModel::logoutSyncAccount,\n                                storageMaintenance = viewModel.storageMaintenanceState.collectAsState().value,\n                                onReclaimStorage = viewModel::startStorageMaintenance,\n                                storageInfo = viewModel.storageInfo.collectAsState().value,\n                                onRefreshStorage = viewModel::refreshStorageInfo,\n                                onPauseStorage = viewModel::pauseStorageMaintenance,")?;
         }
         _ => {}
     }
     Ok(output)
 }
 
-const STORAGE_DATABASE: &str = r####"    // Only physical allocation changes. No logical recovery row is removed.
+const STORAGE_DATABASE: &str = r####"    // A summary uses the covering queue and current row only. Historical
+    // bodies, secrets, titles and account identifiers never enter the UI.
+    @Synchronized
+    internal fun storageInfo(owner: String): LocalStorageInfo {
+        val db = readableDatabase
+        var all = 0L
+        var shared = 0L
+        var raw = 0L
+        var legacyBlocks = 0L
+        db.rawQuery("SELECT storage_encoding,count(*) FROM snapshot_history INDEXED BY history_encoding_queue " +
+            "WHERE workspace_key=? GROUP BY storage_encoding", arrayOf(owner)).use { c ->
+            while (c.moveToNext()) {
+                all += c.getLong(1)
+                when (c.getInt(0)) {
+                    0 -> raw = c.getLong(1)
+                    2 -> legacyBlocks = c.getLong(1)
+                    3 -> shared = c.getLong(1)
+                }
+            }
+        }
+        fun number(sql: String) = db.rawQuery(sql, arrayOf(owner)).use { c ->
+            if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+        val current = number("SELECT length(CAST(app_data_json AS BLOB)) FROM current_snapshot WHERE workspace_key=?")
+        val quarantined = number("SELECT count(*) FROM snapshot_quarantine WHERE workspace_key=?")
+        val files = storageMediaFiles(owner)
+        val pending = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_storage_sweep'",
+            null).use { it.moveToFirst() } && db.rawQuery("SELECT 1 FROM history_storage_sweep WHERE owner_hash=?",
+                arrayOf("blocks1:" + sha256(owner))).use { it.moveToFirst() }
+        return LocalStorageInfo(owner, storageBytesOnDisk(), current, all, raw, legacyBlocks, shared,
+            quarantined, files.size, files.sumOf { it.length() }, pending)
+    }
+
+    private fun storageMediaFiles(owner: String): List<File> {
+        val root = File(maintenanceContext.filesDir, "note_media").canonicalFile
+        val folder = File(root, owner).canonicalFile
+        check(folder.parentFile == root)
+        if (!folder.exists()) return emptyList()
+        return checkNotNull(folder.listFiles()).filter { it.isFile && it.canonicalFile.parentFile == folder }
+            .sortedBy { it.name }
+    }
+
+    // Hash the stable identity columns rather than serialized storage. The
+    // payload itself is checked inside each transaction before publication.
+    // This independent comparison also covers untouched manifests, the current
+    // workspace, quarantine metadata and all regular workspace attachments.
+    @Synchronized
+    internal fun storageEvidence(owner: String): ByteArray {
+        val db = readableDatabase
+        val h = java.security.MessageDigest.getInstance("SHA-256")
+        fun add(bytes: ByteArray) {
+            h.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
+            h.update(bytes)
+        }
+        for (sql in listOf(
+            "SELECT schema_version,revision,item_count,updated_at_epoch_millis,sha256,envelope_sha256 FROM current_snapshot WHERE workspace_key=?",
+            "SELECT id,schema_version,revision,item_count,created_at_epoch_millis,sha256,envelope_sha256 FROM snapshot_history WHERE workspace_key=? ORDER BY id",
+            "SELECT id,source_table,source_row_id,stored_sha256,observed_sha256,stored_envelope_sha256,observed_envelope_sha256 FROM snapshot_quarantine WHERE workspace_key=? ORDER BY id"
+        )) {
+            add(sql.toByteArray())
+            db.rawQuery(sql, arrayOf(owner)).use { c ->
+                while (c.moveToNext()) {
+                    for (i in 0 until c.columnCount) add((c.getString(i) ?: "").toByteArray())
+                }
+            }
+        }
+        val buf = ByteArray(65536)
+        for (file in storageMediaFiles(owner)) {
+            add(file.name.toByteArray())
+            add(file.length().toString().toByteArray())
+            file.inputStream().use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    h.update(buf, 0, read)
+                }
+            }
+        }
+        return h.digest()
+    }
+
+    internal fun storageRemainder(owner: String, progress: StorageSweepProgress): Long =
+        readableDatabase.rawQuery("SELECT count(*) FROM snapshot_history INDEXED BY history_encoding_queue " +
+            "WHERE workspace_key=? AND storage_encoding IN (0,1,2) AND id>? AND id<=?",
+            arrayOf(owner, progress.afterId.toString(), progress.throughId.toString())).use {
+                check(it.moveToFirst())
+                it.getLong(0)
+            }
+
+    // Checkpoint only between writer transactions. An incremental database can
+    // return a bounded group of pages now, without a blocking database rewrite.
+    internal fun storageCheckpoint(): Long = tracedSnapshotMonitor("storageCheckpoint") {
+        val db = writableDatabase
+        check(!db.inTransaction())
+        val incremental = db.rawQuery("PRAGMA auto_vacuum", null).use { it.moveToFirst() && it.getInt(0) == 2 }
+        if (incremental) db.execSQL("PRAGMA incremental_vacuum(4096)")
+        db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+        storageBytesOnDisk()
+    }
+
+    // Only physical allocation changes. No logical recovery row is removed.
     internal fun reclaimUnusedStorage(workspaceKey: String, baselineBytes: Long,
         idleSavings: Long? = null, allowRewrite: Boolean = true, onStage: (StorageMaintenancePhase) -> Unit): StorageMaintenanceResult = tracedSnapshotMonitor("storageReclaim") {
         val database = writableDatabase
@@ -951,9 +1052,31 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
         return current
     }
 
+    private val mutableStorageInfo = kotlinx.coroutines.flow.MutableStateFlow<LocalStorageInfo?>(null)
+    internal val storageInfo = mutableStorageInfo.asStateFlow()
+    @Volatile private var pauseStorage = false
+    internal fun pauseStorageMaintenance() {
+        if (mutableStorageMaintenance.value.phase == StorageMaintenancePhase.HISTORY) pauseStorage = true
+    }
+
+    internal fun refreshStorageInfo() {
+        scope.launch {
+            initializationJob.join()
+            val owner = activeWorkspaceKey
+            if (explicitMaintenanceRunning()) return@launch
+            writeMutex.lock()
+            try {
+                if (owner == activeWorkspaceKey && !explicitMaintenanceRunning()) {
+                    mutableStorageInfo.value = runCatching { stateDatabase.storageInfo(owner) }.getOrNull()
+                }
+            } finally { writeMutex.unlock() }
+        }
+    }
+
     @Synchronized
     internal fun startStorageMaintenance() {
         if (mutableStorageMaintenance.value.phase.running) return
+        pauseStorage = false
         mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.WAITING)
         val owner = activeWorkspaceKey
         scope.launch {
@@ -962,34 +1085,52 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
             var previousProof: PersistPreflightStamp? = null
             try {
                 initializationJob.join()
-                var first = true
+                var before: ByteArray? = null
+                var total: Long? = null
+                var checkedAt = android.os.SystemClock.elapsedRealtime()
+                var displayedAt = 0L
                 while (true) {
-                    if (first) {
-                        first = false
-                        if (!writeMutex.tryLock()) {
-                            terminal = StorageMaintenanceState(StorageMaintenancePhase.BUSY)
-                            break
-                        }
-                    } else writeMutex.lock()
+                    writeMutex.lock()
                     try {
                         if (activeWorkspaceKey != owner || futureSchemaVersion != null ||
                             persistenceWriteBlockedReason != null || loadedFromRecoveryCandidate) {
                             terminal = StorageMaintenanceState(StorageMaintenancePhase.BLOCKED)
                             break
                         }
-                        val current = guardedStorageStep(owner, previousProof, { previousProof = it }) {
-                            stateDatabase.advanceStorageSweep(owner)
+                        if (before == null) {
+                            mutableStorageInfo.value = stateDatabase.storageInfo(owner)
+                            before = stateDatabase.storageEvidence(owner)
                         }
-                        progress = current
-                        mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.HISTORY, progress = current)
+                        val current = guardedStorageStep(owner, previousProof, { previousProof = it }) {
+                            stateDatabase.runStorageBatch(owner)
+                        }
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (total == null) total = current.examined + stateDatabase.storageRemainder(owner, current)
+                        if (now - checkedAt >= 30_000L && !current.complete) {
+                            stateDatabase.storageCheckpoint()
+                            checkedAt = now
+                        }
+                        progress = current.copy(total = checkNotNull(total), bytes = stateDatabase.storageBytesOnDisk())
+                        if (now - displayedAt >= 350L || current.complete) {
+                            mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.HISTORY, progress = progress)
+                            displayedAt = now
+                        }
+                        if (pauseStorage && !current.complete) {
+                            terminal = StorageMaintenanceState(StorageMaintenancePhase.PAUSED, progress = progress)
+                            break
+                        }
                         if (current.complete) {
                             verifiedWritePreflight = null
                             val result = stateDatabase.reclaimUnusedStorage(owner, current.baselineBytes) { phase ->
-                                mutableStorageMaintenance.value = StorageMaintenanceState(phase, progress = current)
+                                mutableStorageMaintenance.value = StorageMaintenanceState(phase, progress = progress)
                             }
+                            mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.VERIFYING, progress = progress)
+                            val unchanged = checkNotNull(before).contentEquals(stateDatabase.storageEvidence(owner))
+                            mutableStorageInfo.value = stateDatabase.storageInfo(owner)
                             terminal = StorageMaintenanceState(
-                                if (result.afterBytes < result.beforeBytes) StorageMaintenancePhase.DONE
-                                else StorageMaintenancePhase.NO_GAIN, result, current)
+                                if (!unchanged) StorageMaintenancePhase.CHANGED
+                                else if (result.afterBytes < result.beforeBytes) StorageMaintenancePhase.DONE
+                                else StorageMaintenancePhase.NO_GAIN, result, progress)
                             break
                         }
                     } finally {
@@ -1016,6 +1157,7 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
                 // Publish the time before the terminal phase releases idle work.
                 lastManualStorageEnd = android.os.SystemClock.elapsedRealtime()
                 mutableStorageMaintenance.value = terminal
+                refreshStorageInfo()
             }
         }
     }
@@ -1026,10 +1168,17 @@ const STORAGE_STATE: &str = r####"
 
 internal enum class StorageMaintenancePhase(val running: Boolean) {
     IDLE(false), WAITING(true), HISTORY(true), CHECKPOINT(true), MEASURING(true),
-    VACUUM(true), FINAL_CHECKPOINT(true), FINAL_MEASURE(true),
+    VACUUM(true), FINAL_CHECKPOINT(true), FINAL_MEASURE(true), VERIFYING(true),
+    PAUSED(false), CHANGED(false),
     DONE(false), NO_GAIN(false), BUSY(false), BLOCKED(false),
     INSUFFICIENT_SPACE(false), INSUFFICIENT_MEMORY(false), FAILED(false)
 }
+
+internal data class LocalStorageInfo(
+    val owner: String, val bytes: Long, val current: Long, val all: Long, val raw: Long,
+    val legacyBlocks: Long, val shared: Long, val quarantined: Long, val files: Int,
+    val mediaBytes: Long, val pending: Boolean
+)
 
 internal data class StorageMaintenanceResult(
     val beforeBytes: Long,
@@ -1038,7 +1187,8 @@ internal data class StorageMaintenanceResult(
 )
 
 internal data class StorageSweepProgress(
-    val throughId: Long, val afterId: Long, val examined: Long, val rewritten: Long, val baselineBytes: Long
+    val throughId: Long, val afterId: Long, val examined: Long, val rewritten: Long, val baselineBytes: Long,
+    val total: Long = 0L, val bytes: Long = 0L
 ) {
     val complete: Boolean get() = afterId == throughId
 }

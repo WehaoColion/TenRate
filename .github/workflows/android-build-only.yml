@@ -1,8 +1,8 @@
-# 3.0.3.149 - Compile and sign only. No device or publishing jobs.
-name: Android build only 3.0.3.149
+# 3.0.3.150 - Compile and sign only. No device or publishing jobs.
+name: Android build only 3.0.3.150
 on:
   push:
-    branches: ['fix/android-3.0.3.149']
+    branches: ['fix/android-3.0.3.150']
 
 permissions:
   contents: read
@@ -170,6 +170,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Timer drag, filtering or projection regression' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --bin gridtimer_sourcegen
           if ($LASTEXITCODE -ne 0) { throw 'Source generator tests failed' }
+          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_shared_history::tests -- --nocapture | Tee-Object -Variable blockTests
+          if ($LASTEXITCODE -ne 0 -or !($blockTests -match '3 passed; 0 failed')) { throw 'Shared history transaction checks failed' }
+          $codec = 'native/gridtimer_native/src/android_shared_history.rs'
+          $cases = 'native/gridtimer_native/src/android_shared_history_tests.rs'
+          $source = [IO.File]::ReadAllText($codec)
+          $checks = [IO.File]::ReadAllText($cases)
+          try {
+            $caption = $checks.Replace('large history roundtrip rows=', 'verified history rows=')
+            if ($caption -ceq $checks) { throw 'Report wording mutation missing' }
+            [IO.File]::WriteAllText($cases,$caption)
+            cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_shared_history::tests -- --nocapture | Tee-Object -Variable same
+            if ($LASTEXITCODE -ne 0 -or !($same -match 'verified history rows=5')) { throw 'Presentation change affected recovery' }
+            [IO.File]::WriteAllText($cases,$checks)
+            $mutated = $source.Replace('!verifier::verify_snapshot(&self.output, prefix, expected, envelope, supported)', 'false')
+            if ($mutated -ceq $source) { throw 'Readback guard mutation missing' }
+            [IO.File]::WriteAllText($codec,$mutated)
+            cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib android_shared_history::tests::original_metadata_and_bytes_must_survive_every_read -- --exact 2>&1 | Tee-Object -Variable broken
+            if ($LASTEXITCODE -eq 0 -or !($broken -match 'changed source must not publish')) { throw 'Missing history verification was not caught' }
+            'Shared history wording accepted and removed readback verification rejected'
+          } finally {
+            [IO.File]::WriteAllText($codec,$source)
+            [IO.File]::WriteAllText($cases,$checks)
+          }
+          git diff --exit-code -- $codec $cases
+          if ($LASTEXITCODE -ne 0) { throw 'Release sources changed during history checks' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib product_identity::tests
           if ($LASTEXITCODE -ne 0) { throw 'Product identity tests failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib sync_current_tie_ | Tee-Object -Variable tieTests

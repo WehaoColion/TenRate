@@ -1,3 +1,4 @@
+// 3.0.3.150 - 显示本机容量、整理进度和比对结果。
 // v3.0.2.62 - Show actual storage maintenance stages and exact recovered bytes.
 // v3.0.2.49 - Explicit storage maintenance and actual before/after physical size.
 // v2.23.2.20 - Keep update history visible when versions do not match.
@@ -109,6 +110,9 @@ internal fun MyAccountScreen(
     onLogout: () -> Unit,
     storageMaintenance: StorageMaintenanceState,
     onReclaimStorage: () -> Unit,
+    storageInfo: com.ofairyo.gridtimer.data.LocalStorageInfo?,
+    onRefreshStorage: () -> Unit,
+    onPauseStorage: () -> Unit,
     onThemeModeSelected: (ThemeMode) -> Unit,
     bottomContentPadding: Dp,
     initialAiExpanded: Boolean = false,
@@ -122,6 +126,14 @@ internal fun MyAccountScreen(
     var languagePickerExpanded by rememberSaveable { mutableStateOf(false) }
     val systemLocale = rememberSystemLocale()
     val selectedLanguage = AppLanguage.currentSelection()
+    val storageView = androidx.compose.ui.platform.LocalView.current
+    LaunchedEffect(workspaceKey) { onRefreshStorage() }
+    DisposableEffect(storageView, storageMaintenance.phase.running) {
+        val keep = storageView.keepScreenOn
+        val holding = storageMaintenance.phase.running
+        if (holding) storageView.keepScreenOn = true
+        onDispose { if (holding) storageView.keepScreenOn = keep }
+    }
     val settingsListState = rememberLazyListState()
     LaunchedEffect(initialAiExpanded) {
         if (initialAiExpanded) settingsListState.scrollToItem(2)
@@ -521,13 +533,43 @@ internal fun MyAccountScreen(
                 val heading = if (chinese) "存储整理" else "Storage maintenance"
                 Text(heading, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
                 Text(if (chinese) "回收数据库空闲空间，不删除正文、版本或附件。" else "Reclaim unused database space without deleting documents, versions or attachments.", style = MaterialTheme.typography.bodySmall)
-                TextButton(enabled = !running, onClick = { confirming = true }) {
-                    Text(if (running) (if (chinese) "正在整理存储…" else "Reclaiming space…") else (if (chinese) "回收空闲空间" else "Reclaim unused space"))
+                val context = LocalContext.current
+                fun capacity(bytes: Long) = android.text.format.Formatter.formatFileSize(context, bytes)
+                val info = storageInfo?.takeIf { it.owner == workspaceKey }
+                if (info != null) {
+                    val currentSize = if (running) storageMaintenance.progress?.bytes ?: info.bytes else info.bytes
+                    Text(if (chinese) "本机数据库  " + capacity(currentSize)
+                        else "Local database  " + capacity(currentSize), style = MaterialTheme.typography.bodyMedium)
+                    Text(if (chinese) "当前工作区  " + capacity(info.current) + "    附件  " + capacity(info.mediaBytes)
+                        else "Workspace  " + capacity(info.current) + "    Files  " + capacity(info.mediaBytes),
+                        style = MaterialTheme.typography.bodySmall)
+                    Text(if (chinese) "历史 " + info.all + " 条，已共享 " + info.shared + " 条，旧分块 " + info.legacyBlocks + " 条"
+                        else "History " + info.all + " · Shared " + info.shared + " · Older blocks " + info.legacyBlocks,
+                        style = MaterialTheme.typography.bodySmall)
+                    Text(if (chinese) "原文 " + info.raw + " 条，隔离 " + info.quarantined + " 条，附件 " + info.files + " 个"
+                        else "Raw " + info.raw + " · Quarantine " + info.quarantined + " · Files " + info.files,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Row {
+                    TextButton(enabled = !running, onClick = { confirming = true }) {
+                        val resume = info?.pending == true || phase == StorageMaintenancePhase.PAUSED
+                        Text(when {
+                            running -> if (chinese) "正在整理存储…" else "Reclaiming space…"
+                            resume -> if (chinese) "继续整理" else "Resume"
+                            else -> if (chinese) "回收空闲空间" else "Reclaim unused space"
+                        })
+                    }
+                    if (phase == StorageMaintenancePhase.HISTORY) {
+                        TextButton(onClick = onPauseStorage) { Text(if (chinese) "暂停" else "Pause") }
+                    } else if (!running) {
+                        TextButton(onClick = onRefreshStorage) { Text(if (chinese) "刷新用量" else "Refresh") }
+                    }
                 }
                 if (running) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(
                         when (phase) {
+                            StorageMaintenancePhase.VERIFYING -> if (chinese) "正在复核历史记录和附件" else "Verifying history and files"
                             StorageMaintenancePhase.WAITING -> if (chinese) "正在准备，检查保存状态" else "Preparing and checking save state"
                             StorageMaintenancePhase.HISTORY -> if (chinese) "正在核对和整理历史记录" else "Checking and compacting history"
                             StorageMaintenancePhase.CHECKPOINT -> if (chinese) "正在合并数据库日志" else "Checkpointing database log"
@@ -539,15 +581,16 @@ internal fun MyAccountScreen(
                         },
                         style = MaterialTheme.typography.bodyMedium
                     )
-                    Text(if (chinese) "按实际执行阶段显示；SQLite 不提供准确剩余时间。" else "Shows actual stages; SQLite does not report an exact remaining time.", style = MaterialTheme.typography.bodySmall)
                 }
                 storageMaintenance.progress?.let { progress ->
-                    Text(if (chinese) "已检查 ${progress.examined} 条，已转换 ${progress.rewritten} 条"
+                    Text(if (chinese) "已检查 " + progress.examined + " / " + progress.total + " 条，已转换 " + progress.rewritten + " 条"
                         else "Checked ${progress.examined} records, converted ${progress.rewritten}",
                         style = MaterialTheme.typography.bodySmall)
                 }
                 val terminalMessage = when (phase) {
-                    StorageMaintenancePhase.DONE -> if (chinese) "整理完成" else "Maintenance complete"
+                    StorageMaintenancePhase.DONE -> if (chinese) "整理完成，记录摘要和附件校验一致" else "History and file checks matched"
+                    StorageMaintenancePhase.PAUSED -> if (chinese) "已暂停，进度已保存" else "Paused. Progress saved"
+                    StorageMaintenancePhase.CHANGED -> if (chinese) "整理期间数据有变化，请复核记录和附件" else "Data changed during maintenance. Check history and files."
                     StorageMaintenancePhase.NO_GAIN -> if (chinese) "整理完成，未回收物理空间。有效历史快照不属于空闲页。" else "Complete, no physical space reclaimed. Retained history is not free space."
                     StorageMaintenancePhase.BUSY -> if (chinese) "数据库正在保存，请稍后重试。" else "Database is busy saving. Try again later."
                     StorageMaintenancePhase.BLOCKED -> if (chinese) "当前处于恢复或写入保护状态，暂不能整理。" else "Maintenance is blocked by recovery or write protection."
@@ -559,7 +602,6 @@ internal fun MyAccountScreen(
                 terminalMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium,
                     color = if (phase == StorageMaintenancePhase.DONE || phase == StorageMaintenancePhase.NO_GAIN) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error) }
                 storageMaintenance.result?.let { result ->
-                    val context = LocalContext.current
                     Text((if (chinese) "整理前" else "Before") + " " + android.text.format.Formatter.formatFileSize(context, result.beforeBytes))
                     Text((if (chinese) "整理后" else "After") + " " + android.text.format.Formatter.formatFileSize(context, result.afterBytes))
                     Text((if (chinese) "实际回收" else "Reclaimed") + " " + (result.beforeBytes - result.afterBytes).coerceAtLeast(0L) + (if (chinese) " 字节" else " bytes"))
