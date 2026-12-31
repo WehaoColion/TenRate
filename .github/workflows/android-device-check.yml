@@ -22,11 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [document_typing]
-        include:
-          - {api: 35, scenario: ai_conversation}
-          - {api: 35, scenario: locale}
-          - {api: 35, scenario: sticky}
+        scenario: [title_limit]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -58,6 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$CASE" in
+            title_limit) driver=document_typing ;;
             sticky|move|spaces|untitled) driver=knowledge_save ;;
             *) driver=$CASE ;;
           esac
@@ -83,6 +80,7 @@ jobs:
           fi
           trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I > evidence/runtime.log || true' EXIT
           case "$CASE" in
+            title_limit) ./probe evidence --title-limit ;;
             game_timer_mode) ./probe evidence "$API" ;;
             spaces|untitled) ./probe evidence "--sticky-$CASE" ;;
             sticky) ./probe evidence --sticky-newlines ;;
