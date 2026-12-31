@@ -244,6 +244,24 @@ fn header_keys(digits: &str) -> Result<(),String> {
     Ok(())
 }
 
+// Seed the isolated clipboard through the same signed field. Prove that the
+// two characters paste as a unit when space is available, then replace them.
+fn prepare_overlap(root:&Path, get:impl Fn()->Result<String,String>)->Result<(),String>{
+    let all=||->Result<(),String>{
+        cmd(&["shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A"])?;
+        sleep(Duration::from_millis(950));Ok(())
+    };
+    header_keys("68")?;
+    if get()? != "68" {return Err("Bad clipboard source".into());}
+    all()?;
+    key("KEYCODE_COPY")?;
+    key("KEYCODE_MOVE_END")?;
+    key("KEYCODE_PASTE")?;
+    capture(root,"clipboard_control");
+    if get()? != "6868" {return Err("Missing clipboard round trip".into());}
+    all()
+}
+
 pub(super) fn header(root:&Path, folder:bool) -> Result<String,String> {
     if !folder {
         match std::env::var("CASE").as_deref() {
@@ -279,6 +297,11 @@ pub(super) fn header(root:&Path, folder:bool) -> Result<String,String> {
     if field.label!=name {return Err(format!("Unexpected initial title length {}",field.label.len()));}
     tap(&field)?;
     cmd(&["shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A"])?;
+    let paste=folder && std::env::var("CASE").as_deref()==Ok("paste_folder");
+    if paste {
+        sleep(Duration::from_millis(950));
+        prepare_overlap(root,||Ok(header_field(true)?.label))?;
+    }
     let input=format!("{}987654321","6025917438".repeat(11));
     header_keys(&input)?;
     let initial=header_field(folder)?.label;
@@ -294,12 +317,17 @@ pub(super) fn header(root:&Path, folder:bool) -> Result<String,String> {
         key("KEYCODE_DPAD_LEFT")?;
         capture(root,"header_at_start");
     }
-    header_keys("4")?;
-    let full=format!("4{input}");
-    if header_field(folder)?.label!=full {return Err("Leading insertion did not preserve the suffix at 119".into());}
+    let full=if paste {
+        key("KEYCODE_PASTE")?;
+        format!("6{input}")
+    } else {
+        header_keys("4")?;
+        format!("4{input}")
+    };
+    if !paste && header_field(folder)?.label!=full {return Err("Leading insertion did not preserve the suffix at 119".into());}
     capture(root,"header_full");
     if folder {
-        header_keys("5")?;
+        if !paste {header_keys("5")?;}
     } else {
         // The sticky header has no 120-character truncation policy.
         cmd(&["shell","input","keyboard","keyevent","KEYCODE_DEL","KEYCODE_4"])?;
@@ -332,6 +360,7 @@ pub(super) fn header(root:&Path, folder:bool) -> Result<String,String> {
     fs::write(root.join("header_result.txt"),&report).map_err(|e|e.to_string())?;
     println!("{report}");
     if full!=actual || full!=stored {return Err("Original suffix lost while editing title".into());}
+    if paste {return Ok(format!("{version} folder: clipped a two-character paste to one and verified the original 119 digits."));}
     Ok(format!("{version} {}: selected title replaced with 119 keys, leading insert and subsequent edit verified in UI and stopped SQLite.",if folder {"folder rename"}else{"sticky title"}))
 }
 
@@ -374,15 +403,23 @@ pub(super) fn ledger(root:&Path,limit:bool) -> Result<String,String> {
     let wanted=if limit {
         let initial="6025917438602591743860987654321";
         assert_eq!(initial.len(),31);
+        let paste=std::env::var("CASE").as_deref()==Ok("paste_income");
+        if paste {prepare_overlap(root,||Ok(income_node(&dump()?,source)?.label))?;}
         header_keys(initial)?;
         if income_node(&dump()?,source)?.label!=initial {return Err("31 digits missing before limit".into());}
+        if paste {capture(root,"paste_seed");}
         key("KEYCODE_MOVE_HOME")?;
-        header_keys("4")?;
-        let full=format!("4{initial}");
-        if income_node(&dump()?,source)?.label!=full {return Err("Leading insertion failed at 31".into());}
-        capture(root,"full");
-        header_keys("5")?;
-        full
+        if paste {
+            key("KEYCODE_PASTE")?;
+            format!("6{initial}")
+        } else {
+            header_keys("4")?;
+            let full=format!("4{initial}");
+            if income_node(&dump()?,source)?.label!=full {return Err("Leading insertion failed at 31".into());}
+            capture(root,"full");
+            header_keys("5")?;
+            full
+        }
     } else {
         cmd(&["shell","input","text","82731"])?;
         "82731".to_string()

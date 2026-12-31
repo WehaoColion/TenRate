@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [paste_page]
+        scenario: [paste_folder, paste_income]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -97,7 +97,13 @@ jobs:
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --user 0 --locales zh-CN
           fi
           trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I InputDispatcher:I > evidence/runtime.log || true' EXIT
-          if [[ $CASE = select_page || $CASE = paste_page ]]; then timeout 2400 ./probe evidence --page-position; else timeout 1800 ./probe evidence --sticky-title; fi
+          case "$CASE" in
+            select_page|paste_page) timeout 2400 ./probe evidence --page-position ;;
+            paste_folder) timeout 1000 ./probe evidence --folder-title ;;
+            paste_income) timeout 1000 ./probe evidence --income-limit ;;
+            select_title) timeout 1800 ./probe evidence --sticky-title ;;
+            *) exit 2 ;;
+          esac
           SH
           bash -n run-device.sh
       - name: Run signed APK on an isolated Pixel 6
