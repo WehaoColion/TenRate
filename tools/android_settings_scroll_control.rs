@@ -42,7 +42,9 @@ fn main() -> Result<(),String> {
     let before=screen()?;
     let swipe=|a: &str,b: &str| -> Result<(), String> {
         adb(&["shell","input","swipe",&x,a,&x,b,"440"])?;
-        sleep(Duration::from_millis(950));
+        // Capture after the Settings fling settles. The primary app frames
+        // were collected by the original driver before we opened Settings.
+        sleep(Duration::from_millis(2800));
         Ok(())
     };
     // The rotating timestamp buffer holds 120 frames. Reset only Settings
@@ -61,7 +63,13 @@ fn main() -> Result<(),String> {
         let rows:usize=section.split("---PROFILEDATA---").skip(1).step_by(2)
             .map(|part| part.trim().lines().skip(1).filter(|l|!l.trim().is_empty()).count())
             .sum();
-        if rows != n as usize { return Err(format!("Incomplete control {index}: {n} rendered, {rows} retained")); }
+        if rows != n as usize {
+            let reason=format!("Incomplete control {index}: {n} rendered, {rows} retained");
+            fs::write(out.join("settings-control.txt"),&reason).map_err(|e|e.to_string())?;
+            fs::write(out.join("settings-frames.txt"),format!("{frames}\n=== Incomplete {index} ===\n{section}"))
+                .map_err(|e|e.to_string())?;
+            return Err(reason);
+        }
         count += n;
         frames.push_str(&format!("\n=== Gesture {index}: {n} frames ===\n{section}\n"));
         if index == 1 && screen()? == before { return Err("No movement in comparison list".into()); }

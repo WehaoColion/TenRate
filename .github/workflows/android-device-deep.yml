@@ -8,9 +8,10 @@ permissions:
   contents: read
   actions: read
 env:
-  SOURCE_SHA: 38655baac5b2baa9c128f520f0aca6ae4eca07a4
-  SOURCE_RUN: '52962252975'
-  APK_SHA256: 0b5761ab609b97d566395985770fd15625a7c09e6976d5acd4b5de20c24256df
+  SOURCE_SHA: 62e70806bf4b564d23ae62e8c679f0d13f343b10
+  SOURCE_TREE: 26d5adedf15d54cd8c9ca64800298a7f4d42c028
+  SOURCE_RUN: '52976281776'
+  APK_SHA256: 132065b150217f7b9532239eb217f3a1e47130d13271d0d5635a74029226f058
 
 jobs:
   release:
@@ -28,6 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
           version=$(awk '/^        versionName /{gsub(/\047/,"",$2);print $2}' app/build.gradle)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source.json"
@@ -124,11 +126,20 @@ jobs:
           test "${#candidates[@]}" -eq 1
           printf '%s  %s\n' "$APK_SHA256" "${candidates[0]}" | sha256sum --check
           test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
-          for path in app native gradle; do test "$(git rev-parse HEAD:$path)" = "$(git -C driver rev-parse HEAD:$path)"; done
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
           rustc --edition=2021 -D warnings -O driver/tools/android_clean_launcher.rs -o preinstall_check
-          # Match the existing payload, batch boundaries, readback and visual assertions.
-          # Timestamp each virtual key pair at dispatch so the guest does not discard late keys.
-          cp driver/tools/android_{document_typing_probe,editor_viewport,input_burst}.rs tools/
+          cat > "$RUNNER_TEMP/installed-input.sh" <<'SCRIPT'
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
+          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$APK_SHA256"
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          printf 'Verified installed APK SHA256=%s API=%s\n' "$actual" "$api"
+          SCRIPT
       - uses: actions/download-artifact@v4
         with:
           name: android-sqlite-readback-x86_64
@@ -239,6 +250,7 @@ jobs:
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             timeout 520 ./preinstall_check
             adb install -r signed_apk/tenfold_v*.apk
+            timeout 60 bash "$RUNNER_TEMP/installed-input.sh" "${{ matrix.api }}"
             adb push readback_probe/android_history_fixture /data/local/tmp/tenrate_history_readback
             test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             test "${{ matrix.history }}" != baseline || ./knowledge_save_probe pdf_attachment_evidence --pdf-attachment || touch pdf_attachment_failed
@@ -258,6 +270,7 @@ jobs:
             test "${{ matrix.history }}" != baseline || (timeout 45s adb -e wait-for-device && timeout 15s ./knowledge_save_probe knowledge_save_evidence --before-reset && adb -e shell pm clear com.ofairyo.gridtimer)
             test "${{ matrix.history }}" != baseline || adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN
             test "${{ matrix.history }}" != baseline || ./knowledge_save_probe migration_evidence --storage-migration || touch migration_failed
+            if test "${{ matrix.history }}" = baseline && test -d migration_evidence; then adb logcat -b main -d -v threadtime -s StorageReclaim:I StorageIdle:I '*:S' > migration_evidence/storage.log; fi
             grep -Fx 'profile=${{ matrix.history }}' knowledge_save_evidence/stress_profile.txt
             test ! -f knowledge_move_failed
             if test "${{ matrix.history }}" = baseline; then test -s knowledge_move_evidence/report.md && grep -F "PASS: Android $EXPECTED_KNOWLEDGE_MOVE_VERSION moved" knowledge_move_evidence/report.md; fi
@@ -349,8 +362,20 @@ jobs:
           test "${#candidates[@]}" -eq 1
           printf '%s  %s\n' "$APK_SHA256" "${candidates[0]}" | sha256sum --check
           test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
-          for path in app native gradle; do test "$(git rev-parse HEAD:$path)" = "$(git -C driver rev-parse HEAD:$path)"; done
+          test "$(git show -s --format=%T HEAD)" = "$SOURCE_TREE"
           rustc --edition=2021 -D warnings -O driver/tools/android_clean_launcher.rs -o preinstall_check
+          cat > "$RUNNER_TEMP/installed-input.sh" <<'SCRIPT'
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
+          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$APK_SHA256"
+          api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          test "$api" = "$1"
+          printf 'Verified installed APK SHA256=%s API=%s\n' "$actual" "$api"
+          SCRIPT
       - uses: actions/download-artifact@v4
         with:
           name: android-sqlite-readback-x86_64
@@ -406,6 +431,7 @@ jobs:
             test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
             timeout 520 ./preinstall_check
             adb install -r signed_apk/tenfold_v*.apk
+            timeout 60 bash "$RUNNER_TEMP/installed-input.sh" "${{ matrix.api }}"
             adb push readback_probe/android_history_fixture /data/local/tmp/tenrate_history_readback
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --locales zh-CN || true
             ./knowledge_save_probe storage_growth_evidence --storage-growth
