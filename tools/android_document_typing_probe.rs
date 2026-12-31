@@ -189,6 +189,57 @@ fn grips()->Result<Vec<Node>,String>{
 }
 // Start at 119. A successful leading insert proves that the caret is
 // at the front. One more key must not silently evict the original suffix.
+// Same signed editor, keyboard, and numeric prefix. Every transition and
+// overflow is independently read back. No taps or key sequences are retried.
+fn page_position(out:&Path)->Result<String,String>{
+    if env::var("RUNNER_ENVIRONMENT").as_deref()!=Ok("github-hosted") ||
+        env::var("CASE").as_deref()!=Ok("select_page") ||
+        !env::var("ANDROID_SERIAL").unwrap_or_default().starts_with("emulator-") ||
+        command(&["shell","getprop","ro.kernel.qemu"])?.trim()!="1" {
+        return Err("An isolated hosted guest is required".into());
+    }
+    let cycles=match env::var("POSITION_CYCLES").as_deref() {
+        Ok("3")=>3,
+        Ok("9")=>9,
+        _=>return Err("Unknown number of balanced trials".into()),
+    };
+    let get=||edit_fields()?.into_iter().next().map(|f|f.text).ok_or("Missing active title".to_string());
+    let mut csv=String::from("trial,mode,seed,expected,current,overflow,exact\n");
+    let mut issues=0usize;
+    let mut modes=Vec::new();
+    for _ in 0..cycles { modes.extend(["immediate","settled","keyboard","keyboard","settled","immediate"]); }
+    for (i,mode) in modes.into_iter().enumerate(){
+        let seed=format!("{}{}","6025917438".repeat(11),987654321-i);
+        if i>0{
+            command(&["shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A"])?;
+            sleep(Duration::from_millis(900));
+        }
+        for part in seed.as_bytes().chunks(20){write_text(std::str::from_utf8(part).unwrap())?;}
+        if get()?!=seed{evidence(out,"failed_setup");return Err(format!("Title fixture did not reach the editor in trial {i}"));}
+        if mode=="keyboard"{
+            command(&["shell","input","keyboard","keyevent","KEYCODE_MOVE_HOME"])?;
+        }else{
+            command(&["shell","input","keyevent","KEYCODE_MOVE_HOME"])?;
+        }
+        if mode=="settled"{sleep(Duration::from_millis(650));}
+        write_text("4")?;
+        let current=get()?;
+        let expected=format!("4{seed}");
+        write_text("5")?;
+        let overflow=get()?;
+        let exact=current==expected&&overflow==expected;
+        csv.push_str(&format!("{i},{mode},{seed},{expected},{current},{overflow},{exact}\n"));
+        fs::write(out.join("page_trials.csv"),&csv).map_err(|e|e.to_string())?;
+        println!("Title position {i} source={mode} exact={exact} suffix_intact={}",overflow==current);
+        if !exact{
+            issues+=1;
+            evidence(out,&format!("position_{i}"));
+        }
+    }
+    if issues>0 {return Err(format!("{issues} Home or overflow failures"));}
+    Ok(format!("{} exact immediate or delayed Home insertions and rejected excess characters.",cycles*6))
+}
+
 fn title_limit(out: &Path) -> Result<String, String> {
     let original = format!("{}987654321", "6025917438".repeat(11));
     for part in original.as_bytes().chunks(20) {
@@ -263,6 +314,7 @@ fn run(out:&Path)->Result<String,String>{
     let fields=edit_fields()?;
     if fields.is_empty(){return Err("Document editor did not show any editable fields".into());}
     tap(&fields[0])?;
+    if env::args().nth(2).as_deref() == Some("--page-position") { return page_position(out); }
     if env::args().nth(2).as_deref() == Some("--title-limit") {
         return title_limit(out);
     }
