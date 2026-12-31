@@ -15,6 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [36]
+        photo: [live, historical]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,7 +46,7 @@ jobs:
           bash tools/install_android_storage_test_image.sh '${{ matrix.api }}'
           python3 -m unittest discover -s tools -p 'test_stable_v5*.py'
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
-      - name: Confirm exact old titles and both visible image generations
+      - name: Observe a synthetic thumbnail without selecting media or installing any candidate
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
@@ -57,12 +58,12 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
           script: |
             timeout 520 ./preinstall_check
-            bash tools/stable_v5_preflight_ci.sh '${{ matrix.api }}'
+            SAMPLE_ONLY='${{ matrix.photo }}' bash tools/stable_v5_preflight_ci.sh '${{ matrix.api }}'
       - name: Keep synthetic structural receipts only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: old-ui-diag-${{ matrix.api }}-${{ github.sha }}-${{ github.run_attempt }}
+          name: old-ui-diag-${{ matrix.photo }}-${{ matrix.api }}-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/old-ui-receipts/*.json
           if-no-files-found: warn
           retention-days: 3
@@ -70,7 +71,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: preinstall-api${{ matrix.api }}-${{ github.run_attempt }}
+          name: preinstall-${{ matrix.photo }}-api${{ matrix.api }}-${{ github.run_attempt }}
           path: preinstall/
           if-no-files-found: ignore
           retention-days: 3
