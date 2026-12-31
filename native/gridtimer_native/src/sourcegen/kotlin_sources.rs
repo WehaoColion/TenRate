@@ -59757,22 +59757,26 @@ private fun looksLikeSmartisanMarkdown(text: String): Boolean {
     }
 }
 
-// The collection can display a derived title. Editing always starts with
-// the actual fields, including an empty title and a Markdown first line.
-internal fun NoteEntry.toSmartisanDraft(): SmartisanNoteDraft {
-    val resolved = resolvedDocument()
-    val textBlocks = resolved.blocks.filter { it.type == NoteBlockType.TEXT }
-    val text = if (resolved.richTextEnabled) {
-        resolved.richTextPlainText.ifEmpty {
-            resolved.copy(blocks = textBlocks).plainText(preserveStructure = true)
-        }
+// A title derived for the list is never a field in the editable document.
+private fun authoredBody(document: NoteDocument): String {
+    if (document.richTextEnabled && document.richTextPlainText.isNotEmpty()) {
+        return document.richTextPlainText
+    }
+    val textBlocks = document.blocks.filter { it.type == NoteBlockType.TEXT }
+    return if (document.richTextEnabled) {
+        document.copy(blocks = textBlocks).plainText(preserveStructure = true)
     } else {
         textBlocks.joinToString("\n\n") { it.text }
     }
+}
+
+internal fun NoteEntry.toSmartisanDraft(): SmartisanNoteDraft {
+    val resolved = resolvedDocument()
+    val text = authoredBody(resolved)
     return SmartisanNoteDraft(
         title = title,
         plainBody = text.replace("\r\n", "\n").replace('\r', '\n'),
-        richBodyHtml = textBlocks.firstOrNull()?.text.orEmpty(),
+        richBodyHtml = resolved.blocks.firstOrNull { it.type == NoteBlockType.TEXT }?.text.orEmpty(),
         richTextEnabled = resolved.richTextEnabled
     )
 }

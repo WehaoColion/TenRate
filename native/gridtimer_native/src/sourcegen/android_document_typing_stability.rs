@@ -242,7 +242,19 @@ private fun Modifier.documentSaveReceipt(state: DocumentEditorSaveState): Modifi
     // Enter previously changed the literal heading (StableHeading -> Stable heading).
     // Use the Compose 1.6 KeyboardOptions API from the pinned BOM.
     replace_once(source, "                            value = textFieldState,\n                            onValueChange = onTextChanged,",
-        "                            value = textFieldState,\n                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),\n                            onValueChange = { incoming ->\n                                if (preImeKeyCounts != null) {\n                                    val actual = readTextFieldState()\n                                    if (incoming.text.length + 1 < actual.text.length) {\n                                        android.util.Log.i(\"NoteSaveLatency\", \"phase=doc_reduction before=\" + actual.text.length +\n                                            \" after=\" + incoming.text.length + \" projected=\" + textFieldState.text.length +\n                                            \" selected=\" + (actual.selection.max - actual.selection.min))\n                                    }\n                                }\n                                onTextChanged(incoming)\n                            },")?;
+        r#"                            value = textFieldState,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrect = false),
+                            onValueChange = { incoming ->
+                                if (preImeKeyCounts != null) {
+                                    val actual = readTextFieldState()
+                                    if (incoming.text.length + 1 < actual.text.length) {
+                                        android.util.Log.i("NoteSaveLatency", "phase=doc_reduction before=" + actual.text.length +
+                                            " after=" + incoming.text.length + " projected=" + textFieldState.text.length +
+                                            " selected=" + (actual.selection.max - actual.selection.min))
+                                    }
+                                }
+                                onTextChanged(incoming)
+                            },"#)?;
     // The editor owns the latest TextFieldValue; a block's recomposed value is
     // only a projection. Focus loss must never replay that potentially stale
     // projection, especially after splitting a block or finishing an IME edit.

@@ -372,7 +372,7 @@ jobs:
                 if ($ran.Count -ne 1 -or $ran[0].skipped) { throw "Missing domain case $editCase" }
                 if ($variant.accepted) {
                   if ($ran[0].failure) { throw "Cosmetic change affected $editCase" }
-                } elseif ($ran[0].failure.type -ne 'java.lang.AssertionError') {
+                } elseif ($ran[0].failure.type -notin @('java.lang.AssertionError', 'org.junit.ComparisonFailure')) {
                   throw "Removed guard was not detected by $editCase"
                 }
                 Write-Output "Checked $editCase cosmetic=$($variant.accepted)"
