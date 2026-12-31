@@ -1,12 +1,10 @@
 //! Bounded, read-only IME observations for the Linux-hosted Android share probe.
 use std::{process::Command, thread::sleep, time::Duration};
 
-// Android's mksh supports pipefail. Keep timeout diagnostics, consume the dump
-// to EOF, and print the completion record only if both producer and grep exit 0.
-const READ: &str = "set -o pipefail && dumpsys -t 12 input_method | grep -E '^[[:space:]]*mInputShown=|DUMP TIMEOUT|DUMP SKIPPED|Permission Denial' && echo TENRATE_IME_END";
-
-// The fallback does not run a downstream command on the device. Even in
-// retry mode demand a complete new dump; keep the raw dump out of CI logs.
+// 3.0.3.149 - Read a complete sample even on the first attempt. On API 35
+// toybox grep -E can fault on the IME dump. Parse on the runner, keep all
+// deadlines and require a unique current value plus a clean end marker.
+const READ: &str = "dumpsys -t 12 input_method && printf '\\nTENRATE_IME_END\\n'";
 const READ_FULL: &str = "dumpsys -t 25 input_method && printf '\\nTENRATE_IME_END\\n'";
 
 fn parse_full(s: &str) -> Result<bool, String> {
@@ -35,15 +33,6 @@ fn parse_full(s: &str) -> Result<bool, String> {
     Err("incomplete, malformed or ambiguous current IME observation".into())
 }
 
-fn parse(s: &str) -> Result<bool, String> {
-    let mut lines = s.lines().map(str::trim);
-    match (lines.next(), lines.next(), lines.next()) {
-        (Some("mInputShown=true"), Some("TENRATE_IME_END"), None) => Ok(true),
-        (Some("mInputShown=false"), Some("TENRATE_IME_END"), None) => Ok(false),
-        _ => Err("incomplete, malformed or ambiguous current IME observation".into()),
-    }
-}
-
 fn sample(full: bool) -> Result<String, String> {
     // wait-for-device and the query share a single hard cap. In CI the adb
     // target was pinned at scenario start. No remote files or previous results.
@@ -61,7 +50,7 @@ fn sample(full: bool) -> Result<String, String> {
 fn observe(mut read: impl FnMut(bool) -> Result<String,String>, mut retry: impl FnMut(u64)) -> Result<bool,String> {
     for attempt in 1..=3 {
         let full = attempt > 1;
-        match read(full).and_then(|s| if full { parse_full(&s) } else { parse(&s) }) {
+        match read(full).and_then(|s| parse_full(&s)) {
             Ok(shown) => return Ok(shown),
             Err(e) if attempt == 3 => return Err(e),
             Err(e) => { eprintln!("Read-only IME observation {attempt}/3: {e}"); retry(attempt); }
@@ -79,13 +68,13 @@ mod tests {
     use super::*;
     #[test]
     fn fresh_unambiguous_current_field_required() {
-        assert_eq!(parse("     mInputShown=true\r\nTENRATE_IME_END\r\n"), Ok(true));
-        assert_eq!(parse("mInputShown=false\nTENRATE_IME_END\n"), Ok(false));
+        assert_eq!(parse_full("     mInputShown=true\r\nTENRATE_IME_END\r\n"), Ok(true));
+        assert_eq!(parse_full("mInputShown=false\nTENRATE_IME_END\n"), Ok(false));
         for s in ["", "mInputShown=true", "history: mInputShown=true\nTENRATE_IME_END",
             "mInputShown=true?\nTENRATE_IME_END", "mInputShown=false\nmInputShown=true\nTENRATE_IME_END",
             "mInputShown=true\nmInputShown=true\nTENRATE_IME_END", "mInputShown=true\nDUMP TIMEOUT\nTENRATE_IME_END",
             "TENRATE_IME_END", "mInputShown=true\nTENRATE_IME_END\nextra"] {
-            assert!(parse(s).is_err(), "{s:?}");
+            assert!(parse_full(s).is_err(), "{s:?}");
         }
     }
     #[test]

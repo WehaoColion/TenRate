@@ -357,6 +357,16 @@ class TenfoldEditingTest {
         assertFalse(accepts(settings = configuration.copy(model = "other")))
     }
 
+    @Test fun fullIncomeSourceAcceptsOnlyTheAvailableReplacement() {
+        val source = "x".repeat(29) + "🙂尾"
+        assertEquals(source, boundedPlainField(source, "1" + source, 32))
+        assertEquals("12" + source.drop(2), boundedPlainField(source, "1234" + source.drop(2), 32))
+        assertEquals(source.drop(1), boundedPlainField(source.drop(1), "🙂" + source.drop(1), 32))
+        assertEquals(source, boundedPlainField(source, "x".repeat(29) + "🙂1尾", 32))
+        assertEquals("", boundedPlainField("", "a", 0))
+        assertEquals("abc", boundedPlainField("abcd", "abc", 2))
+    }
+
     @Test fun knowledgeTitleOverflowKeepsExistingSuffix() {
         val full = "a".repeat(117) + "🙂尾"
         assertEquals(full, boundedKnowledgeTitle(full, "新" + full))
@@ -367,6 +377,26 @@ class TenfoldEditingTest {
         assertEquals("中" + oneLeft, boundedKnowledgeTitle(oneLeft, "中🙂" + oneLeft))
         assertEquals("前 后", boundedKnowledgeTitle("", "前\r\n后"))
         assertEquals(full + "长", boundedKnowledgeTitle(full + "长标题", full + "长"))
+    }
+
+    @Test fun verticalKeysRequireACollapsedCommittedCaretAndCurrentLayout() {
+        val live = TextFieldValue("甲乙\n丙", TextRange(1))
+        fun step(field: TextFieldValue = live, text: String? = live.text,
+            source: Int = android.view.InputDevice.SOURCE_KEYBOARD, virtual: Boolean = true,
+            soft: Boolean = false, plain: Boolean = true,
+            key: Int = android.view.KeyEvent.KEYCODE_DPAD_UP) =
+            documentVerticalStep(field, text, source, virtual, soft, plain, key)
+        assertEquals(-1, step())
+        assertEquals(1, step(source = android.view.InputDevice.SOURCE_UNKNOWN, key = android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        assertNull(step(text = "乙甲\n丙"))
+        assertNull(step(text = null))
+        assertNull(step(field = live.copy(composition = TextRange(0, 1))))
+        assertNull(step(field = live.copy(selection = TextRange(1, 0))))
+        assertNull(step(plain = false))
+        assertNull(step(virtual = false))
+        assertNull(step(soft = true))
+        assertNull(step(source = android.view.InputDevice.SOURCE_DPAD))
+        assertNull(step(key = android.view.KeyEvent.KEYCODE_DPAD_LEFT))
     }
 
     @Test fun unclassifiedVirtualSpacesStayWithDigitsOutsideComposition() {

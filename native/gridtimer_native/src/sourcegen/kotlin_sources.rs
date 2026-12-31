@@ -43747,7 +43747,7 @@ internal fun SmartisanTextField(
             OutlinedTextField(
                 value = value,
                 onValueChange = { updatedValue ->
-                    val safeValue = maxLength?.let(updatedValue::take) ?: updatedValue
+                    val safeValue = maxLength?.let { boundedPlainField(value, updatedValue, it) } ?: updatedValue
                     onValueChange(safeValue)
                 },
                 modifier = fieldModifier
@@ -46852,8 +46852,7 @@ private fun DocumentRoundIconButton(
 // surrogate pairs, and let owners of longer legacy titles shorten them.
 internal fun boundedKnowledgeTitle(previous: String, incoming: String): String {
     val single = incoming.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
-    if (single.length <= 120) return single
-    return boundedFieldEdit(TextFieldValue(previous), TextFieldValue(single), 120).text
+    return boundedPlainField(previous, single, 120)
 }
 
 @Composable
@@ -57735,6 +57734,7 @@ internal fun SmartisanNoteEditorContent(
                             // deletion back to the identical pre-Enter value is a real edit.
                             val enterFrame = remember(bodyFieldState, bodyFieldValue) { StickyEnterFrame() }
                             val activeEnterFrame = rememberUpdatedState(enterFrame)
+                            val verticalKeys = remember(editorWorkspaceKey, bodyFieldState) { EditorVerticalKeys() }
                             val acceptFieldEdit: (TextFieldValue) -> Unit = { updated ->
                                 val ordered = enterFrame.lateDigit(bodyFieldState.value, updated, android.os.SystemClock.uptimeMillis())
                                 if (ordered != null) {
@@ -57754,7 +57754,8 @@ internal fun SmartisanNoteEditorContent(
                                         // Keep its printable keys and delete on the same live selection.
                                         // Physical IME input and Enter retain their original dispatch.
                                         if (key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD) {
-                                            val next = directDocumentEdit(value, key.source, true,
+                                            val next = verticalKeys.move(value, key, markdownBodyLayoutResult)
+                                                ?: directDocumentEdit(value, key.source, true,
                                                 key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0,
                                                 key.hasNoModifiers(), key.hasModifiers(android.view.KeyEvent.META_SHIFT_ON),
                                                 key.keyCode, key.unicodeChar)
@@ -57836,15 +57837,20 @@ internal fun SmartisanNoteEditorContent(
                                     awaitPointerEventScope {
                                         while (true) {
                                             val pointer = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                                            if (pointer.type == androidx.compose.ui.input.pointer.PointerEventType.Press)
+                                            if (pointer.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
+                                                verticalKeys.clear()
                                                 activeEnterFrame.value.cancelKey()
+                                            }
                                         }
                                     }
                                 }
                                 .onPreInterceptKeyBeforeSoftKeyboard { handlePhysicalEnter(it, "pre_ime") }
                                 .onPreviewKeyEvent { handlePhysicalEnter(it, "post_ime") }
                                 .onFocusChanged {
-                                    if (!it.isFocused) enterFrame.cancelKey()
+                                    if (!it.isFocused) {
+                                        verticalKeys.clear()
+                                        enterFrame.cancelKey()
+                                    }
                                     bodyFieldFocused = it.isFocused
                                     if (it.isFocused) {
                                         requestEditorBodyVisible(keyboardAware = true)

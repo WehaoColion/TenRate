@@ -262,6 +262,7 @@ internal class DocumentCaretNavigation(private val clearPendingFocus: () -> Unit
 
 @OptIn(ExperimentalFoundationApi::class)
 internal class DocumentCaretVisibility {
+    val verticalKeys = EditorVerticalKeys()
     val requester = BringIntoViewRequester()
     val interactions = MutableInteractionSource()
     var focused by mutableStateOf(false)
@@ -288,7 +289,12 @@ internal fun rememberDocumentCaretVisibility(
     // Observe the field's existing successful tap signal (not DOWN, cancellation
     // or drag). A tap at exactly the old offset is still an editing action.
     LaunchedEffect(state, navigation) {
-        state.interactions.interactions.collect { if (it is PressInteraction.Release) navigation.edit() }
+        state.interactions.interactions.collect {
+            if (it is PressInteraction.Release) {
+                state.verticalKeys.clear()
+                navigation.edit()
+            }
+        }
     }
     if (!state.focused || !window.isWindowFocused) return state
     val owner = navigation.owner

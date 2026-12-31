@@ -171,6 +171,18 @@ fn income_gate_requires_the_exact_editable_and_exact_bytes() {
     }
 }
 
+// Confirm the focus transition before sending an irreversible text batch.
+// A slow IME can focus the target after tap() returns. Never retry input.
+fn focused_empty_income(xml: &str, id: &str) -> bool {
+    exact_income_field(xml, id, "") &&
+        xml.split("<node ").skip(1).filter_map(|n| n.split_once('>').map(|v| v.0)).any(|head|
+            super::attr(head, "package") == PACKAGE &&
+            super::attr(head, "class") == "android.widget.EditText" &&
+            super::attr(head, "enabled") == "true" &&
+            super::attr(head, "resource-id").rsplit('/').next() == Some(id) &&
+            super::attr(head, "focused") == "true")
+}
+
 fn income(root: &Path, home: &str) -> Result<(), String> {
     tap_text(home, "风控")?;
     let panel = wait_for(root, "risk_empty", |x| label(x, "记收入").is_some())?;
@@ -182,10 +194,14 @@ fn income(root: &Path, home: &str) -> Result<(), String> {
         income_field(x, "finance_income_source").is_some() && income_field(x, "finance_income_amount").is_some()
     })?;
     tap(&income_field(&form, "finance_income_source").ok_or("Missing income source")?)?;
+    wait_for(root, "income_source_focused", |x| focused_empty_income(x, "finance_income_source"))?;
     cmd(&["shell", "input", "text", "82731"])?;
     let named = wait_for(root, "risk_source", |x| exact_income_field(x, "finance_income_source", "82731"))?;
     // Re-read the actual amount editable after IME layout, not its old bounds.
     tap(&income_field(&named, "finance_income_amount").ok_or("Missing income amount")?)?;
+    wait_for(root, "income_amount_focused", |x| {
+        focused_empty_income(x, "finance_income_amount") && exact_income_field(x, "finance_income_source", "82731")
+    })?;
     cmd(&["shell", "input", "text", "12.34"])?;
     let draft = wait_for(root, "risk_amount", |x| {
         exact_income_field(x, "finance_income_source", "82731")

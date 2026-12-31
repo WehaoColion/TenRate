@@ -1,4 +1,4 @@
-[Android 3.0.3.149 保留便签原文和知识页标题末尾](android/release_notes_v3.0.3.149.md)。
+[Android 3.0.3.149 保留便签原文，修复连续输入和文字截尾](android/release_notes_v3.0.3.149.md)。
 
 [Android 3.0.3.148 历史存储模块拆分与云构建](android/release_notes_v3.0.3.148.md)。
 

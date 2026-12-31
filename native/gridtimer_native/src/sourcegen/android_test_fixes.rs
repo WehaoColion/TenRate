@@ -262,6 +262,13 @@ fn timer_screen(base: &str) -> Result<String, String> {
 pub const TIMER_DRAFT: &str = r####"internal data class TimerFieldSubmission(val generation: Long, val text: String)
 internal data class TimerFieldReceipt(val text: String, val revision: Long)
 
+// Shared by single-value fields and the knowledge title. A full field
+// rejects excess inserted text without removing any existing suffix.
+internal fun boundedPlainField(previous: String, incoming: String, limit: Int): String {
+    if (incoming.length <= limit) return incoming
+    return boundedFieldEdit(TextFieldValue(previous), TextFieldValue(incoming), limit).text
+}
+
 internal fun boundedFieldEdit(base: TextFieldValue, next: TextFieldValue, limit: Int): TextFieldValue {
     require(limit >= 0)
     if (next.composition != null) return next

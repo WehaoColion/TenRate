@@ -403,16 +403,80 @@ internal fun directDocumentEdit(
     return TextFieldValue(next, TextRange(from + inserted.length))
 }
 
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+// The next virtual arrow can arrive before BasicTextField has consumed
+// the preceding selection. Use the live caret and the matching text layout.
+// Composition, range extension and physical IME navigation stay with Android.
+internal fun documentVerticalStep(
+    live: TextFieldValue, shown: String?, source: Int, virtual: Boolean, soft: Boolean,
+    plain: Boolean, keyCode: Int
+): Int? {
+    if (!virtual || soft || !plain || live.composition != null || !live.selection.collapsed) return null
+    val keyboard = android.view.InputDevice.SOURCE_KEYBOARD
+    if ((source and keyboard) != keyboard && source != android.view.InputDevice.SOURCE_UNKNOWN) return null
+    if (shown != live.text) return null
+    return when (keyCode) {
+        android.view.KeyEvent.KEYCODE_DPAD_UP -> -1
+        android.view.KeyEvent.KEYCODE_DPAD_DOWN -> 1
+        else -> null
+    }
+}
+
+internal class EditorVerticalKeys {
+    // A short intermediate row must not change the preferred horizontal
+    // position. Reuse it only for an uninterrupted sequence in this field.
+    private var previousLayout: androidx.compose.ui.text.TextLayoutResult? = null
+    private var previousEnd = -1
+    private var column = 0f
+
+    fun clear() {
+        previousLayout = null
+        previousEnd = -1
+    }
+
+    fun move(
+        live: TextFieldValue,
+        key: android.view.KeyEvent,
+        layout: androidx.compose.ui.text.TextLayoutResult?
+    ): TextFieldValue? {
+        val continuing = layout === previousLayout && previousEnd == live.selection.end
+        clear()
+        if (layout == null || key.isCanceled || key.action != android.view.KeyEvent.ACTION_DOWN ||
+            (key.keyCode != android.view.KeyEvent.KEYCODE_DPAD_UP &&
+             key.keyCode != android.view.KeyEvent.KEYCODE_DPAD_DOWN)) return null
+        val step = documentVerticalStep(live, layout.layoutInput.text.text, key.source,
+            key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+            key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0,
+            key.hasNoModifiers(), key.keyCode) ?: return null
+        val start = live.selection.end
+        val target = layout.getLineForOffset(start) + step
+        if (target !in 0 until layout.lineCount) return null
+        if (!continuing) column = layout.getHorizontalPosition(start, usePrimaryDirection = true)
+        val y = (layout.getLineTop(target) + layout.getLineBottom(target)) * .5f
+        val end = layout.getOffsetForPosition(androidx.compose.ui.geometry.Offset(column, y))
+        // Delegate ambiguous visual wrap positions. In particular, a caret
+        // returned at a line end may already be on the adjacent line.
+        if (end !in 0..live.text.length || end == start || layout.getLineForOffset(end) != target) return null
+        if (end in 1 until live.text.length &&
+            live.text[end - 1].isHighSurrogate() && live.text[end].isLowSurrogate()) return null
+        previousLayout = layout
+        previousEnd = end
+        return live.copy(selection = TextRange(end))
+    }
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun Modifier.bodyDirectKeys(
     counts: LongArray?,
+    caret: DocumentCaretVisibility,
     read: () -> TextFieldValue,
     change: (TextFieldValue) -> Unit
 ): Modifier = onPreInterceptKeyBeforeSoftKeyboard { event ->
     val key = event.nativeKeyEvent
     if (key.action != android.view.KeyEvent.ACTION_DOWN || key.isCanceled)
         return@onPreInterceptKeyBeforeSoftKeyboard false
-    val next = directDocumentEdit(read(), key.source,
+    val live = read()
+    val next = caret.verticalKeys.move(live, key, caret.layout)
+        ?: directDocumentEdit(live, key.source,
         key.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
         key.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0,
         key.hasNoModifiers(), key.hasModifiers(android.view.KeyEvent.META_SHIFT_ON),
@@ -435,7 +499,7 @@ private fun Modifier.bodyDirectKeys(
         "                                .onPreviewKeyEvent { event ->",
         r#"                                .auditBodyBeforeIme(preImeKeyCounts)
                                 .dismissDocumentKeyboard(readTextFieldState, preImeKeyCounts != null)
-                                .bodyDirectKeys(preImeKeyCounts, readTextFieldState, onTextChanged)
+                                .bodyDirectKeys(preImeKeyCounts, caretVisibility, readTextFieldState, onTextChanged)
                                 .onPreviewKeyEvent { event ->
                                     if (event.type == KeyEventType.KeyDown &&
                                         event.nativeKeyEvent.keyCode in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9) {
@@ -480,6 +544,7 @@ private fun Modifier.bodyDirectKeys(
                                     testTag = "document_body_cursor_${textFieldState.selection.start}_${textFieldState.selection.end}_${textFieldState.text.length}_${if (textFieldState.composition == null) "committed" else "composing"}"
                                 }
                                 .onFocusChanged { focusState ->
+                                    if (!focusState.isFocused) caretVisibility.verticalKeys.clear()
                                     caretVisibility.focused = focusState.isFocused"#)?;
     replace_once(source, "encrypted = previewNote.encryption != null,", "encrypted = note.encryption != null,")?;
     replace_between(source, "            DocumentCanvasBlock(", "                active = ",
