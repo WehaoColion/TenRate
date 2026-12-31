@@ -277,12 +277,30 @@ internal fun boundedFieldEdit(base: TextFieldValue, next: TextFieldValue, limit:
     if (next.text.length <= allowed) return next
     fun splitsPair(text: String, at: Int): Boolean = at > 0 && at < text.length &&
         text[at - 1].isHighSurrogate() && text[at].isLowSurrogate()
-    var prefix = base.text.commonPrefixWith(next.text).length
-    if (splitsPair(base.text, prefix) || splitsPair(next.text, prefix)) prefix -= 1
-    var suffix = 0
-    while (suffix < base.text.length - prefix && suffix < next.text.length - prefix &&
-        base.text[base.text.lastIndex - suffix] == next.text[next.text.lastIndex - suffix]) suffix += 1
-    if (splitsPair(base.text, base.text.length - suffix) || splitsPair(next.text, next.text.length - suffix)) suffix -= 1
+    // A paste can start with part of the old suffix. Its true boundaries
+    // are available when both ends of the edit agree with the live selection
+    // and the resulting caret. Never infer such an edit from a stale caret.
+    val start = base.selection.min
+    val end = base.selection.max
+    val tail = base.text.length - end
+    val caret = next.text.length - tail
+    val matchesSelection = next.selection.collapsed && next.selection.start == caret &&
+        !splitsPair(base.text, start) && !splitsPair(base.text, end) &&
+        !splitsPair(next.text, start) && !splitsPair(next.text, caret) &&
+        next.text.regionMatches(0, base.text, 0, start) &&
+        next.text.regionMatches(caret, base.text, end, tail)
+    var prefix = start
+    var suffix = tail
+    if (!matchesSelection) {
+        // Some owners only supply strings. Autocorrect and undo can also
+        // replace a different range than the previous selection.
+        prefix = base.text.commonPrefixWith(next.text).length
+        if (splitsPair(base.text, prefix) || splitsPair(next.text, prefix)) prefix -= 1
+        suffix = 0
+        while (suffix < base.text.length - prefix && suffix < next.text.length - prefix &&
+            base.text[base.text.lastIndex - suffix] == next.text[next.text.lastIndex - suffix]) suffix += 1
+        if (splitsPair(base.text, base.text.length - suffix) || splitsPair(next.text, next.text.length - suffix)) suffix -= 1
+    }
     val insertedEnd = next.text.length - suffix
     var acceptedEnd = prefix + minOf(insertedEnd - prefix, (allowed - prefix - suffix).coerceAtLeast(0))
     if (splitsPair(next.text, acceptedEnd)) acceptedEnd -= 1

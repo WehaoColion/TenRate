@@ -2750,7 +2750,7 @@ internal fun KnowledgeHierarchyActionDialog(request: KnowledgeHierarchyRequest, 
     }) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (naming) {
-                val input = rememberKnowledgeTitleField(title) { if (!busy) title = it }
+                val input = rememberBoundedEntry(title) { if (!busy) title = it }
                 OutlinedTextField(value = input.value, onValueChange = input::edit, singleLine = true,
                     enabled = !busy, label = { Text("名称") },
                     modifier = if (busy) Modifier.fillMaxWidth() else Modifier.fillMaxWidth()

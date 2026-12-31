@@ -130,9 +130,13 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
         let start = index(&output, "private fun FinanceIncomeRow(")?;
         let end = start + index(&output[start..], "private fun FinanceExpenseRow(")?;
         let mut income = output[start..end].to_owned();
-        for (value, id) in [("draft.name", "finance_income_source"), ("amountDraft", "finance_income_amount")] {
+        for (value, id) in [("incomeSource.value", "finance_income_source"), ("amountDraft", "finance_income_amount")] {
             let before = format!("            value = {value},\n            onValueChange");
-            let after = format!("            value = {value},\n            fieldModifier = if (isNew) Modifier.financeIncomeField(\"{id}\") else Modifier,\n            onValueChange");
+            let field = format!("if (isNew) Modifier.financeIncomeField(\"{id}\") else Modifier");
+            let field = if value == "incomeSource.value" {
+                format!("({field}).titleEditingKeys(true, {{ incomeSource.value }}, incomeSource::edit)")
+            } else { field };
+            let after = format!("            value = {value},\n            fieldModifier = {field},\n            onValueChange");
             replace(&mut income, &before, &after)?;
         }
         output.replace_range(start..end, &income);

@@ -32138,9 +32138,10 @@ private fun FinanceIncomeRow(
         },
         onDelete = onDelete
     ) {
+        val incomeSource = rememberBoundedEntry(draft.name, 32) { draft = draft.copy(name = it) }
         SmartisanTextField(
-            value = draft.name,
-            onValueChange = { draft = draft.copy(name = it) },
+            value = incomeSource.value,
+            onValueChange = incomeSource::edit,
             label = "\u6536\u5165\u6765\u6e90",
             hint = "\u5de5\u8d44 \u526f\u4e1a \u5229\u606f",
             maxLength = 32,
@@ -43891,6 +43892,7 @@ internal fun SmartisanTextField(
     maxLines: Int = 1,
     keyboardOptions: KeyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
     keyboardActions: KeyboardActions = KeyboardActions(),
+    fieldModifier: Modifier = Modifier,
     onFocusChanged: (Boolean) -> Unit = {}
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -43946,7 +43948,7 @@ internal fun SmartisanTextField(
                     } ?: updatedValue
                     onValueChange(safeValue)
                 },
-                modifier = Modifier
+                modifier = fieldModifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 56.dp)
                     .onFocusChanged {
@@ -46952,7 +46954,7 @@ internal fun boundedKnowledgeTitle(previous: String, incoming: String): String {
 // Keep a pending caret until the owner has recomposed. Selection changes
 // never submit an edit. An external undo replaces the projection only when
 // there was no newer keystroke after that composition.
-internal class KnowledgeTitleField(initial: String, private val emit: (String) -> Unit) {
+internal class BoundedEntry(initial: String, private val limit: Int = 120, private val emit: (String) -> Unit) {
     var value by mutableStateOf(TextFieldValue(initial))
         private set
 
@@ -46962,23 +46964,25 @@ internal class KnowledgeTitleField(initial: String, private val emit: (String) -
 
     fun edit(incoming: TextFieldValue) {
         val before = value
-        val limited = boundedKnowledgeTitle(before.text, incoming.text)
-        value = when {
-            limited == incoming.text -> incoming
-            limited == before.text -> before.copy(composition = null)
-            else -> {
-                val normalized = incoming.text.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
-                boundedFieldEdit(before, incoming.copy(text = normalized, composition = null), 120)
+        fun single(text: String) = text.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
+        val normalized = when {
+            '\r' in incoming.text || '\n' in incoming.text -> {
+                fun at(index: Int) = single(incoming.text.substring(0, index)).length
+                TextFieldValue(single(incoming.text), TextRange(at(incoming.selection.start), at(incoming.selection.end)))
             }
+            incoming.composition != null && incoming.text.length > maxOf(limit, before.text.length) ->
+                incoming.copy(composition = null)
+            else -> incoming
         }
+        value = boundedFieldEdit(before, normalized, limit)
         if (before.text != value.text) emit(value.text)
     }
 }
 
 @Composable
-internal fun rememberKnowledgeTitleField(text: String, emit: (String) -> Unit): KnowledgeTitleField {
+internal fun rememberBoundedEntry(text: String, limit: Int = 120, emit: (String) -> Unit): BoundedEntry {
     val latestEmit by rememberUpdatedState(emit)
-    val input = remember { KnowledgeTitleField(text) { latestEmit(it) } }
+    val input = remember(limit) { BoundedEntry(text, limit) { latestEmit(it) } }
     val previous = input.value
     if (previous.text != text) androidx.compose.runtime.SideEffect { input.sync(previous, text) }
     return input
@@ -46992,7 +46996,7 @@ private fun DocumentCanvasTitleField(
     onNext: () -> Unit,
     onValueChange: (String) -> Unit
 ) {
-    val input = rememberKnowledgeTitleField(value, onValueChange)
+    val input = rememberBoundedEntry(value, emit = onValueChange)
     Column(
         modifier = Modifier
             .fillMaxWidth()

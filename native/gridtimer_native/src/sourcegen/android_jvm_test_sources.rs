@@ -322,6 +322,31 @@ class SnapshotStorageDigestTest {
 }
 
 class TenfoldEditingTest {
+    @Test fun partialPasteKeepsTheSelectedBoundaryEvenWhenTheFirstDigitRepeats() {
+        for (limit in listOf(32, 120)) {
+            val seed = "6025917438".repeat(12).take(limit - 1)
+            val saved = mutableListOf<String>()
+            val field = BoundedEntry(seed, limit) { saved += it }
+            field.edit(TextFieldValue("68$seed", TextRange(2)))
+            assertEquals(TextFieldValue("6$seed", TextRange(1)), field.value)
+            assertEquals(listOf("6$seed"), saved)
+            field.edit(TextFieldValue("6$seed" + "6", TextRange(limit + 1)))
+            assertEquals(TextFieldValue("6$seed", TextRange(limit)), field.value)
+            assertEquals(1, saved.size)
+        }
+        val base = TextFieldValue("a中6尾", TextRange(2, 1))
+        assertEquals(TextFieldValue("a66尾", TextRange(2)),
+            boundedFieldEdit(base, TextFieldValue("a686尾", TextRange(3)), 4))
+        val one = TextFieldValue("🙂尾", TextRange(0))
+        assertEquals(one, boundedFieldEdit(one, TextFieldValue("🙂x🙂尾", TextRange(3)), 4))
+        // A stale caret must not force a valid paste onto another range.
+        assertEquals("中乙丙", boundedFieldEdit(TextFieldValue("乙丙", TextRange(2)),
+            TextFieldValue("中文乙丙", TextRange(2)), 3).text)
+        val multiline = BoundedEntry("6尾", 4) {}
+        multiline.edit(TextFieldValue("6\r\n86尾", TextRange(4)))
+        assertEquals(TextFieldValue("6 6尾", TextRange(2)), multiline.value)
+    }
+
     @Test fun archiveRequiresTheExactPayloadAndItsOriginalRowIdentity() {
         val verifier = com.ofairyo.gridtimer.data.SnapshotStorageDigests
         val raw = "原文".toByteArray(Charsets.UTF_8) + byteArrayOf(0xc0.toByte(), 0xaf.toByte())
@@ -345,7 +370,7 @@ class TenfoldEditingTest {
         val old = "6025917438".repeat(11) + "987654321"
         for (source in listOf(android.view.InputDevice.SOURCE_KEYBOARD, android.view.InputDevice.SOURCE_UNKNOWN)) {
             val commits = mutableListOf<String>()
-            val input = KnowledgeTitleField(old) { commits += it }
+            val input = BoundedEntry(old) { commits += it }
             input.edit(input.value.copy(selection = TextRange(old.length)))
             val end = input.value
             fun press(code: Int, char: Int = 0, single: Boolean = true, plain: Boolean = true) =

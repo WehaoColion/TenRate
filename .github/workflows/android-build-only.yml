@@ -318,7 +318,8 @@ jobs:
           $page = [IO.File]::ReadAllText($pageFile)
           $editSuite = 'com.ofairyo.gridtimer.ui.TenfoldEditingTest'
           $editReport = "app/build/test-results/testReleaseUnitTest/TEST-$editSuite.xml"
-          $editCases = @('archiveRequiresTheExactPayloadAndItsOriginalRowIdentity',
+          $editCases = @('partialPasteKeepsTheSelectedBoundaryEvenWhenTheFirstDigitRepeats',
+              'archiveRequiresTheExactPayloadAndItsOriginalRowIdentity',
               'homeThenInputPreservesTheOriginalSuffixAndOnlyCommitsOneEdit',
               'quarantinedBytesDistinguishLiteralReplacementFromInvalidEncoding',
               'selectingStickyTitleReplacesTheEntirePreviousValueBeforeLayout',
@@ -364,7 +365,9 @@ jobs:
                 $historyChange = $lostBytes.Replace('if (recordedEnvelope.isNotBlank()) {', 'if (false) {')
                 if ($historyChange -ceq $lostBytes) { throw 'Missing quarantine envelope guard' }
                 if ($lostEncoding -ceq $historySource -or $lostBytes -ceq $lostEncoding) { throw 'Missing stored bytes guard' }
-                $boundedChange = $bounded.Replace('return boundedFieldEdit(TextFieldValue(previous), TextFieldValue(incoming), limit).text', 'return incoming.take(limit)')
+                $lostInsertion = $bounded.Replace('return boundedFieldEdit(TextFieldValue(previous), TextFieldValue(incoming), limit).text', 'return incoming.take(limit)')
+                $boundedChange = $lostInsertion.Replace('if (!matchesSelection) {', 'if (!matchesSelection || matchesSelection) {')
+                if ($lostInsertion -ceq $bounded -or $boundedChange -ceq $lostInsertion) { throw 'Missing limit or paste selection guard' }
                 $lostSpace = $page.Replace('!unclassifiedEnter && !unclassifiedSpace &&', '!unclassifiedEnter &&')
                 $pageChange = $lostSpace.Replace('if (shown != live.text) return null', 'if (shown == null) return null')
                 if ($lostHead -ceq $sticky -or $stickyChange -ceq $lostHead -or $lostSpace -ceq $page -or $pageChange -ceq $lostSpace) { throw 'Missing editing guard' }
