@@ -229,6 +229,7 @@ internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
         sections = listOf(
             AndroidUpdateSection("存储整理", listOf(
                 "从「我的」开始整理后，可在通知里查看进度和暂停。整理结束后自动退出后台服务。",
+                "手机发热时，整理会减速或等待降温。温度持续过高时自动暂停。",
                 "继续上次进度，减少读取旧版分块时的重复查询准备。保留全部历史、隔离记录和附件。"
             ))
         )

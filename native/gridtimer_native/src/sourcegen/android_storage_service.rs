@@ -110,6 +110,8 @@ class StorageMaintenanceService : android.app.Service() {
             converting && progress != null -> if (zh)
                 "已检查 " + progress.examined + " / " + progress.total + " 条"
                 else "Checked " + progress.examined + " / " + progress.total
+            state.phase == StorageMaintenancePhase.COOLING ->
+                if (zh) "正在等手机降温，稍后自动继续" else "Waiting for the device to cool"
             state.phase == StorageMaintenancePhase.WAITING ->
                 if (zh) "正在核对历史记录和附件" else "Checking history and attachments"
             state.phase == StorageMaintenancePhase.VERIFYING ->
@@ -132,6 +134,8 @@ class StorageMaintenanceService : android.app.Service() {
             .apply {
                 if (converting && progress != null && progress.total > 0L) {
                     setProgress(1000, ((progress.examined * 1000L) / progress.total).coerceIn(0L, 1000L).toInt(), false)
+                } else setProgress(0, 0, true)
+                if (converting || state.phase == StorageMaintenancePhase.COOLING) {
                     val pause = android.content.Intent(this@StorageMaintenanceService, StorageMaintenanceService::class.java)
                         .setAction(PAUSE).setData(android.net.Uri.fromParts("tenfold-maintenance", id.toString(), null))
                         .putExtra(TOKEN, id)
@@ -139,7 +143,7 @@ class StorageMaintenanceService : android.app.Service() {
                     addAction(android.app.Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(this@StorageMaintenanceService, android.R.drawable.ic_media_pause),
                         if (zh) "暂停" else "Pause", action).build())
-                } else setProgress(0, 0, true)
+                }
                 if (android.os.Build.VERSION.SDK_INT >= 31) {
                     setForegroundServiceBehavior(android.app.Notification.FOREGROUND_SERVICE_IMMEDIATE)
                 }

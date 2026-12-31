@@ -1,3 +1,4 @@
+// 3.0.3.151 - 接入本机整理的温控调度。
 // 3.0.3.150 - 接入历史记录分块存储。
 // v1.0.3.1 Windows - Export workspace-scoped desktop note encryption sessions.
 // v1.0.3 Windows - Export the single-decode desktop finance overview facade.
@@ -44,6 +45,7 @@ mod android_legal_session;
 pub mod android_snapshot_codec;
 pub mod android_history_chunks;
 mod android_shared_history;
+mod android_storage_pacing;
 #[cfg(not(target_os = "android"))]
 pub mod android_history_sqlite;
 pub mod android_snapshot_verifier;

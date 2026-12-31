@@ -1,3 +1,4 @@
+// 3.0.3.151 - 手动整理按系统负载等待。
 // 3.0.3.150 - 在现有事务内转换和复核大工作区历史。
 #[path = "../android_shared_history_sql.rs"]
 mod sql;
@@ -14,6 +15,11 @@ const BLOCKS: &str = r####"
     fun installBlockSchema(database: SQLiteDatabase) {
         check(database.inTransaction())
 __SCHEMA__    }
+
+    @JvmStatic private external fun nativeStorageDelay(status: Int, previousMs: Long, coolingMs: Long): Long
+    fun storageDelay(status: Int, previousMs: Long, coolingMs: Long): Long =
+        if (available) nativeStorageDelay(status, previousMs, coolingMs)
+        else if (status >= 3) -2L else previousMs.coerceIn(0L, 2000L)
 
     @JvmStatic private external fun nativePrepareBlocks(stored: ByteArray, prefix: String, expected: String,
         envelope: String, supported: Int, limit: Int): Array<ByteArray>?

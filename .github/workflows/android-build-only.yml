@@ -44,6 +44,23 @@ jobs:
           sed -i '/^        "com.android.intentresolver\/com.android.intentresolver.ChooserActivityLauncher" |$/d' tools/android_document_share_return.rs
           rustc +stable --edition=2021 --test tools/android_document_typing_probe.rs -o "$RUNNER_TEMP/no_launcher"
           if "$RUNNER_TEMP/no_launcher" true_image_chooser_and_true_app_only; then exit 1; fi
+      - name: Check storage pacing across heating and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=native/gridtimer_native/src/android_storage_pacing.rs
+          rustc +stable --edition=2021 --test "$file" -o "$RUNNER_TEMP/pacing"
+          "$RUNNER_TEMP/pacing"
+          sed 's/never write while cooling/pause before writing the next batch/' "$file" > "$RUNNER_TEMP/caption.rs"
+          rustc +stable --edition=2021 --test "$RUNNER_TEMP/caption.rs" -o "$RUNNER_TEMP/caption"
+          "$RUNNER_TEMP/caption"
+          sed 's/3 if cooling_ms < MAX_COOLING_MS => COOL,/3 if cooling_ms < MAX_COOLING_MS => 0,/' "$file" > "$RUNNER_TEMP/missing_guard.rs"
+          rustc +stable --edition=2021 --test "$RUNNER_TEMP/missing_guard.rs" -o "$RUNNER_TEMP/missing_guard"
+          if "$RUNNER_TEMP/missing_guard" > "$RUNNER_TEMP/pacing.log" 2>&1; then
+            echo "Thermal protection failure was not caught" >&2
+            exit 1
+          fi
+          grep -F "never write while cooling" "$RUNNER_TEMP/pacing.log"
       - name: Check Android share file lifetime
         run: |
           cd native/gridtimer_native/src

@@ -1,3 +1,4 @@
+// 3.0.3.151 - 在批次外决定温控等待时间。
 // 3.0.3.150 - 相同历史片段与目录共享存储，逐条校验原始字节。
 //! Independent reads: snapshot -> sequence of spans -> compressed parts.
 //! A span is a short ordered list of content keys, never another version.
@@ -221,6 +222,13 @@ pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_na
         let raw = reader.finish(&p, &d, &e, supported)?;
         env.byte_array_from_slice(&raw).ok().map(|a| a.into_raw())
     })).ok().flatten().unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_ofairyo_gridtimer_data_NativeSnapshotVerifier_nativeStorageDelay(
+    _env: JNIEnv, _class: JClass, status: i32, previous_ms: i64, cooling_ms: i64,
+) -> i64 {
+    crate::android_storage_pacing::delay_ms(status, previous_ms, cooling_ms)
 }
 
 #[cfg(test)]

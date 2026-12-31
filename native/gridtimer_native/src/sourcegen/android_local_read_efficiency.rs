@@ -245,7 +245,7 @@ const MAINTENANCE_JOB: &str = r####"    private val documentEditors = DocumentEd
         var packing = false
         var idleProof: PersistPreflightStamp? = null
         while (true) {
-            if (pauseStorage && mutableStorageMaintenance.value.phase == StorageMaintenancePhase.PAUSED) {
+            if (pauseStorage || storageThermalStatus() >= 2) {
                 delay(1_000L)
                 continue
             }
@@ -951,6 +951,9 @@ const STORAGE_DATABASE: &str = r####"    // A summary uses the covering queue an
         return h.digest()
     }
 
+    internal fun storageDelay(status: Int, previousMs: Long, coolingMs: Long): Long =
+        NativeSnapshotVerifier.storageDelay(status, previousMs, coolingMs)
+
     internal fun storageRemainder(owner: String, progress: StorageSweepProgress): Long =
         readableDatabase.rawQuery("SELECT count(*) FROM snapshot_history INDEXED BY history_encoding_queue " +
             "WHERE workspace_key=? AND storage_encoding IN (0,1,2) AND id>? AND id<=?",
@@ -1073,10 +1076,28 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
 
     private val mutableStorageInfo = kotlinx.coroutines.flow.MutableStateFlow<LocalStorageInfo?>(null)
     internal val storageInfo = mutableStorageInfo.asStateFlow()
+    // Never wait for cooling while holding writeMutex, a database monitor
+    // or an SQLite transaction. The OS owns device-specific thresholds.
+    @Volatile private var storageThermalAt = -5_000L
+    @Volatile private var lastStorageThermal = 0
+    private fun storageThermalStatus(fresh: Boolean = false): Int {
+        if (android.os.Build.VERSION.SDK_INT < 29) return 0
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (fresh || now - storageThermalAt >= 2500L) {
+            lastStorageThermal = runCatching {
+                val power = appContext.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+                power.currentThermalStatus
+            }.getOrDefault(1)
+            storageThermalAt = now
+        }
+        return lastStorageThermal
+    }
+
     @Volatile private var pauseStorage = false
     internal fun pauseStorageMaintenance() {
         val phase = mutableStorageMaintenance.value.phase
-        if (phase == StorageMaintenancePhase.HISTORY || phase == StorageMaintenancePhase.WAITING) pauseStorage = true
+        if (phase == StorageMaintenancePhase.HISTORY || phase == StorageMaintenancePhase.WAITING ||
+            phase == StorageMaintenancePhase.COOLING) pauseStorage = true
     }
 
     internal fun refreshStorageInfo() {
@@ -1113,7 +1134,34 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
                 var total: Long? = null
                 var checkedAt = android.os.SystemClock.elapsedRealtime()
                 var displayedAt = 0L
+                var lastWork = 0L
+                var coolingSince: Long? = null
                 while (true) {
+                    if (pauseStorage) {
+                        terminal = StorageMaintenanceState(StorageMaintenancePhase.PAUSED, progress = progress)
+                        break
+                    }
+                    val tick = android.os.SystemClock.elapsedRealtime()
+                    val status = storageThermalStatus()
+                    val pace = stateDatabase.storageDelay(status, lastWork, tick - (coolingSince ?: tick))
+                    if (pace == -1L) {
+                        if (coolingSince == null) coolingSince = tick
+                        mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.COOLING, progress = progress)
+                        delay(1000L)
+                        continue
+                    }
+                    if (pace < 0L) {
+                        pauseStorage = true
+                        terminal = StorageMaintenanceState(StorageMaintenancePhase.HOT, progress = progress)
+                        break
+                    }
+                    if (coolingSince != null) {
+                        displayedAt = 0L
+                        coolingSince = null
+                        mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.WAITING, progress = progress)
+                    }
+                    if (pace > 0L) delay(pace)
+                    val workStarted = android.os.SystemClock.elapsedRealtime()
                     writeMutex.lock()
                     try {
                         if (activeWorkspaceKey != owner || futureSchemaVersion != null ||
@@ -1125,6 +1173,7 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
                             mutableStorageInfo.value = stateDatabase.storageInfo(owner)
                             before = stateDatabase.storageEvidence(owner)
                         }
+                        if (storageThermalStatus() >= 3) continue
                         if (pauseStorage) {
                             terminal = StorageMaintenanceState(StorageMaintenancePhase.PAUSED, progress = progress)
                             break
@@ -1143,11 +1192,14 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
                             mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.HISTORY, progress = progress)
                             displayedAt = now
                         }
-                        if (pauseStorage && !current.complete) {
+                        if (pauseStorage) {
                             terminal = StorageMaintenanceState(StorageMaintenancePhase.PAUSED, progress = progress)
                             break
                         }
                         if (current.complete) {
+                            // A completed conversion cursor can still need a physical
+                            // rewrite. Leave it intact until the device is cool enough.
+                            if (storageThermalStatus(fresh = true) >= 3) continue
                             verifiedWritePreflight = null
                             val result = stateDatabase.reclaimUnusedStorage(owner, current.baselineBytes) { phase ->
                                 mutableStorageMaintenance.value = StorageMaintenanceState(phase, progress = progress)
@@ -1164,6 +1216,7 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
                     } finally {
                         writeMutex.unlock()
                     }
+                    lastWork = android.os.SystemClock.elapsedRealtime() - workStarted
                     kotlinx.coroutines.yield()
                 }
             } catch (failure: StorageMaintenanceInsufficientMemory) {
@@ -1200,7 +1253,7 @@ const STORAGE_STATE: &str = r####"
 internal enum class StorageMaintenancePhase(val running: Boolean) {
     IDLE(false), WAITING(true), HISTORY(true), CHECKPOINT(true), MEASURING(true),
     VACUUM(true), FINAL_CHECKPOINT(true), FINAL_MEASURE(true), VERIFYING(true),
-    PAUSED(false), CHANGED(false),
+    COOLING(true), HOT(false), PAUSED(false), CHANGED(false),
     DONE(false), NO_GAIN(false), BUSY(false), BLOCKED(false),
     INSUFFICIENT_SPACE(false), INSUFFICIENT_MEMORY(false), FAILED(false)
 }

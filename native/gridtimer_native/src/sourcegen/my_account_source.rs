@@ -559,14 +559,14 @@ internal fun MyAccountScreen(
                 }
                 Row {
                     TextButton(enabled = !running, onClick = { confirming = true }) {
-                        val resume = info?.pending == true || phase == StorageMaintenancePhase.PAUSED
+                        val resume = info?.pending == true || phase == StorageMaintenancePhase.PAUSED || phase == StorageMaintenancePhase.HOT
                         Text(when {
                             running -> if (chinese) "正在整理存储…" else "Reclaiming space…"
                             resume -> if (chinese) "继续整理" else "Resume"
                             else -> if (chinese) "回收空闲空间" else "Reclaim unused space"
                         })
                     }
-                    if (phase == StorageMaintenancePhase.HISTORY) {
+                    if (phase == StorageMaintenancePhase.HISTORY || phase == StorageMaintenancePhase.COOLING) {
                         TextButton(onClick = onPauseStorage) { Text(if (chinese) "暂停" else "Pause") }
                     } else if (!running) {
                         TextButton(onClick = onRefreshStorage) { Text(if (chinese) "刷新用量" else "Refresh") }
@@ -581,6 +581,7 @@ internal fun MyAccountScreen(
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(
                         when (phase) {
+                            StorageMaintenancePhase.COOLING -> if (chinese) "正在等手机降温，稍后自动继续" else "Waiting for the device to cool"
                             StorageMaintenancePhase.VERIFYING -> if (chinese) "正在复核历史记录和附件" else "Verifying history and files"
                             StorageMaintenancePhase.WAITING -> if (chinese) "正在准备，检查保存状态" else "Preparing and checking save state"
                             StorageMaintenancePhase.HISTORY -> if (chinese) "正在核对和整理历史记录" else "Checking and compacting history"
@@ -601,6 +602,7 @@ internal fun MyAccountScreen(
                 }
                 val terminalMessage = when (phase) {
                     StorageMaintenancePhase.DONE -> if (chinese) "整理完成，记录摘要和附件校验一致" else "History and file checks matched"
+                    StorageMaintenancePhase.HOT -> if (chinese) "手机温度较高，已暂停。降温后可继续。" else "Paused for heat. Resume after the device cools."
                     StorageMaintenancePhase.PAUSED -> if (chinese) "已暂停，进度已保存" else "Paused. Progress saved"
                     StorageMaintenancePhase.CHANGED -> if (chinese) "整理期间数据有变化，请复核记录和附件" else "Data changed during maintenance. Check history and files."
                     StorageMaintenancePhase.NO_GAIN -> if (chinese) "整理完成，未回收物理空间。有效历史快照不属于空闲页。" else "Complete, no physical space reclaimed. Retained history is not free space."
