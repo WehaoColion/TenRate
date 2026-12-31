@@ -61,7 +61,7 @@ fn isolation(root: &Path, high: usize, prior: usize, stamp: &str) -> Result<Stri
         rows[4][9]!="0".repeat(64) || !rows[5][10].ends_with("C0AF") {
         return Err("Invalid boundary controls".into());
     }
-    let digest = |data: &str| -> Result<String,String> {
+    let digest_bytes = |data: &[u8]| -> Result<String,String> {
         let file = root.join("synthetic-comparison.tmp");
         fs::write(&file, data).map_err(|e|e.to_string())?;
         let output=std::process::Command::new("sha256sum").arg(&file).output();
@@ -74,6 +74,25 @@ fn isolation(root: &Path, high: usize, prior: usize, stamp: &str) -> Result<Stri
         }
         Ok(hex)
     };
+    let digest = |s: &str| digest_bytes(s.as_bytes());
+    // Establish both expected values from the stopped, pre-launch source,
+    // independently of the candidate or its Kotlin snapshot reader.
+    let mut identities = Vec::new();
+    for row in rows.iter().take(6) {
+        if row[10].len()%2!=0 || !row[10].bytes().all(|v|v.is_ascii_hexdigit()) {
+            return Err("Invalid control payload capture".into());
+        }
+        let bytes=(0..row[10].len()).step_by(2)
+            .map(|i|u8::from_str_radix(&row[10][i..i+2],16).map_err(|e|e.to_string()))
+            .collect::<Result<Vec<_>,_>>()?;
+        let prefix=["gridtimer-snapshot-envelope-v1","snapshot_history",row[0],row[1],
+            row[2],row[3],row[4],row[5]].join("\0")+"\0";
+        let mut envelope=prefix.into_bytes();
+        envelope.extend_from_slice(&bytes);
+        identities.push(format!("{}|{}|{}",row[0],digest_bytes(&bytes)?,digest_bytes(&envelope)?));
+    }
+    let expected_identity=identities.join("\n");
+    fs::write(root.join("raw_reference.txt"),&expected_identity).map_err(|e|e.to_string())?;
     let expected = ROWS - ids.len();
     let packed = format!("SELECT count(*) FROM snapshot_history WHERE workspace_key='guest'
         AND id BETWEEN {low} AND {high} AND id NOT IN ({list}) AND storage_encoding=1
@@ -97,6 +116,11 @@ fn isolation(root: &Path, high: usize, prior: usize, stamp: &str) -> Result<Stri
             length(observed_sha256),length(observed_envelope_sha256) FROM snapshot_quarantine
             WHERE source_table='snapshot_history' AND CAST(source_row_id AS INTEGER) IN ({list})
             ORDER BY CAST(source_row_id AS INTEGER);"))?;
+        let observed=stopped_sqlite(&format!("SELECT CAST(source_row_id AS INTEGER),
+            observed_sha256,observed_envelope_sha256 FROM snapshot_quarantine
+            WHERE source_table='snapshot_history' AND CAST(source_row_id AS INTEGER) IN ({list})
+            ORDER BY CAST(source_row_id AS INTEGER);"))?;
+        fs::write(root.join(format!("observed_{stage}.txt")),&observed).map_err(|e|e.to_string())?;
         let count=if stage=="seeded"{0}else{6};
         let mut audit=String::from("id,case,location,exact,metadata,type,original_bytes,actual_bytes,original_row_hash,actual_row_hash\n");
         let mut assembled=Vec::new();
@@ -133,6 +157,10 @@ fn isolation(root: &Path, high: usize, prior: usize, stamp: &str) -> Result<Stri
         }).collect::<Vec<_>>().join("\n");
         if reasons!=expected_reasons {eprintln!("Expected {expected_reasons:?} got {reasons:?}");failed=true;}
         let n = amount(&stopped_sqlite(&packed)?)?;
+        if observed!=(if count==0 {""} else {expected_identity.as_str()}) {
+            eprintln!("Observed digests do not bind the exact original rows at {stage}");
+            failed=true;
+        }
         if failed || got!=original || normal.lines().count()+count!=8 || held.lines().count()!=count ||
             amount(&stopped_sqlite("SELECT count(*) FROM snapshot_quarantine;")?)?!=count {
             return Err(format!("Boundary protection failed at {stage}"));
