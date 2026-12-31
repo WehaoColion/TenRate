@@ -13,7 +13,7 @@ type Rect = [i32; 4];
 
 #[path = "android_input_burst.rs"]
 mod android_input_burst;
-pub(super) use android_input_burst::{audit, measure as burst};
+pub(super) use android_input_burst::{audit, measure as burst, navigation};
 
 fn words() -> String {
     // Distinct lines even at different densities/font sizes. Short numeric words

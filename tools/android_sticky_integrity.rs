@@ -280,8 +280,10 @@ pub(super) fn header(root:&Path, folder:bool) -> Result<String,String> {
         key("KEYCODE_MOVE_HOME")?;
     } else {
         // A sticky title may wrap. Move to the start of the full title.
-        cmd(&["shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_MOVE_HOME"])?;
+        cmd(&["shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A"])?;
         sleep(Duration::from_millis(650));
+        key("KEYCODE_DPAD_LEFT")?;
+        capture(root,"header_at_start");
     }
     header_keys("4")?;
     let full=format!("4{input}");

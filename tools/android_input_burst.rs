@@ -174,3 +174,66 @@ pub(crate) fn audit(root: &Path, is_knowledge: bool) -> Check<String> {
     }
     if exact {Ok(summary)} else {Err(summary)}
 }
+
+// 3.0.3.149 - The accessibility cursor is published by the real editor.
+// Observe each selection without tapping the document, and never repeat
+// a missed key. As with the full acceptance, assert the exact text too.
+fn observed_cursor(root:&Path,label:&str,expected:&str)->Check<usize> {
+    let (current,_) = field(root,label,"# 8314719")?;
+    if current!=expected {return Err(format!("{label} modified text while moving"));}
+    let xml=fs::read_to_string(root.join(format!("{label}.xml"))).map_err(|e|e.to_string())?;
+    let records=xml.split("<node ").skip(1).filter_map(|node|{
+        let head=node.split_once('>')?.0;
+        let id=super::attr(head,"resource-id");
+        if super::attr(head,"package")!=super::APP || super::attr(head,"focused")!="true" {return None;}
+        let fields=id.split_once("document_body_cursor_")?.1.split('_').collect::<Vec<_>>();
+        if fields.len()!=4 || fields[0]!=fields[1] || fields[2]!=current.len().to_string() || fields[3]!="committed" {
+            return None;
+        }
+        fields[0].parse::<usize>().ok()
+    }).collect::<Vec<_>>();
+    if records.len()!=1 {return Err(format!("{label}: no unique committed caret: {records:?}"));}
+    Ok(records[0])
+}
+
+pub(crate) fn navigation(root:&Path)->Check<String> {
+    let title="8093710458";
+    start(root,true,title)?;
+    let mut expected="# ".to_owned();
+    for group in words().split(' ').collect::<Vec<_>>().chunks_exact(12).take(10) {
+        let batch=format!("{}{}",if expected=="# "{""} else {" "},group.join(" "));
+        super::send_fresh_keys(&batch)?;
+        expected.push_str(&batch);
+    }
+    durable(title,&expected)?;
+    ensure_ime()?;
+    let mut positions=vec![observed_cursor(root,"start",&expected)?];
+    if positions[0]!=expected.len(){return Err("Navigation did not start at the end".into());}
+    evidence(root,"ready");
+    for i in 1..=16 {
+        command(&["shell","input","keyboard","keyevent","KEYCODE_DPAD_UP"])?;
+        let offset=observed_cursor(root,&format!("up_{i:02}"),&expected)?;
+        positions.push(offset);
+        if i%4==0 {evidence(root,&format!("position_{i}"));}
+    }
+    let mut summary=format!("Single upward positions: {positions:?}\n");
+    print!("{summary}");
+    let single_exact=positions.windows(2).all(|p|p[0]>p[1]);
+    let mut ok=single_exact;
+    let initial=*positions.last().unwrap();
+    let mut forward=vec!["shell","input","keyboard","keyevent"];
+    forward.extend(["KEYCODE_DPAD_DOWN";8]);
+    command(&forward)?;
+    let down=observed_cursor(root,"down_fast",&expected)?;
+    let mut back=vec!["shell","input","keyboard","keyevent"];
+    back.extend(["KEYCODE_DPAD_UP";8]);
+    command(&back)?;
+    let up=observed_cursor(root,"up_fast",&expected)?;
+    let fast_exact=down==positions[8] && up==initial;
+    ok &= fast_exact;
+    summary.push_str(&format!("Eight Down and eight Up from {initial}: down={down} expected={}, up={up} expected={initial}, single_exact={single_exact}, fast_exact={fast_exact}.\n",positions[8]));
+    ensure_ime()?;
+    durable(title,&expected)?;
+    fs::write(root.join("positions.txt"),&summary).map_err(|e|e.to_string())?;
+    if ok {Ok(summary)}else{Err(summary)}
+}

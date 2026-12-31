@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [folder_title, sticky_title]
+        scenario: [sticky_title]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -60,13 +60,17 @@ jobs:
         run: |
           set -euo pipefail
           case "$CASE" in
-            title_limit|burst_knowledge|burst_sticky|viewport|audit_knowledge|audit_sticky) driver=document_typing ;;
+            title_limit|burst_knowledge|burst_sticky|viewport|audit_knowledge|audit_sticky|nav) driver=document_typing ;;
             sticky|move|spaces|untitled|upgrade|folder_title|sticky_title) driver=knowledge_save ;;
             *) driver=$CASE ;;
           esac
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
           rustc --edition=2021 -D warnings tools/android_settings_scroll_control.rs -o settings_control
-          cp tools/android_{document_typing_probe,editor_viewport,input_burst,knowledge_save_probe,sticky_integrity}.rs signed-source/tools/
+          cp tools/android_{document_typing_probe,editor_viewport,input_burst,document_ime_snapshot,knowledge_save_probe,sticky_integrity}.rs signed-source/tools/
+          if [[ $CASE = nav ]]; then
+            rustc --edition=2021 -D warnings --test signed-source/tools/android_document_typing_probe.rs -o input_tests
+            ./input_tests android_document_ime_snapshot::tests
+          fi
           rustc --edition=2021 -D warnings -O "signed-source/tools/android_${driver}_probe.rs" -o probe
           if [[ $CASE = sticky || $CASE = document_typing || $CASE = viewport ]]; then
             command -v convert || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
@@ -93,6 +97,7 @@ jobs:
             sticky_title) ./probe evidence --sticky-title ;;
             audit_knowledge) ./probe evidence --audit-knowledge ;;
             audit_sticky) ./probe evidence --audit-sticky ;;
+            nav) ./probe evidence --nav ;;
             burst_knowledge) ./probe evidence --burst-knowledge ;;
             burst_sticky) ./probe evidence --burst-sticky ;;
             viewport) ./probe evidence --viewport ;;
