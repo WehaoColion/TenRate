@@ -116,6 +116,13 @@ pub(super) fn run(root: &Path, spaces: bool, upgrade: bool) -> Result<String, St
     }
     cmd(&["shell", "input", "text", SECOND])?;
     if !spaces {
+        if upgrade {
+            // The pinned previous editor can lose an immediate terminal Enter.
+            // Check the precondition once. Never repair text or replay the key.
+            if read_fields(root, "00_prior_before_enter")? != (String::new(), format!("\n{FIRST}\n\n{SECOND}")) {
+                return Err("Incorrect old sample before terminal Enter".into());
+            }
+        }
         key("KEYCODE_ENTER")?;
     }
     let body = if spaces {
@@ -212,4 +219,107 @@ pub(super) fn run(root: &Path, spaces: bool, upgrade: bool) -> Result<String, St
         "PASS: Android {version} preserved {} in both fields, SQLite before and after process death, and the reopened recent note. Previous signed installation upgraded={upgrade}.",
         if spaces { "two deliberate spaces" } else { "an empty title and all leading, internal and trailing lines" }
     ))
+}
+
+// Independent header probe. Treat a selected-range replacement as one edit.
+// Compare the actual editor with the row on disk, including a rejected overflow.
+fn header_field(folder: bool) -> Result<Node,String> {
+    if !folder { return Ok(fields()?.remove(0)); }
+    let xml=dump()?;
+    let mut edits: Vec<_> = visible_app_nodes(&xml).into_iter().filter(|n|
+        n.enabled && n.class_name.ends_with("EditText")).collect();
+    if !xml.contains("重命名") || edits.len()!=1 {
+        return Err("Expected one rename field inside the actual folder dialog".into());
+    }
+    Ok(edits.remove(0))
+}
+
+fn header_keys(digits: &str) -> Result<(),String> {
+    if digits.is_empty() || digits.len()>120 || !digits.bytes().all(|d|d.is_ascii_digit()) {
+        return Err("Invalid digit fixture".into());
+    }
+    let mut line="input keyboard keyevent".to_string();
+    for d in digits.bytes() {line.push_str(&format!(" KEYCODE_{}",d as char));}
+    cmd(&["shell",&line])?;
+    Ok(())
+}
+
+pub(super) fn header(root:&Path, folder:bool) -> Result<String,String> {
+    android_knowledge_move_acceptance::require_hosted_fixture()?;
+    let version=installed_version(&cmd(&["shell","dumpsys","package",PACKAGE])?)?;
+    ensure_emulator_root()?;
+    installed_digest(&std::env::var("APK_SHA256").map_err(|e|e.to_string())?)?;
+    android_functional_foreground::await_home(root)?;
+    cmd(&["shell","pm","grant",PACKAGE,"android.permission.POST_NOTIFICATIONS"])?;
+    let name="62490713";
+    if folder {
+        cmd(&["shell","am","start","-W","-n",ACTIVITY])?;
+        sleep(Duration::from_secs(6));
+        super::directory(root)?;
+        super::create_folder(root,name)?;
+        if !tap_any(&["管理"])? || !tap_any(&["重命名"])? {return Err("Folder rename missing".into());}
+    } else {
+        start_session()?;
+        if !tap_any(&["新建"])? {return Err("Sticky create missing".into());}
+        tap(&fields()?[1])?;
+        header_keys("1049632840")?;
+        tap(&fields()?[0])?;
+        header_keys(name)?;
+    }
+    let field=header_field(folder)?;
+    if field.label!=name {return Err(format!("Unexpected initial title length {}",field.label.len()));}
+    tap(&field)?;
+    cmd(&["shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A"])?;
+    let input=format!("{}987654321","6025917438".repeat(11));
+    header_keys(&input)?;
+    let initial=header_field(folder)?.label;
+    capture(root,"header_replace");
+    fs::write(root.join("header_initial.txt"),format!("expected={input}\nactual={initial}\n")).map_err(|e|e.to_string())?;
+    if initial!=input {return Err(format!("Replacing selected title: expected {} digits, actual {}.", input.len(),initial.len()));}
+    if folder {
+        key("KEYCODE_MOVE_HOME")?;
+    } else {
+        // A sticky title may wrap. Move to the start of the full title.
+        cmd(&["shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_MOVE_HOME"])?;
+        sleep(Duration::from_millis(650));
+    }
+    header_keys("4")?;
+    let full=format!("4{input}");
+    if header_field(folder)?.label!=full {return Err("Leading insertion did not preserve the suffix at 119".into());}
+    capture(root,"header_full");
+    if folder {
+        header_keys("5")?;
+    } else {
+        // The sticky header has no 120-character truncation policy.
+        cmd(&["shell","input","keyboard","keyevent","KEYCODE_DEL","KEYCODE_4"])?;
+    }
+    let actual=header_field(folder)?.label;
+    capture(root,"header_edited");
+    let query=if folder {
+        "SELECT json_extract(n.value,'$.title') FROM current_snapshot s,json_each(s.app_data_json,'$.notes') n WHERE s.workspace_key='guest' AND json_extract(n.value,'$.document.knowledge.properties.__tenrate_container_kind.value')='folder' AND length(json_extract(n.value,'$.title'))>=100;"
+    } else {
+        "SELECT json_extract(n.value,'$.title') FROM current_snapshot s,json_each(s.app_data_json,'$.notes') n WHERE s.workspace_key='guest' AND json_extract(n.value,'$.document.blocks[0].text')='1049632840';"
+    };
+    if folder {
+        let nodes=visible_app_nodes(&dump()?);
+        let button=super::enabled_control(&nodes,super::CONFIRM).ok_or("No unique enabled folder confirmation")?;
+        tap(button)?;
+    } else if !tap_any(&["完成","Done"])? {
+        return Err("Sticky done missing".into());
+    }
+    let start=Instant::now();
+    loop {
+        let xml=dump()?;
+        let closed=if folder {super::prove_directory(&xml,Some(&actual))}
+            else {xml.contains("最近便签") && xml.contains("回收站")};
+        if closed && read_live_sqlite(query)?.trim()==actual {break;}
+        if start.elapsed()>Duration::from_secs(18) {return Err("UI and committed title did not agree".into());}
+    }
+    cmd(&["shell","am","force-stop",PACKAGE])?;
+    let stored=stopped_sqlite(query)?;
+    let report=format!("expected={full}\neditor={actual}\nSQLite={stored}\n");
+    fs::write(root.join("header_result.txt"),&report).map_err(|e|e.to_string())?;
+    println!("{report}");
+    if full!=actual || full!=stored {return Err("Original suffix lost while editing title".into());}
+    Ok(format!("{version} {}: selected title replaced with 119 keys, leading insert and subsequent edit verified in UI and stopped SQLite.",if folder {"folder rename"}else{"sticky title"}))
 }
