@@ -105,7 +105,8 @@ class PickerWitnessTests(unittest.TestCase):
             else:self.fail(str(a))
             return Mock(returncode=0,stdout=data)
         if late:
-            def read(*args):
+            def read(*args,live=False):
+                self.assertEqual(live,idx==1)
                 clock.t=100
                 return [{"mime":"image/png","matches_expected":True}]
             rows.side_effect=read
@@ -133,6 +134,7 @@ class PickerWitnessTests(unittest.TestCase):
             tile=node()
             self.assertEqual(self.replay(phase,tabs()+[tile],[screen((BOX,1-i)),screen((BOX,i))]),(tile,"color-thumbnail-found"))
             self.assertEqual(self.calls.count(("exec-out","screencap")),2)
+            self.assertEqual(self.rows.call_args.kwargs,{"live":bool(i)})
     def test_no_tap_for_mismatched_scoped_bytes_frame_after_deadline_or_wrong_focus(self):
         for opt in (dict(match=False),dict(late=True),dict(focused=False),dict(api=b"35")):
             with self.assertRaisesRegex(RuntimeError,"witness unavailable"):
