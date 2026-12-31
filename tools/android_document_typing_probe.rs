@@ -1,3 +1,4 @@
+// 3.0.3.149 - Verify the committed page title before typing and after restart.
 // v3.0.2.56 - Use compile-time IME-safe markers for document body assertions.
 // v3.0.2.45 - Require fresh, complete accessibility evidence.
 // v3.0.2.37 - Current editor state owns composition, exact selection evidence, same-instant timer comparison.
@@ -17,7 +18,7 @@ mod android_ime_marker;
 use android_ime_marker::ImeStableMarker;
 
 const GRIP: &str = "拖动调整块顺序，点击打开操作菜单";
-const TITLE: &str = "TypingStabilityCheck";
+const TITLE: &str = ImeStableMarker::new("7391804025006016").as_str();
 const HEADING_TEXT: ImeStableMarker = ImeStableMarker::new("7391804025006017");
 const PARAGRAPH_TEXT: ImeStableMarker = ImeStableMarker::new("7391804025006018");
 const NO_JUMP_TEXT: ImeStableMarker = ImeStableMarker::new("7391804025006019");
@@ -186,6 +187,50 @@ fn grips()->Result<Vec<Node>,String>{
     found.sort_by_key(|n|center(n).1);
     Ok(found)
 }
+// Start at 119. A successful leading insert proves that the caret is
+// at the front. One more key must not silently evict the original suffix.
+fn title_limit(out: &Path) -> Result<String, String> {
+    let original = format!("{}987654321", "6025917438".repeat(11));
+    for part in original.as_bytes().chunks(20) {
+        write_text(std::str::from_utf8(part).unwrap())?;
+    }
+    let title = || {
+        edit_fields()?.into_iter().next()
+            .map(|field| field.text).ok_or_else(|| "Missing page title".to_owned())
+    };
+    if title()? != original {
+        evidence(out, "title_fixture");
+        return Err("119-character setup did not reach the editor".into());
+    }
+    command(&["shell", "input", "keyevent", "KEYCODE_MOVE_HOME"])?;
+    write_text("4")?;
+    let full = format!("4{original}");
+    if title()? != full {
+        evidence(out, "title_position");
+        return Err("Leading insert at 119 did not preserve the suffix".into());
+    }
+    evidence(out, "title_full");
+    write_text("5")?;
+    let after = title()?;
+    evidence(out, "title_after_insert");
+    if !tap_label(&["返回", "Back"])? { return Err("Missing title Back".into()); }
+    let start = std::time::Instant::now();
+    while tree()?.contains(GRIP) {
+        if start.elapsed() > Duration::from_secs(8) { return Err("Title save did not finish".into()); }
+    }
+    command(&["shell", "am", "force-stop", APP])?;
+    let db = android_save_probe_fixture::DATABASE;
+    let sql = format!("sqlite3 -readonly -batch -bail {db} \"SELECT json_extract(n.value,'$.title') FROM current_snapshot s,json_each(s.app_data_json,'$.notes') n WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title') LIKE '4%';\"");
+    let persisted = command(&["shell", &sql])?;
+    let receipt = format!("expected={full}\neditor={after}\nSQLite={}", persisted.trim());
+    println!("{receipt}");
+    fs::write(out.join("title_limit.txt"), &receipt).map_err(|e| e.to_string())?;
+    if after != full || persisted.trim() != full {
+        return Err("Inserting into a full title changed existing text".into());
+    }
+    Ok("PASS: Inserting at 119 succeeded. Overflow at 120 preserved the exact original suffix in the editor and SQLite after force-stop.".into())
+}
+
 fn run(out:&Path)->Result<String,String>{
     command(&["wait-for-device"])?;
     // This single-threaded probe sets the adb target before running the scenario.
@@ -208,8 +253,16 @@ fn run(out:&Path)->Result<String,String>{
     let fields=edit_fields()?;
     if fields.is_empty(){return Err("Document editor did not show any editable fields".into());}
     tap(&fields[0])?;
+    if env::args().nth(2).as_deref() == Some("--title-limit") {
+        return title_limit(out);
+    }
     write_text(TITLE)?;
-    let body=edit_fields()?.into_iter().last()
+    let titled = edit_fields()?;
+    if !titled.first().is_some_and(|field| field.text == TITLE) {
+        evidence(out, "title_not_committed");
+        return Err("The editor did not accept the exact title before body input".into());
+    }
+    let body=titled.into_iter().last()
         .ok_or("Document body EditText missing")?;
     tap(&body)?;
     let before=grips()?.len();
@@ -369,6 +422,9 @@ fn run(out:&Path)->Result<String,String>{
     knowledge(out)?;
     open_persisted_page(out)?;
     evidence(out,"07_reopened_saved_heading");
+    if !edit_fields()?.first().is_some_and(|field| field.text == TITLE) {
+        return Err("Saved title changed after process restart".into());
+    }
     if seek_marker(HEADING_TEXT)?.is_none() || seek(&[expected_body_after_exit.as_str()])?.is_none() {
         return Err("Heading or paragraph disappeared after process restart".into());
     }

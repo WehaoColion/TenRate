@@ -1,3 +1,4 @@
+// 3.0.3.149 - 文件夹改名时保留超限插入位置之后的原文。
 // v3.0.3.31 - Preserve Push/Pop direction for nested knowledge-page transitions.
 // v3.0.2.131 - Resolve PDF share localization during composition, never in the click callback.
 // v3.0.2.129 - Preview generated Word PDFs in-process before saving or sharing.
@@ -2748,7 +2749,7 @@ internal fun KnowledgeHierarchyActionDialog(request: KnowledgeHierarchyRequest, 
         "move" -> "移动到"; "to_folder" -> "转为文件夹"; else -> "转为页面"
     }) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (naming) OutlinedTextField(value = title, onValueChange = { title = it.take(120) }, singleLine = true,
+            if (naming) OutlinedTextField(value = title, onValueChange = { title = boundedKnowledgeTitle(title, it) }, singleLine = true,
                 enabled = !busy, label = { Text("名称") }, modifier = Modifier.fillMaxWidth())
             if (moving) {
                 OutlinedTextField(value = query, onValueChange = { query = it.take(120) }, singleLine = true,

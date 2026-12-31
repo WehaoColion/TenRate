@@ -1,3 +1,4 @@
+// 3.0.3.149 - 保护便签原文和知识页标题。
 // 3.0.3.148 - 区分原生库、源码生成器和审查工具的构建输入
 // 3.0.3.147 - 大型工作区历史分块复用
 // v3.0.3.57 - Cache bounded static surfaces while they move and preserve exact large-history acceptance.
@@ -291,8 +292,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 36
-        versionCode 30281
-        versionName '3.0.3.148'
+        versionCode 30282
+        versionName '3.0.3.149'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'
