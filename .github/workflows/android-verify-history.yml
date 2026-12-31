@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: 7ad28c72cc568e3a261a26bc1b95222af6d37413
-  SOURCE_TREE: 97da182ea0a8b3952df0b6dc97437f9dc16ecfea
+  SOURCE_SHA: 62e70806bf4b564d23ae62e8c679f0d13f343b10
+  SOURCE_TREE: 26d5adedf15d54cd8c9ca64800298a7f4d42c028
 
 jobs:
   verify-probes:
@@ -33,7 +33,7 @@ jobs:
           test "$(git -C candidate rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git -C candidate show -s --format=%T HEAD)" = "$SOURCE_TREE"
           test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
-          cp driver/tools/android_{document_ime_snapshot,document_typing_probe,editor_viewport,input_burst,knowledge_save_probe,sticky_integrity}.rs candidate/tools/
+          cp driver/tools/android_{document_typing_probe,editor_viewport,input_burst,knowledge_save_probe,sticky_integrity,rewrite_race}.rs candidate/tools/
           cd candidate
           for probe in android_knowledge_save_probe android_document_typing_probe android_clean_launcher; do
             rustc --edition=2021 -D warnings "tools/$probe.rs" -o "$RUNNER_TEMP/$probe"
