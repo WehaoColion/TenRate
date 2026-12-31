@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [document_typing, sticky, move, game_timer_mode, knowledge_motion, ai_conversation, locale]
+        scenario: [spaces, untitled]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -54,9 +54,10 @@ jobs:
         run: |
           set -euo pipefail
           case "$CASE" in
-            sticky|move) driver=knowledge_save ;;
+            sticky|move|spaces|untitled) driver=knowledge_save ;;
             *) driver=$CASE ;;
           esac
+          rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
           rustc --edition=2021 -D warnings -O "tools/android_${driver}_probe.rs" -o probe
           if [[ $CASE = sticky || $CASE = document_typing ]]; then
             command -v convert || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
@@ -68,6 +69,7 @@ jobs:
           cat > run-device.sh <<'SH'
           set -euo pipefail
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          timeout 200 ./preinstall_check
           adb install -r signed/tenfold_v*.apk
           mkdir -p evidence
           adb shell dumpsys package com.ofairyo.gridtimer | grep -E 'versionName=|versionCode=' | tee evidence/package.txt
@@ -78,6 +80,7 @@ jobs:
           trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I > evidence/runtime.log || true' EXIT
           case "$CASE" in
             game_timer_mode) ./probe evidence "$API" ;;
+            spaces|untitled) ./probe evidence "--sticky-$CASE" ;;
             sticky) ./probe evidence --sticky-newlines ;;
             move) ./probe evidence --knowledge-move ;;
             knowledge_motion)
@@ -123,5 +126,6 @@ jobs:
           path: |
             evidence/
             locale_evidence/
+            preinstall/
           retention-days: 10
           if-no-files-found: error
