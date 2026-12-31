@@ -1,0 +1,188 @@
+# 3.0.3.149 - Compare two signed versions on one host, alternating the run order.
+name: Android paired frame comparison
+on:
+  push:
+    branches: ['verify/android-3.0.3.149']
+    paths: ['.github/workflows/android-device-paired.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  PRIOR_SHA: 8f664e58d26a3068d6278475bcb882d9b44370f9
+  PRIOR_TREE: 89af764790b7f7d50fb815357019d5a85b721ec1
+  PRIOR_RUN: '52312083431'
+  PRIOR_APK: c4739414118ec73edef6360055de50cedef261066bc75a3c06367511e14739b9
+  CURRENT_SHA: 3e0af64681fa4e31c7d38e4eeb53759c0da37306
+  CURRENT_TREE: 691db74cc85d4531749ab6712b492a03fdd31c6a
+  CURRENT_RUN: '52999459764'
+  CURRENT_APK: 141b42f7c96b30d7120d5ca7bb3ca5da99df6916f4e88db1c2abb3f906f9a09d
+jobs:
+  compare:
+    name: API ${{ matrix.api }} ${{ matrix.mode }} ${{ matrix.first }}-first
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35, 36]
+        mode: [directory, timer]
+        first: [prior, current]
+    env:
+      API: ${{ matrix.api }}
+      MODE: ${{ matrix.mode }}
+      FIRST: ${{ matrix.first }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: driver
+          sparse-checkout: tools
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ env.PRIOR_SHA }}
+          path: prior
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ env.CURRENT_SHA }}
+          path: current
+      - name: Authenticate the two immutable workflow artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C driver rev-parse HEAD)" = "$GITHUB_SHA"
+          verify() {
+            local side="$1" rev="$2" tree="$3" run="$4" hash="$5"
+            test "$(git -C "$side" rev-parse HEAD)" = "$rev"
+            test "$(git -C "$side" show -s --format=%T HEAD)" = "$tree"
+            test -z "$(git -C "$side" status --porcelain -- app native tools)"
+            version=$(awk '/^        versionName /{gsub(/\047/,"",$2);print $2}' "$side/app/build.gradle")
+            [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg sha "$rev" --arg version "$version" '.head_sha==$sha and .conclusion=="success" and .name==("Android build only "+$version) and .path==".github/workflows/android-build-only.yml"'
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name tenrate-signed-apk --dir "$side/released"
+            test "$(find "$side/released" -name '*.apk' | wc -l)" -eq 1
+            apk=tenfold_v$version.apk
+            printf '%s  %s\n' "$hash" "$side/released/$apk" | sha256sum --check
+            test "$(tr -d '\r' < "$side/released/$apk.sha256" | awk '{print $1,$2}')" = "$hash $apk"
+            printf '%s\n' "$version" > "$side/expected-version"
+          }
+          verify prior "$PRIOR_SHA" "$PRIOR_TREE" "$PRIOR_RUN" "$PRIOR_APK"
+          verify current "$CURRENT_SHA" "$CURRENT_TREE" "$CURRENT_RUN" "$CURRENT_APK"
+      - name: Keep the original frame probes and thresholds
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in knowledge_motion_probe game_timer_mode_probe frame_timings timer_frames; do
+            cmp "prior/tools/android_$name.rs" "current/tools/android_$name.rs"
+          done
+          if [[ $MODE = directory ]]; then probe=android_knowledge_motion_probe; else probe=android_game_timer_mode_probe; fi
+          rustc --edition=2021 -D warnings -O driver/tools/android_clean_launcher.rs -o preinstall_check
+          rustc --edition=2021 -D warnings -O driver/tools/android_settings_scroll_control.rs -o settings_control
+          for side in prior current; do
+            rustc --edition=2021 -D warnings -O "$side/tools/$probe.rs" -o "$side/probe"
+          done
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          test -e /dev/kvm
+          mkdir results
+          lscpu | grep -E '^(Model name|CPU\(s\)|Architecture|Thread\(s\) per core):' > results/host.txt
+          printf '%s %s %s %s\n' "$GITHUB_SHA" "$API" "$MODE" "$FIRST" >> results/host.txt
+          cat > pair.sh <<'PAIR'
+          set -euo pipefail
+          side=$FIRST
+          if [[ $1 = second ]]; then
+            if [[ $FIRST = current ]]; then side=prior; else side=current; fi
+          fi
+          [[ $side = prior || $side = current ]]
+          hash=$CURRENT_APK
+          if [[ $side = prior ]]; then hash=$PRIOR_APK; fi
+          mkdir "$GITHUB_WORKSPACE/results/$side"
+          cd "$GITHUB_WORKSPACE/results/$side"
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          timeout 520 "$GITHUB_WORKSPACE/preinstall_check"
+          version=$(cat "$GITHUB_WORKSPACE/$side/expected-version")
+          adb install -r "$GITHUB_WORKSPACE/$side/released/tenfold_v$version.apk"
+          pkg=com.ofairyo.gridtimer
+          actual_path=$(adb shell pm path "$pkg" | tr -d '\r')
+          [[ "$actual_path" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$hash"
+          adb shell dumpsys package "$pkg" | grep -E 'versionName=|versionCode=' | sed 's/^[[:space:]]*//' > package.txt
+          grep -Fx "versionName=$version" package.txt
+          printf '%s %s %s %s %s %s\n' "$1" "$side" "$version" "$actual" "$MODE" "$API" | tee identity.txt
+          if [[ $MODE = directory ]]; then
+            for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+              adb shell settings put global "$scale" 1.0
+            done
+          fi
+          {
+            adb shell wm size
+            adb shell wm density
+            adb shell dumpsys SurfaceFlinger | sed -n '/GLES:/p'
+            adb shell getprop ro.build.fingerprint
+            for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+              adb shell settings get global "$scale"
+            done
+          } | tr -d '\r' | tee profile.txt
+          adb shell cmd locale set-app-locales "$pkg" --locales zh-CN
+          score=0
+          if [[ $MODE = directory ]]; then
+            timeout 1500 "$GITHUB_WORKSPACE/$side/probe" measured || score=$?
+          else
+            timeout 1600 "$GITHUB_WORKSPACE/$side/probe" measured "$API" || score=$?
+          fi
+          printf '%s\n' "$score" > exit-code.txt
+          timeout 110 "$GITHUB_WORKSPACE/settings_control" measured || echo 'Incomplete Settings control'
+          if [[ -s measured/report.md ]]; then cat measured/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          exit "$score"
+          PAIR
+          bash -n pair.sh
+      - name: Measure the first build on its own fresh Pixel 6
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: paired_first
+          force-avd-creation: true
+          emulator-port: 5554
+          disable-animations: ${{ matrix.mode == 'timer' }}
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu ${{ matrix.mode == 'timer' && 'swiftshader_indirect' || 'swiftshader' }} -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: bash "$GITHUB_WORKSPACE/pair.sh" first
+      - name: Measure the second build on its own fresh Pixel 6
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: paired_second
+          force-avd-creation: true
+          emulator-port: 5556
+          disable-animations: ${{ matrix.mode == 'timer' }}
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu ${{ matrix.mode == 'timer' && 'swiftshader_indirect' || 'swiftshader' }} -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: bash "$GITHUB_WORKSPACE/pair.sh" second
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pair-${{ matrix.api }}-${{ matrix.mode }}-${{ matrix.first }}-${{ github.run_attempt }}
+          retention-days: 10
+          if-no-files-found: error
+          path: |
+            results/**/*.txt
+            results/**/*.md
+            results/**/*.csv
+            results/**/*.xml
+            results/**/*.log
+            results/**/*.json
