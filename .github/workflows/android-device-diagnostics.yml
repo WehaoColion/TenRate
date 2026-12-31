@@ -1,5 +1,5 @@
 # 3.0.3.149 - Compare signed builds against identical on-device journeys.
-name: Android previous income comparison
+name: Android live selection control
 on:
   push:
     branches: ['verify/android-3.0.3.149']
@@ -9,9 +9,10 @@ permissions:
   actions: read
 
 env:
-  SOURCE_SHA: 8f664e58d26a3068d6278475bcb882d9b44370f9
-  SOURCE_RUN: '52312083431'
-  APK_SHA256: c4739414118ec73edef6360055de50cedef261066bc75a3c06367511e14739b9
+  SOURCE_SHA: 38655baac5b2baa9c128f520f0aca6ae4eca07a4
+  SOURCE_TREE: 9493f5d44a0cf576581c6dc157c01dfccfe6fdee
+  SOURCE_RUN: '52962252975'
+  APK_SHA256: 0b5761ab609b97d566395985770fd15625a7c09e6976d5acd4b5de20c24256df
 
 jobs:
   comparison:
@@ -22,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [income_limit]
+        scenario: [sticky_lines]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -31,6 +32,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
+          sparse-checkout: tools
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_SHA }}
@@ -43,6 +45,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C signed-source rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C signed-source show -s --format=%T HEAD)" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C signed-source status --porcelain -- app native)" = ""
           version=$(awk '/^        versionName /{gsub(/\047/,"",$2);print $2}' signed-source/app/build.gradle)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source.json"
@@ -61,12 +66,14 @@ jobs:
           set -euo pipefail
           case "$CASE" in
             title_limit|burst_knowledge|burst_sticky|viewport|audit_knowledge|audit_sticky|nav) driver=document_typing ;;
-            sticky|move|spaces|untitled|upgrade|folder_title|sticky_title|income|income_limit) driver=knowledge_save ;;
+            sticky|move|spaces|untitled|upgrade|folder_title|sticky_title|income|income_limit|sticky_lines) driver=knowledge_save ;;
             *) driver=$CASE ;;
           esac
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
           rustc --edition=2021 -D warnings tools/android_settings_scroll_control.rs -o settings_control
-          cp tools/android_{document_typing_probe,editor_viewport,input_burst,document_ime_snapshot,knowledge_save_probe,sticky_integrity}.rs signed-source/tools/
+          if [[ $CASE != document_typing && $CASE != sticky && $CASE != move ]]; then
+            cp tools/android_{document_typing_probe,editor_viewport,input_burst,knowledge_save_probe,sticky_integrity}.rs signed-source/tools/
+          fi
           if [[ $CASE = nav ]]; then
             rustc --edition=2021 -D warnings --test signed-source/tools/android_document_typing_probe.rs -o input_tests
             ./input_tests android_document_ime_snapshot::tests
@@ -85,6 +92,14 @@ jobs:
           timeout 520 ./preinstall_check
           adb install -r signed/tenfold_v*.apk
           mkdir -p evidence
+          installed=$(adb shell pm path com.ofairyo.gridtimer | tr -d '\r')
+          [[ "$installed" =~ ^package:(/data/app/[-A-Za-z0-9._~=/]+/base.apk)$ ]]
+          file="${BASH_REMATCH[1]}"
+          expected="$APK_SHA256"
+          if [[ $CASE = upgrade ]]; then expected="$PRIOR_SHA256"; fi
+          actual=$(adb shell sha256sum "$file" | awk '{print $1}')
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual" | tee evidence/installed.sha256
           adb shell dumpsys package com.ofairyo.gridtimer | grep -E 'versionName=|versionCode=' | tee evidence/package.txt
           grep -F "versionName=$EXPECTED_KNOWLEDGE_MOVE_VERSION" evidence/package.txt
           if [[ "$CASE" != locale ]]; then
@@ -93,6 +108,7 @@ jobs:
           trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I InputDispatcher:I > evidence/runtime.log || true' EXIT
           case "$CASE" in
             title_limit) ./probe evidence --title-limit ;;
+            sticky_lines) ./probe evidence --sticky-lines ;;
             income) ./probe evidence --income ;;
             income_limit) ./probe evidence --income-limit ;;
             folder_title) ./probe evidence --folder-title ;;

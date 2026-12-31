@@ -2211,6 +2211,8 @@ fn main() {
     } else if mode.as_deref() == Some("--pdf-attachment") {
         android_functional_foreground::await_home(&path)
             .and_then(|_| android_word_acceptance::run_pdf_attachment(&path))
+    } else if mode.as_deref()==Some("--sticky-lines") {
+        android_sticky_integrity::line_movement(&path)
     } else if matches!(mode.as_deref(), Some("--income" | "--income-limit")) {
         android_sticky_integrity::ledger(&path,mode.as_deref()==Some("--income-limit"))
     } else if matches!(mode.as_deref(), Some("--folder-title" | "--sticky-title")) {

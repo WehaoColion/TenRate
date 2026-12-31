@@ -416,3 +416,60 @@ pub(super) fn ledger(root:&Path,limit:bool) -> Result<String,String> {
     if wanted!=observed || stored!=expected_db {return Err("Income source lost original suffix or amount".into());}
     Ok(format!("{version} income: exact source and 1234 cents in stopped SQLite and 12.34 after restart."))
 }
+
+// Move across short rows; verify the resulting insertion in the real sticky
+// editor, the stopped database and the reopened field. No offsets are injected.
+pub(super) fn line_movement(root: &Path) -> Result<String,String> {
+    android_knowledge_move_acceptance::require_hosted_fixture()?;
+    let version=installed_version(&cmd(&["shell","dumpsys","package",PACKAGE])?)?;
+    ensure_emulator_root()?;
+    installed_digest(&std::env::var("APK_SHA256").map_err(|e| e.to_string())?)?;
+    android_functional_foreground::await_home(root)?;
+    cmd(&["shell","pm","grant",PACKAGE,"android.permission.POST_NOTIFICATIONS"])?;
+    start_session()?;
+    if !tap_any(&["新建","New"])? { return Err("Cannot open sticky editor".into()); }
+    let title="7235001491";
+    tap(&fields()?[0])?;
+    header_keys(title)?;
+    tap(&fields()?[1])?;
+    let mut lines=["84201735";17];
+    lines[8]="84";
+    lines[13]="8420";
+    for (i,line) in lines.iter().enumerate() {
+        if i>0 {key("KEYCODE_ENTER")?;}
+        header_keys(line)?;
+        sleep(Duration::from_millis(450));
+    }
+    let initial=(title.to_owned(),lines.join("\n"));
+    if read_fields(root,"created")?!=initial {return Err("Initial hard lines incorrect".into());}
+    cmd(&["shell",&format!("input keyboard keyevent{}"," KEYCODE_DPAD_UP".repeat(10))])?;
+    if read_fields(root,"up_ten")?!=initial {return Err("Up changed the authored text".into());}
+    cmd(&["shell",&format!("input keyboard keyevent{}"," KEYCODE_DPAD_DOWN".repeat(4))])?;
+    if read_fields(root,"down_four")?!=initial {return Err("Down changed the authored text".into());}
+    header_keys("997")?;
+    lines[10]="84201735997";
+    let expected=(title.to_owned(),lines.join("\n"));
+    let typed=read_fields(root,"marked")?;
+    if typed.0!=title || typed.1.matches("997").count()!=1 {return Err("Marker missing or duplicated".into());}
+    if !tap_any(&["完成","Done"])? {return Err("No Done button".into());}
+    let query=format!("SELECT hex(json_extract(n.value,'$.document.blocks[0].text')) FROM current_snapshot s,json_each(s.app_data_json,'$.notes') n WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title')='{title}';");
+    let start=Instant::now();
+    let actual_hex=exact_hex(&typed.1);
+    loop {
+        if dump()?.contains("最近便签") && read_live_sqlite(&query)?.trim()==actual_hex {break;}
+        if start.elapsed()>Duration::from_secs(16) {return Err("No exact live sticky receipt".into());}
+    }
+    cmd(&["shell","am","force-stop",PACKAGE])?;
+    if stopped_sqlite(&query)?!=actual_hex {return Err("Stopped sticky body differs".into());}
+    start_session()?;
+    tap(&find(&["最近便签"])?.ok_or("Missing newest sticky note")?)?;
+    if read_fields(root,"reopened")?!=typed {return Err("Relaunch changed sticky body".into());}
+    let position=typed.1.find("997").unwrap();
+    let row=typed.1[..position].split('\n').count();
+    let column=typed.1[..position].rsplit('\n').next().unwrap().len();
+    let receipt=format!("expected_row=11\nexpected_offset=8\nactual_row={row}\nactual_offset={column}\nSQLite={actual_hex}\n");
+    fs::write(root.join("sticky_lines.txt"),receipt).map_err(|e|e.to_string())?;
+    println!("{receipt}");
+    if typed!=expected {return Err(format!("Insertion after ten Up and four Down landed at line {row}, offset {column}; wanted line 11, offset 8"));}
+    Ok(format!("{version} 17 sticky lines: 10 Up and 4 Down crossed short rows and inserted once at line 11, offset 8. Verified on disk and after restart."))
+}
