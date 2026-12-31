@@ -1,4 +1,4 @@
-# 3.0.3.149 - Check first launch and process restarts, including after guest locale changes.
+# 3.0.3.149 - Collect the complete log interval around each one-shot cold launch.
 name: Android launch verification
 on:
   push:
@@ -87,7 +87,7 @@ jobs:
           adb shell dumpsys package com.ofairyo.gridtimer | grep -E 'versionName=|versionCode=' | tee evidence/package.txt
           grep -F "versionName=$EXPECTED_KNOWLEDGE_MOVE_VERSION" evidence/package.txt
           printf 'Verified installed APK SHA256=%s API=%s\n' "$actual" "$API"
-          timeout 1100 ./probe
+          timeout 1350 ./probe
           SH
           bash -n run-device.sh
       - name: Run signed APK on an isolated Pixel 6

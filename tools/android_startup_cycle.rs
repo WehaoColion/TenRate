@@ -37,6 +37,61 @@ fn is_app(raw:&str)->bool{
     raw.contains("package=\"com.ofairyo.gridtimer\"") && raw.contains("resource-id=\"game_timer_mode_work\"") &&
         raw.contains("resource-id=\"focus_timer_start\"")
 }
+// Keep an independent, bounded log stream before and throughout *one* trial.
+// A dump of the last N messages may lose the opening tag during package reset.
+// Nothing below replays a launch or a user action.
+struct TrialLog {
+    child: std::process::Child,
+    path: std::path::PathBuf,
+    begin: String,
+    end: String,
+}
+impl Drop for TrialLog {
+    fn drop(&mut self) {
+        let _=self.child.kill();
+        let _=self.child.wait();
+        let _=fs::remove_file(&self.path);
+    }
+}
+impl TrialLog {
+    fn ready(&mut self,tag:&str)->Result<String,String>{
+        let start=Instant::now();
+        loop {
+            if let Some(status)=self.child.try_wait().map_err(|e|e.to_string())? {
+                return Err(format!("device log closed before {tag}: {status}"));
+            }
+            let bytes=fs::read(&self.path).map_err(|e|e.to_string())?;
+            let s=String::from_utf8_lossy(&bytes);
+            if s.lines().any(|l|l.contains("TenRateTrial") && l.trim_end().ends_with(tag)){return Ok(s.into_owned());}
+            if start.elapsed()>Duration::from_secs(8){return Err(format!("Missing {tag} in {} captured bytes",bytes.len()));}
+            sleep(Duration::from_millis(100));
+        }
+    }
+    fn start(tag:&str)->Result<Self,String>{
+        let path=Path::new(&value("RUNNER_TEMP")?).join(format!("cold-{}-{tag}.log",std::process::id()));
+        let file=fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e|e.to_string())?;
+        let child=Command::new("adb").args(["-e","logcat","-b","main","-b","system","-b","events","-b","crash","-v","threadtime","-T","1"])
+            .stdout(file).spawn().map_err(|e|e.to_string())?;
+        let mut stream=Self{child,path,begin:format!("begin_{tag}"),end:format!("end_{tag}")};
+        sleep(Duration::from_millis(650));
+        let marker=stream.begin.clone();
+        adb(&["shell","log","-t","TenRateTrial",&marker])?;
+        stream.ready(&marker)?;
+        Ok(stream)
+    }
+    fn finish(mut self,path:&Path)->Result<String,String>{
+        let end=self.end.clone();
+        adb(&["shell","log","-t","TenRateTrial",&end])?;
+        let log=self.ready(&end)?;
+        let begin=log.lines().find(|l|l.contains("TenRateTrial") && l.trim_end().ends_with(&self.begin)).ok_or("Missing opening marker")?;
+        let finish=log.lines().find(|l|l.contains("TenRateTrial") && l.trim_end().ends_with(&end)).ok_or("Missing closing marker")?;
+        let (_,tail)=log.split_once(begin).ok_or("Missing opening line")?;
+        let (segment,_)=tail.split_once(finish).ok_or("Out-of-order marker")?;
+        save(path,"markers.txt",&format!("{begin}\n{finish}\nlines={}\n",segment.lines().count()))?;
+        Ok(segment.to_owned())
+    }
+}
+
 fn main()->Result<(),String>{
     verify_guest()?;
     let root=Path::new("evidence");
@@ -53,7 +108,7 @@ fn main()->Result<(),String>{
         let tag=format!("trial_{i:02}_{condition}");
         let path=root.join(&tag);
         fs::create_dir_all(&path).map_err(|e|e.to_string())?;
-        adb(&["shell","log","-t","TenRateTrial",&tag])?;
+        let stream=TrialLog::start(&tag)?;
         match *condition {
             "preserved"=>{adb(&["shell","am","force-stop",PKG])?;}
             "initial"=>{adb(&["shell","cmd","locale","set-app-locales",PKG,"--locales","zh-CN"])?;}
@@ -96,8 +151,7 @@ fn main()->Result<(),String>{
         let window=adb(&["shell","dumpsys","window","windows"])?;
         let window=window.lines().filter(|l|l.contains("mCurrentFocus") || l.contains("mFocusedApp")).collect::<Vec<_>>().join("\n");
         save(&path,"window.txt",&window)?;
-        let logs=adb(&["logcat","-b","main","-b","system","-b","events","-b","crash","-d","-v","threadtime","-t","4500"])?;
-        let current=logs.rsplit_once(tag.as_str()).ok_or("Missing trial marker")?.1;
+        let current=stream.finish(&path)?;
         let events=current.lines().filter(|l|l.contains(PKG) || l.contains("StartupLatency: ready") ||
             l.contains("FATAL EXCEPTION") || l.contains("am_anr") || l.contains("am_crash")).collect::<Vec<_>>().join("\n");
         save(&path,"events.txt",&events)?;
