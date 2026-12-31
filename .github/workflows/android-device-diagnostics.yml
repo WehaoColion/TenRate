@@ -1,4 +1,4 @@
-# 3.0.3.149 - Check eight boundary controls after upgrade, interruption and repeated cold launches.
+# 3.0.3.149 - Trace invalid records by original ID through quarantine and verify the valid history cursor.
 name: Android history isolation
 on:
   push:

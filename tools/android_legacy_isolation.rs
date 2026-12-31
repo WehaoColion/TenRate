@@ -84,21 +84,66 @@ fn isolation(root: &Path, high: usize, prior: usize, stamp: &str) -> Result<Stri
     fs::write(root.join("boundary_controls.txt"),report).map_err(|e|e.to_string())?;
     let check = |stage: &str| -> Result<usize,String> {
         require_stopped_app()?;
-        let got = stopped_sqlite(&read)?;
-        let n = amount(&stopped_sqlite(&packed)?)?;
-        if got != original {
-            for (i, (old,new)) in original.lines().zip(got.lines()).enumerate() {
-                if old!=new { eprintln!("Changed control: {} at {stage}",names[i]); }
+        // Startup verifies the database before maintenance. Mismatched rows
+        // must be in the quarantine table, with the exact original identity
+        // and bytes. A moved row is neither a deletion nor a newly trusted row.
+        let normal=stopped_sqlite(&read)?;
+        let held=stopped_sqlite(&format!("SELECT CAST(source_row_id AS INTEGER),workspace_key,
+            schema_version,revision,item_count,source_timestamp_epoch_millis,0,typeof(app_data_json),
+            stored_sha256,stored_envelope_sha256,hex(app_data_json) FROM snapshot_quarantine
+            WHERE source_table='snapshot_history' AND CAST(source_row_id AS INTEGER) IN ({list})
+            ORDER BY CAST(source_row_id AS INTEGER);"))?;
+        let reasons=stopped_sqlite(&format!("SELECT CAST(source_row_id AS INTEGER),reason,
+            length(observed_sha256),length(observed_envelope_sha256) FROM snapshot_quarantine
+            WHERE source_table='snapshot_history' AND CAST(source_row_id AS INTEGER) IN ({list})
+            ORDER BY CAST(source_row_id AS INTEGER);"))?;
+        let count=if stage=="seeded"{0}else{6};
+        let mut audit=String::from("id,case,location,exact,metadata,type,original_bytes,actual_bytes,original_row_hash,actual_row_hash\n");
+        let mut assembled=Vec::new();
+        let mut failed=false;
+        for (i,old) in original.lines().enumerate() {
+            let id=format!("{}|",ids[i]);
+            let live:Vec<_>=normal.lines().filter(|s|s.starts_with(&id)).collect();
+            let stored:Vec<_>=held.lines().filter(|s|s.starts_with(&id)).collect();
+            let place=match(live.len(),stored.len()){(1,0)=>"original",(0,1)=>"quarantine",_=>"missing_or_duplicated"};
+            let row=live.first().or_else(||stored.first()).copied().unwrap_or("");
+            let a=old.rsplit_once('|').ok_or("Missing original bytes")?;
+            let b=row.rsplit_once('|').unwrap_or(("",""));
+            let kind=row.split('|').nth(7).unwrap_or("missing");
+            let exact=old==row;
+            let metadata=a.0==b.0;
+            let details=format!("{},{},{place},{exact},{metadata},{kind},{},{},{},{}\n",ids[i],names[i],
+                a.1.len()/2,b.1.len()/2,digest(old)?,digest(row)?);
+            audit.push_str(&details);
+            if !exact || place!=if i<count {"quarantine"}else{"original"} {
+                eprintln!("Changed control at {stage}: {details}");
+                if !exact && i==5 {
+                    eprintln!("Synthetic UTF-8 tail: prior={} now={}",&a.1[a.1.len().saturating_sub(16)..],&b.1[b.1.len().saturating_sub(16)..]);
+                }
+                failed=true;
             }
-            return Err(format!("Boundary row changed at {stage}"));
+            assembled.push(row);
+        }
+        let got=assembled.join("\n");
+        fs::write(root.join(format!("controls_{stage}.txt")),audit).map_err(|e|e.to_string())?;
+        fs::write(root.join(format!("reasons_{stage}.txt")),&reasons).map_err(|e|e.to_string())?;
+        let expected_reasons=ids.iter().take(count).enumerate().map(|(i,id)|{
+            let reason=if i==3 || i==4 {"envelope_mismatch"}else{"sha256_mismatch"};
+            format!("{id}|{reason}|64|64")
+        }).collect::<Vec<_>>().join("\n");
+        if reasons!=expected_reasons {eprintln!("Expected {expected_reasons:?} got {reasons:?}");failed=true;}
+        let n = amount(&stopped_sqlite(&packed)?)?;
+        if failed || got!=original || normal.lines().count()+count!=8 || held.lines().count()!=count ||
+            amount(&stopped_sqlite("SELECT count(*) FROM snapshot_quarantine;")?)?!=count {
+            return Err(format!("Boundary protection failed at {stage}"));
         }
         if stopped_sqlite("PRAGMA quick_check;")?!="ok" || device_manifest_sha256()?!=stamp ||
-            amount(&stopped_sqlite(&format!("SELECT COUNT(*) FROM snapshot_history WHERE id BETWEEN {low} AND {high};"))?)?!=ROWS ||
+            amount(&stopped_sqlite(&format!("SELECT COUNT(*) FROM snapshot_history WHERE id BETWEEN {low} AND {high};"))?)?+count!=ROWS ||
             amount(&stopped_sqlite("SELECT COUNT(*) FROM current_snapshot WHERE workspace_key='guest';")?)?!=1 {
             return Err("Database or manifest changed unexpectedly".into());
         }
         let checkpoint=stopped_sqlite("SELECT max(after_id) FROM history_auto_pack WHERE owner_hash LIKE 'v5raw:wide1:%';")?;
-        let receipt=format!("stage={stage}\nrows={ROWS}\nuntouched=8\npacked={n}\nquick_check=ok\nsha256={}\nv5={checkpoint}\n",digest(&got)?);
+        let receipt=format!("stage={stage}\nrows={ROWS}\nexact_controls=8\nquarantined={count}\npacked={n}\nquick_check=ok\nsha256={}\nv5={checkpoint}\n",digest(&got)?);
         println!("{receipt}");
         fs::write(root.join(format!("isolation_{stage}.txt")),receipt).map_err(|e|e.to_string())?;
         Ok(n)
@@ -122,5 +167,5 @@ fn isolation(root: &Path, high: usize, prior: usize, stamp: &str) -> Result<Stri
     if check("cold")?!=expected || amount(&stopped_sqlite(done)?)?!=1 {
         return Err("Backfill changed on next cold launch".into());
     }
-    Ok(format!("PASS: 8 exact untouched controls, {prior} to {mid} to {expected} valid packed rows. Visible page and SQLite integrity after restart."))
+    Ok(format!("PASS: 8 exact controls with 6 quarantined records, {prior} to {mid} to {expected} valid packed rows. Visible page and SQLite integrity after restart."))
 }
