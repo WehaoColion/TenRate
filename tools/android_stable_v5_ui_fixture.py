@@ -211,6 +211,24 @@ def wait_photo(phase, sec=30):
                 continue
             pics=[n for n in ns if rect(n) and thumbnail(n)]
             if pics:
+                if idx==1 and any(n.get("package")==witness.TAGGED_PROVIDER for n in pics) and run("shell","getprop","ro.build.version.sdk").strip()==b"36":
+                    if len(pics)>2: raise ValueError("unexpected media outside the two old UI fixtures")
+                    pkg=witness.TAGGED_PROVIDER
+                    if len(pics)==2 and witness.in_focus(run("shell","dumpsys","window"),pkg):
+                        current=witness.live_pair(pics,run("exec-out","screencap"))
+                        if current is not None:
+                            past=image_index(hashlib.sha256(png(0)).hexdigest(),run)
+                            live=image_index(expected,run,live=True)
+                            if (len(past)!=1 or len(live)!=1 or past[0]["id"]==live[0]["id"] or
+                                not all(row.get("mime")=="image/png" and row.get("matches_expected") is True for row in past+live)):
+                                raise ValueError("tagged picker source generations are not unique and exact")
+                            if witness.in_focus(run("shell","dumpsys","window"),pkg):
+                                _remaining(until)
+                                print("old_v5_picker_exact_live_pair=true",flush=True)
+                                return current,witness.FOUND[1]
+                    last="no-unique-pinned-pair"
+                    time.sleep(min(.5,max(0,until-time.monotonic())))
+                    continue
                 if len(pics)!=1: raise ValueError("dedicated picker did not contain exactly one photo")
                 return pics[0],witness.FOUND[0]
             pkg=witness.package(ns)

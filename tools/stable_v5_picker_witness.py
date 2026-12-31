@@ -17,6 +17,37 @@ GOOGLE_36_THUMBNAIL = (
 )
 
 
+# Some Android 16 images still ship the MediaProvider view-based picker.
+# Unlike an in-place 35 update, the two known generations have separate IDs.
+TAGGED_PROVIDER = "com.google.android.providers.media.module"
+
+def live_pair(nodes, raw):
+    """Return the current picture only for one disjoint old/live pair in the isolated fixture."""
+    p=TAGGED_PROVIDER
+    if len(nodes)!=2: return None
+    w,h,buf=frame(raw)
+    cells={}
+    boxes=[]
+    for n in nodes:
+        if n.get("package")!=p or n.get("class")!="android.widget.ImageView" or n.get("resource-id")!=p+":id/icon_thumbnail" or n.get("enabled")!="true":
+            return None
+        bounds=re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]",n.get("bounds",""))
+        if not bounds: return None
+        a,b,c,d=map(int,bounds.groups())
+        dx,dy=c-a,d-b
+        if not (0<=a<c<=w and 0<=b<d<=h and 32<=dx<=w*.60 and dy>=32 and .75<=dx/dy<=1.35):
+            return None
+        if any(max(a,x0)<min(c,x1) and max(b,y0)<min(d,y1) for x0,y0,x1,y1 in boxes):
+            return None
+        boxes.append((a,b,c,d))
+        samples=b"".join(bytes(buf[off:off+3]) for j in range(3,8) for i in range(3,8)
+                         for off in [4*((b+dy*j//10)*w+a+dx*i//10)])
+        matches=[i for i,color in enumerate(RGB) if samples==bytes(color)*25 or
+            ((w,h)==(1080,2400) and dx>=w*.20 and hashlib.sha256(samples).hexdigest()==GOOGLE_36_THUMBNAIL[i])]
+        if len(matches)!=1 or matches[0] in cells: return None
+        cells[matches[0]]=n
+    return cells[1] if set(cells)=={0,1} else None
+
 def package(nodes):
     # Both tabs must belong to the same provider. Do not run against DocumentsUI
     # or an overlay using the same tab names.

@@ -41,6 +41,20 @@ class Clock:
 
 
 class PickerWitnessTests(unittest.TestCase):
+    def test_36_current_is_the_unique_matching_photo_never_the_first_index(self):
+        other=(75,50,135,110)
+        p=w.TAGGED_PROVIDER
+        def picture(rect):
+            return node(box=rect,p=p,**{"resource-id":p+":id/icon_thumbnail","class":"android.widget.ImageView"})
+        a,b=picture(BOX),picture(other)
+        for nodes in [[a,b],[b,a]]:
+            self.assertIs(w.live_pair(nodes,screen((BOX,0),(other,1))),b)
+            self.assertIs(w.live_pair(nodes,screen((BOX,1),(other,0))),a)
+            self.assertIsNone(w.live_pair(nodes,screen((BOX,1),(other,1))))
+            self.assertIsNone(w.live_pair(nodes,screen((BOX,0))))
+        for invalid in [[b],[a,b,a],[a,a],[a,node(box=other)]]:
+            self.assertIsNone(w.live_pair(invalid,screen((BOX,0),(other,1))))
+
     def test_raw_formats_and_real_color_generation_independent(self):
         self.assertEqual(w.RGB,((198,39,42),(28,82,174)))
         import zlib

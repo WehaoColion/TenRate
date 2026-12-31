@@ -110,6 +110,11 @@ class Observer:
                     if n.get("package")==ui.PKG and n.get("class","").endswith("EditText")]
             if report["api"]=="36" and ph in ("historical","live"):
                 nodes=list(root.iter("node"))
+                if ph=="live" and any(f.split("/",1)[0]==ui.witness.TAGGED_PROVIDER for f in report.get("focus",[])):
+                    pics=[n for n in nodes if ui.rect(n) and ui.thumbnail(n)]
+                    if len(pics)==2:
+                        current=ui.witness.live_pair(pics,binary_adb("exec-out","screencap"))
+                        info["visible_witness_color_tiles"]=int(current is not None)
                 pkg=ui.witness.package(nodes)
                 if pkg and any(f.split("/",1)[0]==pkg for f in report.get("focus",[])):
                     pixel_frame=binary_adb("exec-out","screencap")
