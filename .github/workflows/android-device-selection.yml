@@ -9,11 +9,11 @@ permissions:
   actions: read
 
 env:
-  SOURCE_SHA: b6673e2000312ef4f648f9c96eb3ca9d66a9669d
-  SOURCE_TREE: 65d37a210a3ebfaa28c5cbff911dee4038101d56
-  SOURCE_RUN: '52997287648'
+  SOURCE_SHA: 3e0af64681fa4e31c7d38e4eeb53759c0da37306
+  SOURCE_TREE: 691db74cc85d4531749ab6712b492a03fdd31c6a
+  SOURCE_RUN: '52999459764'
   POSITION_CYCLES: '9'
-  APK_SHA256: 0baabe19c9cc70f4e75e8589805b27fa4d07ac614091fd82a7f2cac45ecc7232
+  APK_SHA256: 141b42f7c96b30d7120d5ca7bb3ca5da99df6916f4e88db1c2abb3f906f9a09d
 
 jobs:
   comparison:
@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 80
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         api: [35, 36]
         scenario: [select_title, select_page, paste_page, paste_folder, paste_income]
