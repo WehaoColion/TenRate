@@ -140,6 +140,12 @@ restorecon . sync_account.json
     if !tap_any(&["AI"])?{return Err("No manual rewrite action".into());}
     let first=receive(listener,INPUT)?;
     if !dump()?.contains("模型正在整理"){return Err("Missing first busy state".into());}
+    #[cfg(verify_unicode)]
+    if std::env::var("CASE").as_deref()==Ok("unicode") {
+        respond(first,UNICODE_CLIP)?;
+        wait_idle()?;
+        return unicode_trial(root,listener);
+    }
     respond(first,ACCEPTED)?;
     wait_idle()?;
     assert_editor(root,"accepted",ACCEPTED)?;
@@ -178,7 +184,8 @@ restorecon . sync_account.json
 }
 pub(super) fn run(root:&Path)->Result<String,String>{
     android_knowledge_move_acceptance::require_hosted_fixture()?;
-    if !matches!(std::env::var("CASE").as_deref(),Ok("rewrite"|"spaces_configured")){return Err("Wrong isolated job".into());}
+    let glyphs=cfg!(verify_unicode) && std::env::var("CASE").as_deref()==Ok("unicode");
+    if !glyphs && !matches!(std::env::var("CASE").as_deref(),Ok("rewrite"|"spaces_configured")){return Err("Wrong isolated job".into());}
     installed_version(&cmd(&["shell","dumpsys","package",PACKAGE])?)?;
     ensure_emulator_root()?;
     installed_digest(&std::env::var("APK_SHA256").map_err(|e|e.to_string())?)?;
@@ -191,3 +198,6 @@ pub(super) fn run(root:&Path)->Result<String,String>{
     cleanup?;
     result
 }
+
+#[cfg(verify_unicode)]
+include!("android_unicode_edit.rs");
