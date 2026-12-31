@@ -1,3 +1,4 @@
+// 3.0.3.151 - 将手动整理与进度通知绑定，暂停后让出数据库。
 // 3.0.3.150 - 分批回收、暂停续做，校验历史身份和附件内容。
 // 3.0.3.149 - 让重启后的手动整理优先，避免后台立即重复改写数据库。
 // 3.0.3.147 - 整理结束后比较文件长度和逻辑页数
@@ -244,6 +245,10 @@ const MAINTENANCE_JOB: &str = r####"    private val documentEditors = DocumentEd
         var packing = false
         var idleProof: PersistPreflightStamp? = null
         while (true) {
+            if (pauseStorage && mutableStorageMaintenance.value.phase == StorageMaintenancePhase.PAUSED) {
+                delay(1_000L)
+                continue
+            }
             if (!historyMayStart() || !writeMutex.tryLock()) {
                 delay(1_000L)
                 continue
@@ -836,6 +841,9 @@ mod tests {
 #[path = "android_history_sweep.rs"]
 mod history_sweep;
 
+#[path = "android_storage_service.rs"]
+mod storage_service;
+
 pub fn finalize_storage(path: &str, source: &str) -> Result<String, String> {
     let mut output = source.to_owned();
     match path {
@@ -845,14 +853,15 @@ pub fn finalize_storage(path: &str, source: &str) -> Result<String, String> {
         REPOSITORY => {
             replace(&mut output, "    private suspend fun persistToWorkspace(", &format!("{STORAGE_REPOSITORY}    private suspend fun persistToWorkspace("))?;
             output.push_str(STORAGE_STATE);
+            output.push_str(storage_service::SOURCE);
         }
         "com/ofairyo/gridtimer/ui/TimerViewModel.kt" => {
             replace(&mut output, "    private val repository = GridTimerApplication.timerRepository(application)",
-                "    private val repository = GridTimerApplication.timerRepository(application)\n    internal val storageMaintenanceState = repository.storageMaintenanceState\n    internal val storageInfo = repository.storageInfo\n    internal fun refreshStorageInfo() = repository.refreshStorageInfo()\n    internal fun pauseStorageMaintenance() = repository.pauseStorageMaintenance()\n    internal fun startStorageMaintenance() = repository.startStorageMaintenance()")?;
+                "    private val repository = GridTimerApplication.timerRepository(application)\n    internal val storageMaintenanceState = repository.storageMaintenanceState\n    internal val storageBackgroundReady = repository.storageBackgroundReady\n    internal val storageInfo = repository.storageInfo\n    internal fun refreshStorageInfo() = repository.refreshStorageInfo()\n    internal fun pauseStorageMaintenance() = repository.pauseStorageMaintenance()\n    internal fun startStorageMaintenance() = repository.startStorageMaintenance()")?;
         }
         "com/ofairyo/gridtimer/ui/GridTimerScreen.kt" => {
             replace(&mut output, "                                onLogout = viewModel::logoutSyncAccount,",
-                "                                onLogout = viewModel::logoutSyncAccount,\n                                storageMaintenance = viewModel.storageMaintenanceState.collectAsState().value,\n                                onReclaimStorage = viewModel::startStorageMaintenance,\n                                storageInfo = viewModel.storageInfo.collectAsState().value,\n                                onRefreshStorage = viewModel::refreshStorageInfo,\n                                onPauseStorage = viewModel::pauseStorageMaintenance,")?;
+                "                                onLogout = viewModel::logoutSyncAccount,\n                                storageMaintenance = viewModel.storageMaintenanceState.collectAsState().value,\n                                storageBackgroundReady = viewModel.storageBackgroundReady.collectAsState().value,\n                                onReclaimStorage = viewModel::startStorageMaintenance,\n                                storageInfo = viewModel.storageInfo.collectAsState().value,\n                                onRefreshStorage = viewModel::refreshStorageInfo,\n                                onPauseStorage = viewModel::pauseStorageMaintenance,")?;
         }
         _ => {}
     }
@@ -885,11 +894,13 @@ const STORAGE_DATABASE: &str = r####"    // A summary uses the covering queue an
         val current = number("SELECT length(CAST(app_data_json AS BLOB)) FROM current_snapshot WHERE workspace_key=?")
         val quarantined = number("SELECT count(*) FROM snapshot_quarantine WHERE workspace_key=?")
         val files = storageMediaFiles(owner)
-        val pending = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_storage_sweep'",
-            null).use { it.moveToFirst() } && db.rawQuery("SELECT 1 FROM history_storage_sweep WHERE owner_hash=?",
-                arrayOf("blocks1:" + sha256(owner))).use { it.moveToFirst() }
+        val pending = if (db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_storage_sweep'",
+            null).use { it.moveToFirst() }) db.rawQuery("SELECT examined,rewritten FROM history_storage_sweep WHERE owner_hash=?",
+                arrayOf("blocks1:" + sha256(owner))).use {
+                if (it.moveToFirst()) it.getLong(0) to it.getLong(1) else null
+            } else null
         return LocalStorageInfo(owner, storageBytesOnDisk(), current, all, raw, legacyBlocks, shared,
-            quarantined, files.size, files.sumOf { it.length() }, pending)
+            quarantined, files.size, files.sumOf { it.length() }, pending != null, pending?.first ?: 0L, pending?.second ?: 0L)
     }
 
     private fun storageMediaFiles(owner: String): List<File> {
@@ -1016,6 +1027,14 @@ const STORAGE_DATABASE: &str = r####"    // A summary uses the covering queue an
 
 const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance = MutableStateFlow(StorageMaintenanceState())
     internal val storageMaintenanceState = mutableStorageMaintenance.asStateFlow()
+    private val mutableStorageBackgroundReady = MutableStateFlow(false)
+    internal val storageBackgroundReady = mutableStorageBackgroundReady.asStateFlow()
+    @Volatile internal var storageInvocation = 0L
+        private set
+    @Synchronized
+    internal fun reportStorageService(token: Long, ready: Boolean) {
+        if (token == storageInvocation) mutableStorageBackgroundReady.value = ready && explicitMaintenanceRunning()
+    }
     @Volatile private var lastManualStorageEnd = 0L
     private fun explicitMaintenanceRunning() = mutableStorageMaintenance.value.phase.running
 
@@ -1056,7 +1075,8 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
     internal val storageInfo = mutableStorageInfo.asStateFlow()
     @Volatile private var pauseStorage = false
     internal fun pauseStorageMaintenance() {
-        if (mutableStorageMaintenance.value.phase == StorageMaintenancePhase.HISTORY) pauseStorage = true
+        val phase = mutableStorageMaintenance.value.phase
+        if (phase == StorageMaintenancePhase.HISTORY || phase == StorageMaintenancePhase.WAITING) pauseStorage = true
     }
 
     internal fun refreshStorageInfo() {
@@ -1077,7 +1097,11 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
     internal fun startStorageMaintenance() {
         if (mutableStorageMaintenance.value.phase.running) return
         pauseStorage = false
+        mutableStorageBackgroundReady.value = false
+        storageInvocation = android.os.SystemClock.elapsedRealtimeNanos().coerceAtLeast(1L)
         mutableStorageMaintenance.value = StorageMaintenanceState(StorageMaintenancePhase.WAITING)
+        // Only the explicit foreground button reaches this call.
+        StorageMaintenanceService.watch(appContext, storageInvocation)
         val owner = activeWorkspaceKey
         scope.launch {
             var terminal = StorageMaintenanceState(StorageMaintenancePhase.FAILED)
@@ -1100,6 +1124,10 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
                         if (before == null) {
                             mutableStorageInfo.value = stateDatabase.storageInfo(owner)
                             before = stateDatabase.storageEvidence(owner)
+                        }
+                        if (pauseStorage) {
+                            terminal = StorageMaintenanceState(StorageMaintenancePhase.PAUSED, progress = progress)
+                            break
                         }
                         val current = guardedStorageStep(owner, previousProof, { previousProof = it }) {
                             stateDatabase.runStorageBatch(owner)
@@ -1156,7 +1184,10 @@ const STORAGE_REPOSITORY: &str = r####"    private val mutableStorageMaintenance
             } finally {
                 // Publish the time before the terminal phase releases idle work.
                 lastManualStorageEnd = android.os.SystemClock.elapsedRealtime()
-                mutableStorageMaintenance.value = terminal
+                synchronized(this@TimerRepository) {
+                    mutableStorageMaintenance.value = terminal
+                    mutableStorageBackgroundReady.value = false
+                }
                 refreshStorageInfo()
             }
         }
@@ -1177,7 +1208,7 @@ internal enum class StorageMaintenancePhase(val running: Boolean) {
 internal data class LocalStorageInfo(
     val owner: String, val bytes: Long, val current: Long, val all: Long, val raw: Long,
     val legacyBlocks: Long, val shared: Long, val quarantined: Long, val files: Int,
-    val mediaBytes: Long, val pending: Boolean
+    val mediaBytes: Long, val pending: Boolean, val examined: Long, val rewritten: Long
 )
 
 internal data class StorageMaintenanceResult(

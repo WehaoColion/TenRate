@@ -1,3 +1,4 @@
+// 3.0.3.151 - 仅为手动整理声明应用内文件处理服务。
 // v3.0.3.30 - Generate the finalized dark-and-ivory geometric Android launcher icon and monochrome layer.
 // v2.23.2.6 - Include the bundled offline mathematical engine license.
 // v2.22.38 - Use the tenfold application label in every Android locale.
@@ -28,6 +29,8 @@ pub const SOURCES: &[AndroidSource] = &[
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission
         android:name="android.permission.SCHEDULE_EXACT_ALARM"
         android:maxSdkVersion="32" />
@@ -69,6 +72,11 @@ pub const SOURCES: &[AndroidSource] = &[
         <receiver
             android:name="androidx.profileinstaller.ProfileInstallReceiver"
             tools:node="remove" />
+
+        <service
+            android:name=".data.StorageMaintenanceService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <service
             android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"

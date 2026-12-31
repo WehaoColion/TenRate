@@ -1,3 +1,4 @@
+// 3.0.3.151 - 展示续做进度和当前后台运行状态。
 // 3.0.3.150 - 显示本机容量、整理进度和比对结果。
 // v3.0.2.62 - Show actual storage maintenance stages and exact recovered bytes.
 // v3.0.2.49 - Explicit storage maintenance and actual before/after physical size.
@@ -109,6 +110,7 @@ internal fun MyAccountScreen(
     onDownloadAccountData: () -> Unit,
     onLogout: () -> Unit,
     storageMaintenance: StorageMaintenanceState,
+    storageBackgroundReady: Boolean,
     onReclaimStorage: () -> Unit,
     storageInfo: com.ofairyo.gridtimer.data.LocalStorageInfo?,
     onRefreshStorage: () -> Unit,
@@ -128,9 +130,9 @@ internal fun MyAccountScreen(
     val selectedLanguage = AppLanguage.currentSelection()
     val storageView = androidx.compose.ui.platform.LocalView.current
     LaunchedEffect(workspaceKey) { onRefreshStorage() }
-    DisposableEffect(storageView, storageMaintenance.phase.running) {
+    DisposableEffect(storageView, storageMaintenance.phase.running, storageBackgroundReady) {
         val keep = storageView.keepScreenOn
-        val holding = storageMaintenance.phase.running
+        val holding = storageMaintenance.phase.running && !storageBackgroundReady
         if (holding) storageView.keepScreenOn = true
         onDispose { if (holding) storageView.keepScreenOn = keep }
     }
@@ -549,6 +551,11 @@ internal fun MyAccountScreen(
                     Text(if (chinese) "原文 " + info.raw + " 条，隔离 " + info.quarantined + " 条，附件 " + info.files + " 个"
                         else "Raw " + info.raw + " · Quarantine " + info.quarantined + " · Files " + info.files,
                         style = MaterialTheme.typography.bodySmall)
+                    if (!running && info.pending && storageMaintenance.progress == null) {
+                        Text(if (chinese) "上次已检查 " + info.examined + " 条，已转换 " + info.rewritten + " 条"
+                            else "Saved progress: " + info.examined + " checked, " + info.rewritten + " converted",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 Row {
                     TextButton(enabled = !running, onClick = { confirming = true }) {
@@ -566,6 +573,11 @@ internal fun MyAccountScreen(
                     }
                 }
                 if (running) {
+                    Text(if (storageBackgroundReady) {
+                        if (chinese) "可切换应用，整理结束前请暂停编辑。" else "You can switch apps. Wait to edit until the check is complete."
+                    } else {
+                        if (chinese) "请保持本页打开，整理期间暂停编辑。" else "Keep this page open and wait to edit."
+                    }, style = MaterialTheme.typography.bodySmall)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(
                         when (phase) {
@@ -609,7 +621,7 @@ internal fun MyAccountScreen(
                 if (confirming) AlertDialog(
                     onDismissRequest = { confirming = false },
                     title = { Text(heading) },
-                    text = { Text(if (chinese) "整理期间请勿编辑或退出应用。大数据库需要额外空间，可能耗时较长。" else "Do not edit or close the app during maintenance. Large databases need extra free space and may take longer.") },
+                    text = { Text(if (chinese) "请暂停编辑。大数据库需要额外空间，整理中断后可以继续。" else "Pause editing during maintenance. Large databases need extra space. Interrupted work can resume.") },
                     confirmButton = {
                         TextButton(onClick = {
                             confirming = false

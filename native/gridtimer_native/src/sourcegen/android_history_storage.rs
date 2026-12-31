@@ -1,3 +1,4 @@
+// 3.0.3.151 - 在同一笔只读步骤内复用旧历史分块查询。
 // 3.0.3.150 - 保存、读取、整理和导出统一使用经验证的共享片段。
 // 3.0.3.149 - 经旧格式原有校验压缩历史原文，保留空封套和摘要。
 // 3.0.3.147 - 大工作区历史直接分块，事务内逐字节复核
@@ -731,6 +732,10 @@ const BRIDGE: &str = r####"
             orderedIds.isEmpty() || orderedIds.size > 16777216 || orderedIds.size % 32 != 0) return null
         val payloadTable = if (rawBytes > 2097152) "history_wide_payload" else "history_chunk_payload"
         val maxPart = if (rawBytes > 2097152) 61440 else 2048
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            return restorePinnedChunks(database, workspaceKey, payloadTable, maxPart, rawBytes,
+                manifestDigest, orderedIds, prefix, expected, envelope)
+        }
         val reader = HistoryChunkReader { owner, digest ->
             if (owner != workspaceKey || digest.size != 32 || !database.inTransaction()) {
                 null
@@ -750,6 +755,38 @@ const BRIDGE: &str = r####"
             nativeRestoreHistoryChunks(reader, rawBytes, manifestDigest, orderedIds,
                 prefix, expected, envelope, APP_DATA_SCHEMA_VERSION)
         }.getOrNull()
+    }
+
+    // A v11 manifest may own thousands of parts. Keep one compiled lookup
+    // for this pinned read. Neither its result nor its bindings escape the
+    // head row. The native decoder still proves every digest and the envelope.
+    @androidx.annotation.RequiresApi(35)
+    private fun restorePinnedChunks(database: SQLiteDatabase, workspaceKey: String,
+        table: String, maxPart: Int, rawBytes: Int, manifestDigest: ByteArray, orderedIds: ByteArray,
+        prefix: String, expected: String, envelope: String): ByteArray? {
+        check(database.inTransaction())
+        return database.createRawStatement(
+            "SELECT payload FROM $table WHERE workspace_key=? AND digest=? AND length(payload) BETWEEN 1 AND $maxPart"
+        ).use { statement ->
+            val reader = HistoryChunkReader { owner, digest ->
+                if (owner != workspaceKey || digest.size != 32 || !database.inTransaction()) {
+                    null
+                } else {
+                    statement.reset()
+                    statement.bindText(1, workspaceKey)
+                    statement.bindBlob(2, digest)
+                    if (!statement.step()) null else {
+                        val size = statement.getColumnLength(0)
+                        if (size !in 1..maxPart) null else {
+                            val result = ByteArray(size)
+                            if (statement.readColumnBlob(0, result, 0, size, 0) == size && !statement.step()) result else null
+                        }
+                    }
+                }
+            }
+            nativeRestoreHistoryChunks(reader, rawBytes, manifestDigest, orderedIds,
+                prefix, expected, envelope, APP_DATA_SCHEMA_VERSION)
+        }
     }
 
     @JvmStatic private external fun nativeRestoreHistoryChunks(reader: HistoryChunkReader, rawBytes: Int,

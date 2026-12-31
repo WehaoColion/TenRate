@@ -1,3 +1,4 @@
+// 3.0.3.151 - 手动整理的前台通知与续做。
 // 3.0.3.150 - 显示历史整理与回收变化。
 // 3.0.3.149 - 修复便签输入、文字截尾和旧历史整理停滞。
 // 3.0.3.148 - 独立验证历史版本读写
@@ -221,6 +222,17 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.151",
+        updatedAt = "",
+        summary = "整理时可以切换应用，通知显示进度",
+        sections = listOf(
+            AndroidUpdateSection("存储整理", listOf(
+                "从「我的」开始整理后，可在通知里查看进度和暂停。整理结束后自动退出后台服务。",
+                "继续上次进度，减少读取旧版分块时的重复查询准备。保留全部历史、隔离记录和附件。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.150",
         updatedAt = "",
