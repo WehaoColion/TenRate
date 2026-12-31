@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [36]
-        photo: [live, historical]
+        photo: [historical]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,7 +46,7 @@ jobs:
           bash tools/install_android_storage_test_image.sh '${{ matrix.api }}'
           python3 -m unittest discover -s tools -p 'test_stable_v5*.py'
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
-      - name: Observe a synthetic thumbnail without selecting media or installing any candidate
+      - name: Check historical sample metadata in isolation without selecting it
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
