@@ -60,7 +60,7 @@ jobs:
           test "$(tr -d '\r' < "$apk.sha256" | awk '{print $1,$2}')" = "$APK_SHA256 $apk"
           printf 'EXPECTED_KNOWLEDGE_MOVE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           printf 'Source %s | build %s | SHA256 %s\n' "$SOURCE_SHA" "$SOURCE_RUN" "$APK_SHA256" >> "$GITHUB_STEP_SUMMARY"
-      - name: Prepare Rust driver and hardware acceleration
+      - name: Build the sticky line probe and save the observed cursor receipt
         shell: bash
         run: |
           set -euo pipefail

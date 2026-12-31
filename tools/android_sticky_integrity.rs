@@ -468,7 +468,7 @@ pub(super) fn line_movement(root: &Path) -> Result<String,String> {
     let row=typed.1[..position].split('\n').count();
     let column=typed.1[..position].rsplit('\n').next().unwrap().len();
     let receipt=format!("expected_row=11\nexpected_offset=8\nactual_row={row}\nactual_offset={column}\nSQLite={actual_hex}\n");
-    fs::write(root.join("sticky_lines.txt"),receipt).map_err(|e|e.to_string())?;
+    fs::write(root.join("sticky_lines.txt"),&receipt).map_err(|e|e.to_string())?;
     println!("{receipt}");
     if typed!=expected {return Err(format!("Insertion after ten Up and four Down landed at line {row}, offset {column}; wanted line 11, offset 8"));}
     Ok(format!("{version} 17 sticky lines: 10 Up and 4 Down crossed short rows and inserted once at line 11, offset 8. Verified on disk and after restart."))
