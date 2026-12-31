@@ -52,6 +52,7 @@ fn main() -> Result<(),String> {
     // Product measurement and verdict have already finished at this point.
     let mut frames = String::new();
     let mut count = 0u32;
+    let mut incomplete = Vec::new();
     for index in 0..5 {
         adb(&["shell","dumpsys","gfxinfo",SETTINGS,"reset"])?;
         if index < 2 { swipe(&bottom,&top)?; } else { swipe(&top,&bottom)?; }
@@ -64,23 +65,26 @@ fn main() -> Result<(),String> {
             .map(|part| part.trim().lines().skip(1).filter(|l|!l.trim().is_empty()).count())
             .sum();
         if rows != n as usize {
-            let reason=format!("Incomplete control {index}: {n} rendered, {rows} retained");
-            fs::write(out.join("settings-control.txt"),&reason).map_err(|e|e.to_string())?;
-            fs::write(out.join("settings-frames.txt"),format!("{frames}\n=== Incomplete {index} ===\n{section}"))
-                .map_err(|e|e.to_string())?;
-            return Err(reason);
+            incomplete.push(format!("Incomplete control {index}: {n} rendered, {rows} retained"));
         }
+        // Keep all five raw Android counters even if a timestamp table is
+        // missing a row. A mismatch still invalidates the combined timing.
         count += n;
         frames.push_str(&format!("\n=== Gesture {index}: {n} frames ===\n{section}\n"));
         if index == 1 && screen()? == before { return Err("No movement in comparison list".into()); }
     }
     screen()?;
+    fs::write(out.join("settings-frames.txt"),&frames).map_err(|e|e.to_string())?;
+    if !incomplete.is_empty() {
+        let reason = incomplete.join("\n");
+        fs::write(out.join("settings-control.txt"),&reason).map_err(|e|e.to_string())?;
+        return Err(reason);
+    }
     if count<10 {return Err("Control had too few frames".into());}
     let samples=android_frame_timings::Samples::parse(&frames);
     let check=samples.whole_scroll_budget(count);
     let report=format!("Settings control after score: {w}x{h}, rendered={count}, budget={check:?}\n{}\n",samples.report());
     print!("{report}");
     fs::write(out.join("settings-control.txt"),report).map_err(|e|e.to_string())?;
-    fs::write(out.join("settings-frames.txt"),frames).map_err(|e|e.to_string())?;
     Ok(())
 }
