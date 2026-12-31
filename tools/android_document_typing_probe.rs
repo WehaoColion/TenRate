@@ -191,13 +191,56 @@ fn grips()->Result<Vec<Node>,String>{
 // at the front. One more key must not silently evict the original suffix.
 // Same signed editor, keyboard, and numeric prefix. Every transition and
 // overflow is independently read back. No taps or key sequences are retried.
+fn paste_title(out:&Path)->Result<String,String>{
+    let current=|| edit_fields()?.into_iter().next().map(|n| n.text).ok_or("No active title".to_owned());
+    let select=||->Result<(),String>{
+        command(&["shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A"])?;
+        sleep(Duration::from_millis(950));Ok(())
+    };
+    write_text("68")?;
+    if current()? != "68" {return Err("Synthetic clipboard source missing".into());}
+    select()?;
+    key("KEYCODE_COPY")?;
+    key("KEYCODE_MOVE_END")?;
+    key("KEYCODE_PASTE")?;
+    evidence(out,"clipboard_control");
+    if current()? != "6868" {return Err("Could not confirm a complete paste of 68".into());}
+    select()?;
+    let seed=format!("{}987654321","6025917438".repeat(11));
+    for part in seed.as_bytes().chunks(20){write_text(std::str::from_utf8(part).unwrap())?;}
+    evidence(out,"paste_seed");
+    if current()? != seed {return Err("119 character source did not reach editor".into());}
+    key("KEYCODE_MOVE_HOME")?;
+    key("KEYCODE_PASTE")?;
+    let after=current()?;
+    let expected=format!("6{seed}");
+    evidence(out,"paste_after");
+    if !tap_label(&["返回","Back"])? {return Err("Missing title Back".into());}
+    let start=std::time::Instant::now();
+    while tree()?.contains(GRIP) {
+        if start.elapsed()>Duration::from_secs(8){return Err("Title save did not finish".into());}
+    }
+    command(&["shell","am","force-stop",APP])?;
+    let db=android_save_probe_fixture::DATABASE;
+    let sql=format!("sqlite3 -readonly -batch -bail {db} \"SELECT json_extract(n.value,'$.title') FROM current_snapshot s,json_each(s.app_data_json,'$.notes') n WHERE s.workspace_key='guest' AND json_extract(n.value,'$.title') LIKE '6%';\"");
+    let persisted=command(&["shell",&sql])?;
+    let row=format!("clipboard=68\nseed={seed}\nexpected={expected}\neditor={after}\nsqlite={}\n",persisted.trim());
+    fs::write(out.join("paste.txt"),&row).map_err(|e|e.to_string())?;
+    println!("{row}");
+    if after!=expected || persisted.trim()!=expected {
+        return Err("Partial paste changed a pre-existing character in the title".into());
+    }
+    Ok("PASS: Preserved all 119 original digits and accepted exactly the first pasted character in the editor and SQLite.".into())
+}
+
 fn page_position(out:&Path)->Result<String,String>{
     if env::var("RUNNER_ENVIRONMENT").as_deref()!=Ok("github-hosted") ||
-        env::var("CASE").as_deref()!=Ok("select_page") ||
+        !matches!(env::var("CASE").as_deref(),Ok("select_page" | "paste_page")) ||
         !env::var("ANDROID_SERIAL").unwrap_or_default().starts_with("emulator-") ||
         command(&["shell","getprop","ro.kernel.qemu"])?.trim()!="1" {
         return Err("An isolated hosted guest is required".into());
     }
+    if env::var("CASE").as_deref()==Ok("paste_page"){return paste_title(out);}
     let cycles=match env::var("POSITION_CYCLES").as_deref() {
         Ok("3")=>3,
         Ok("9")=>9,

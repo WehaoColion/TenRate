@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [35, 36]
-        scenario: [select_page]
+        scenario: [paste_page]
     env:
       CASE: ${{ matrix.scenario }}
       API: ${{ matrix.api }}
@@ -66,7 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           rustc --edition=2021 -D warnings -O signed-source/tools/android_clean_launcher.rs -o preinstall_check
-          if [[ $CASE = select_page ]]; then
+          if [[ $CASE = select_page || $CASE = paste_page ]]; then
             cp tools/android_{document_typing_probe,editor_viewport,input_burst}.rs signed-source/tools/
             rustc --edition=2021 -D warnings -O signed-source/tools/android_document_typing_probe.rs -o probe
           else
@@ -97,7 +97,7 @@ jobs:
             adb shell cmd locale set-app-locales com.ofairyo.gridtimer --user 0 --locales zh-CN
           fi
           trap 'timeout 8s adb logcat -d -b crash > evidence/crashes.log || true; timeout 8s adb logcat -d -s AndroidRuntime:E SQLiteLog:W NoteSaveLatency:I InputDispatcher:I > evidence/runtime.log || true' EXIT
-          if [[ $CASE = select_page ]]; then timeout 2400 ./probe evidence --page-position; else timeout 1800 ./probe evidence --sticky-title; fi
+          if [[ $CASE = select_page || $CASE = paste_page ]]; then timeout 2400 ./probe evidence --page-position; else timeout 1800 ./probe evidence --sticky-title; fi
           SH
           bash -n run-device.sh
       - name: Run signed APK on an isolated Pixel 6
