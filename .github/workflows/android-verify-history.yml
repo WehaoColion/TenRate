@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 env:
-  SOURCE_SHA: 62e70806bf4b564d23ae62e8c679f0d13f343b10
-  SOURCE_TREE: 26d5adedf15d54cd8c9ca64800298a7f4d42c028
+  SOURCE_SHA: 46e9a48cbf251f9b974c888d47b9736c191e9a54
+  SOURCE_TREE: e1314f7dfc1b6470883a0ef96f44848ddceb55ae
 
 jobs:
   verify-probes:
