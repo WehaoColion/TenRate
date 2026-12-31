@@ -247,6 +247,8 @@ mod android_launcher_ready;
 mod android_storage_launcher_diagnostic;
 mod android_knowledge_move_acceptance;
 mod android_sticky_integrity;
+#[cfg(verify_legacy_cursor)]
+mod android_legacy_resume;
 
 fn send_physical_keys(stable: ImeStableText<'_>) -> Result<u128, String> {
     let started = std::time::Instant::now();
@@ -930,7 +932,7 @@ fn device_manifest_sha256() -> Result<String, String> {
     Ok(digest.to_owned())
 }
 
-fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
+fn prepare_history_manifest(root: &Path, rows: usize) -> Result<u64, String> {
     let encoded = stage(root, "manifest.read_seed", ORDINARY, || stopped_sqlite(
         "SELECT hex(app_data_json) FROM current_snapshot WHERE workspace_key = 'guest';"))?;
     if encoded.is_empty() || encoded.len() % 2 != 0 {
@@ -947,7 +949,7 @@ fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
     let manifest = env::temp_dir().join(format!("tenrate-history-{}.sqlite", std::process::id()));
     // Reserve this path exclusively. A stale or concurrent file is never overwritten.
     fs::File::create_new(&manifest).map_err(|e| e.to_string())?;
-    let pushed = stage(root, "manifest.generate", MANIFEST, || build_history_manifest(&sample, &manifest, HISTORY_ROWS))
+    let pushed = stage(root, "manifest.generate", MANIFEST, || build_history_manifest(&sample, &manifest, rows))
         .and_then(|()| stage(root, "manifest.push", MANIFEST, || cmd_for(
             &["push", manifest.to_str().ok_or("History manifest path is not UTF-8")?, DEVICE_MANIFEST], MANIFEST)));
     fs::remove_file(manifest).map_err(|e| e.to_string())?;
@@ -960,10 +962,10 @@ fn prepare_history_manifest(root: &Path) -> Result<u64, String> {
 // The emulator is rooted only for seeding a true on-disk historical workload.
 // Production APK still runs with its normal signature, sandbox and persistence code.
 fn seed_history(root: &Path) -> Result<String, String> {
-    stage(root, "seed.prepare_all", Duration::from_secs(60 * 60), || seed_history_inner(root))
+    stage(root, "seed.prepare_all", Duration::from_secs(60 * 60), || seed_history_inner(root, HISTORY_ROWS))
 }
 
-fn seed_history_inner(root: &Path) -> Result<String, String> {
+fn seed_history_inner(root: &Path, rows: usize) -> Result<String, String> {
     stage(root, "seed.force_stop", ORDINARY, || cmd(&["shell", "am", "force-stop", PACKAGE]))?;
     stage(root, "seed.root_uid", Duration::from_secs(90), ensure_emulator_root)?;
     stage(root, "seed.check_stopped", ORDINARY, require_stopped_app)?;
@@ -971,15 +973,15 @@ fn seed_history_inner(root: &Path) -> Result<String, String> {
     if current != "1" {
         return Err(format!("Expected one guest current snapshot before seeding, found {current}"));
     }
-    let payload_bytes = prepare_history_manifest(root)?;
+    let payload_bytes = prepare_history_manifest(root, rows)?;
     let capacity = stage(root, "seed.free_space", ORDINARY, || cmd(&["shell", "df", "-k", "/data"]))?;
     let available_kib = capacity.lines().last()
         .and_then(|line|line.split_whitespace().nth(3))
         .and_then(|value|value.parse::<u64>().ok()).ok_or("Could not read emulator free space")?;
     // Allow for page/overflow overhead, indexes and bounded batch journals.
-    let minimum = payload_bytes.saturating_mul(HISTORY_ROWS as u64)
+    let minimum = payload_bytes.saturating_mul(rows as u64)
         .saturating_mul(3)/2 + 3*1024*1024*1024;
-    fs::write(root.join("fixture_storage.txt"),format!("target_rows={HISTORY_ROWS}\npayload_bytes={payload_bytes}\nminimum_free_bytes={minimum}\n{capacity}"))
+    fs::write(root.join("fixture_storage.txt"),format!("target_rows={rows}\npayload_bytes={payload_bytes}\nminimum_free_bytes={minimum}\n{capacity}"))
         .map_err(|e|e.to_string())?;
     if available_kib.saturating_mul(1024) < minimum {
         return Err(format!("Insufficient emulator disk: need {minimum} bytes; available {} KiB",available_kib));
@@ -999,11 +1001,11 @@ fn seed_history_inner(root: &Path) -> Result<String, String> {
     let legacy_schema = stage(root, "seed.check_schema", ORDINARY, || stopped_sqlite("SELECT (SELECT user_version FROM pragma_user_version) || ':' || count(*) FROM sqlite_master WHERE name LIKE 'history_chunk_%' OR name LIKE 'history_manifest_%'"))?;
     if legacy_schema != "5:0" { return Err(format!("Fixture is not the original pre-chunk schema: {legacy_schema}")); }
     // Bounded transactions preserve the SQLite identity of every distinct row.
-    for first in (1..=HISTORY_ROWS).step_by(HISTORY_BATCH_ROWS) {
-        let last = (first + HISTORY_BATCH_ROWS - 1).min(HISTORY_ROWS);
+    for first in (1..=rows).step_by(HISTORY_BATCH_ROWS) {
+        let last = (first + HISTORY_BATCH_ROWS - 1).min(rows);
         stage(root, &format!("seed.rows.{first}-{last}"), SEED_BATCH, ||
-            write(&insert_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, first, last)))?;
-        println!("Seeded historical rows {first}..={last} / {HISTORY_ROWS}");
+            write(&insert_history_sql(DEVICE_MANIFEST, rows, first, last)))?;
+        println!("Seeded historical rows {first}..={last} / {rows}");
     }
     stage(root, "seed.restore_wal", SEED_BATCH, || write("PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);"))?;
     let count: usize = stage(root, "seed.count_all", FULL_SCAN, || stopped_sqlite("SELECT COUNT(*) FROM snapshot_history WHERE workspace_key='guest';"))?
@@ -1011,9 +1013,9 @@ fn seed_history_inner(root: &Path) -> Result<String, String> {
     // Compare every persisted byte and digest with its own ordinal. A missing
     // row paired with a duplicate cannot satisfy the distinct-ordinal check.
     let exact = stage(root, "seed.verify_exact", FULL_SCAN, ||
-        stopped_sqlite(&verify_history_sql(DEVICE_MANIFEST, HISTORY_ROWS, payload_bytes)))?;
-    if count < HISTORY_ROWS || exact != format!("{HISTORY_ROWS}:{HISTORY_ROWS}") {
-        return Err(format!("Historical fixture mismatch: total={count}, exact:distinct={exact}, expected={HISTORY_ROWS}"));
+        stopped_sqlite(&verify_history_sql(DEVICE_MANIFEST, rows, payload_bytes)))?;
+    if count < rows || exact != format!("{rows}:{rows}") {
+        return Err(format!("Historical fixture mismatch: total={count}, exact:distinct={exact}, expected={rows}"));
     }
     // The digest database includes the generated first row ID. Pin the
     // completed reference before launching the app and keep it through restart.
@@ -2211,6 +2213,11 @@ fn main() {
     } else if mode.as_deref() == Some("--pdf-attachment") {
         android_functional_foreground::await_home(&path)
             .and_then(|_| android_word_acceptance::run_pdf_attachment(&path))
+    } else if mode.as_deref()==Some("--legacy-resume") {
+        #[cfg(verify_legacy_cursor)]
+        { android_legacy_resume::run(&path) }
+        #[cfg(not(verify_legacy_cursor))]
+        { Err("Legacy cursor scenario requires its own isolated build".into()) }
     } else if mode.as_deref()==Some("--rewrite-race") {
         android_sticky_integrity::rewrite(&path)
     } else if mode.as_deref()==Some("--sticky-lines") {

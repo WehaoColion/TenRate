@@ -57,7 +57,7 @@ fn exact_hex(input: &str) -> String {
     input.as_bytes().iter().map(|b| format!("{b:02X}")).collect()
 }
 
-fn installed_digest(expected: &str) -> Result<(), String> {
+pub(super) fn installed_digest(expected: &str) -> Result<(), String> {
     let paths = cmd(&["shell", "pm", "path", PACKAGE])?;
     let base = paths.trim().strip_prefix("package:").ok_or("No APK for probe")?;
     if paths.lines().count() != 1 || !base.starts_with("/data/app/") || !base.ends_with("/base.apk") ||
