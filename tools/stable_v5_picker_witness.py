@@ -36,7 +36,10 @@ def frame(raw):
     w, h, fmt = struct.unpack_from("<III", raw)
     head = len(raw) - w * h * 4
     if not (32 <= w <= 4096 and 32 <= h <= 4096 and w*h <= 6000000 and fmt in (1, 2) and head in (12, 16)):
-        raise ValueError("unsupported picker frame")
+        # No screenshot data leaves this synthetic guest. A shortened transport
+        # is distinct from a complete buffer with an unsupported channel layout.
+        shape = f"{w}x{h} fmt={fmt}" if 32<=w<=4096 and 32<=h<=4096 and fmt<256 else "unrecognized"
+        raise ValueError(f"unsupported picker frame: bytes={len(raw)} shape={shape}")
     return w, h, memoryview(raw)[head:]
 
 

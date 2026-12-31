@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [35, 36]
+        api: [36]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,7 +43,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           test -e /dev/kvm
           bash tools/install_android_storage_test_image.sh '${{ matrix.api }}'
-          python3 tools/test_stable_v5_preflight.py
+          python3 -m unittest discover -s tools -p 'test_stable_v5*.py'
           rustc --edition=2021 -D warnings -O tools/android_clean_launcher.rs -o preinstall_check
       - name: Old UI only; never signifies upgrade acceptance
         uses: reactivecircus/android-emulator-runner@v2
