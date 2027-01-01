@@ -1,3 +1,4 @@
+// 3.0.3.152 - 统一知识目录与文档子项的纸页、文件夹和触控区域。
 // 3.0.3.149 - 文件夹改名时保留超限插入位置之后的原文。
 // v3.0.3.31 - Preserve Push/Pop direction for nested knowledge-page transitions.
 // v3.0.2.131 - Resolve PDF share localization during composition, never in the click callback.
@@ -116,7 +117,6 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         studio.insert_str(navigation_anchor, STUDIO_NAVIGATION);
         replace(&mut studio, "            if (frame == null) {\n                NoteCollectionContent(", &format!("            if (frame == null) {{\n                if (hierarchyVisible) {{\n                    androidx.compose.runtime.CompositionLocalProvider(LocalDocumentTransitionActive provides interactiveFrame) {{\n{HIERARCHY_BROWSER}\n                    }}\n                }} else NoteCollectionContent("))?;
         replace(&mut studio, "                    onManageFolders = { if (isCurrentFrame()) folderManagerVisible = true },", "                    onManageFolders = { if (isCurrentFrame()) { hierarchyVisible = true; hierarchyParentId = null } },")?;
-        replace(&mut studio,"                    appData = appData,", "                    appData = appData,\n                    onOpenHierarchy = { if (isCurrentFrame()) { hierarchyVisible = true; hierarchyParentId = null } },")?;
         replace(&mut studio,"                    note = documentNote,", "                    note = documentNote,\n                    hierarchyLocation = hierarchyIndex.location(documentNote.id),\n                    hasHierarchyChildren = hierarchyIndex.children(documentNote.id).isNotEmpty(),\n                    hierarchyContent = { rawNavigate ->\n                        val navigate: (() -> Unit) -> Unit = { action ->\n                            if (isCurrentFrame() && frameAccess.mayInteract()) rawNavigate {\n                                if (isCurrentFrame() && frameAccess.mayInteract()) action()\n                            }\n                        }\n                        KnowledgeHierarchyPanel(index = hierarchyIndex, parentId = documentNote.id,\n                            busy = hierarchyBusy, onBrowse = { parent -> navigate {\n                                pushKnowledgeReturn(); hierarchyParentId = parent; hierarchyVisible = true; selectedNoteId = null; pendingCreatedNote = null\n                            } }, onOpen = { node -> navigate {\n                                if (node.isFolder) { pushKnowledgeReturn(); hierarchyParentId = node.id; hierarchyVisible = true; selectedNoteId = null }\n                                else node.note?.let { child ->\n                                    if (child.isEncryptionLocked()) { pushKnowledgeReturn(); hierarchyParentId = documentNote.id; hierarchyVisible = true; selectedNoteId = null; pendingCreatedNote = null; unlockedNote = null; unlockTarget = child; unlockError = \"\"; pendingUnlockRoute = \"child\" }\n                                    else { pushKnowledgeReturn(); hierarchyVisible = false; selectedNoteId = child.id; pendingCreatedNote = null; unlockedNote = null }\n                                }\n                            } }, onRequest = { request -> navigate { pushKnowledgeReturn(); hierarchyRequest = request; hierarchyParentId = documentNote.id; hierarchyVisible = true; selectedNoteId = null; pendingCreatedNote = null } })\n                    },\n                    onHierarchyLocationChosen = { _ ->\n                        if (isCurrentFrame() && frameAccess.mayInteract()) {\n                            val currentLocation = viewModel.appData.value.knowledgeHierarchy().location(documentNote.id)\n                            pushKnowledgeReturn(); hierarchyRequest = KnowledgeHierarchyRequest(\"move\", documentNote.id, currentLocation.parentId); hierarchyParentId = documentNote.id; hierarchyVisible = true; selectedNoteId = null; pendingCreatedNote = null\n                        }\n                    },")?;
         replace(&mut studio,
             "                    hierarchyLocation = hierarchyIndex.location(documentNote.id),",
@@ -138,8 +138,6 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         let end = "    unlockTarget?.let { target ->";
         replace(&mut studio, end, &format!("{STUDIO_DIALOG}\n{end}"))?;
         source.replace_range(from..to, &studio);
-        replace(&mut source,"private fun NoteCollectionContent(\n    accent: Color,", "private fun NoteCollectionContent(\n    onOpenHierarchy: () -> Unit,\n    accent: Color,")?;
-        replace(&mut source,"            item(key = \"knowledge-navigation-entry\") {", "            item(key = \"knowledge-hierarchy-entry\") {\n                androidx.compose.material3.OutlinedButton(onClick = onOpenHierarchy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {\n                    Text(\"目录\"); Spacer(Modifier.weight(1f)); Text(\"页面与文件夹\")\n                }\n            }\n            item(key = \"knowledge-navigation-entry\") {")?;
     } else if path == EDITOR {
         imports(&mut source);
         replace(
@@ -730,6 +728,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUp
@@ -766,85 +766,177 @@ import kotlin.math.roundToInt
 internal data class KnowledgeHierarchyRequest(val action: String, val id: String? = null, val parentId: String? = null)
 
 
-/** One material specification for physical objects, rows, headers and actions. */
 internal data class KnowledgeArchivePalette(
-    val folder: Color,
-    val paper: Color,
-    val inline: Color,
-    val edge: Color,
-    val ink: Color,
-    val action: Color,
-    val actionInk: Color
+    val paper: Color, val desk: Color, val edge: Color, val ink: Color, val muted: Color,
+    val cover: Color, val binding: Color, val foil: Color, val action: Color, val actionInk: Color,
+    val ribbon: Color
+)
+
+private val dayArchive = KnowledgeArchivePalette(
+    paper = Color(0xFFFFFEF9), desk = Color(0xFFF2F0E9), edge = Color(0xFFD9D5C8),
+    ink = Color(0xFF242C2A), muted = Color(0xFF5F6864),
+    cover = Color(0xFF285951), binding = Color(0xFF153E39), foil = Color(0xFFFFF3D6),
+    action = Color(0xFF20574D), actionInk = Color(0xFFFFFBF2), ribbon = Color(0xFFB04731)
+)
+private val nightArchive = KnowledgeArchivePalette(
+    paper = Color(0xFF262D2C), desk = Color(0xFF181D1C), edge = Color(0xFF404A47),
+    ink = Color(0xFFF3F1E8), muted = Color(0xFFB3BDB7),
+    cover = Color(0xFF234A45), binding = Color(0xFF132F2B), foil = Color(0xFFFFF2D2),
+    action = Color(0xFFA9D6C6), actionInk = Color(0xFF143E35), ribbon = Color(0xFFFF9975)
 )
 
 @Composable
-internal fun knowledgeArchivePalette(): KnowledgeArchivePalette {
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    return if (dark) KnowledgeArchivePalette(
-        folder = Color(0xFF303239), paper = Color(0xFF35383E),
-        inline = Color(0xFF292C32), edge = Color(0xFF545860),
-        ink = Color(0xFFF2EEE6), action = Color(0xFFB9A17E),
-        actionInk = Color(0xFF292B31)
-    ) else KnowledgeArchivePalette(
-        folder = Color(0xFFF7F1E7), paper = Color(0xFFFFFCF5),
-        inline = Color(0xFFFAF6EE), edge = Color(0xFFD9D0C3),
-        ink = Color(0xFF35383B), action = Color(0xFF46494F),
-        actionInk = Color(0xFFFFFCF6)
-    )
+internal fun knowledgeArchivePalette(): KnowledgeArchivePalette =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) nightArchive else dayArchive
+
+// One bevel and a recessed hinge on the cover. The page stack stays still
+// while the directory's independently retained identity moves over it.
+internal fun Modifier.notebookCover(archive: KnowledgeArchivePalette, joined: Boolean) = drawWithCache {
+    val r = 13.dp.toPx().coerceAtMost(size.minDimension / 2)
+    val bottom = if (joined) 0f else r
+    val outline = Path().apply {
+        addRoundRect(androidx.compose.ui.geometry.RoundRect(
+            0f, 0f, size.width, size.height, CornerRadius(r), CornerRadius(r),
+            CornerRadius(bottom), CornerRadius(bottom)))
+    }
+    val spine = 11.dp.toPx()
+    val bevel = 1.dp.toPx()
+    val grain = androidx.compose.ui.graphics.Brush.verticalGradient(
+        listOf(archive.cover, archive.binding), endY = size.height * 1.25f)
+    onDrawWithContent {
+        clipPath(outline) {
+            drawRect(grain)
+            drawRect(Color.White.copy(alpha = 0.10f), size = Size(size.width, bevel))
+            drawRect(Color.Black.copy(alpha = 0.22f), Offset(spine, 0f), Size(1.5f * bevel, size.height))
+            drawRect(Color.White.copy(alpha = 0.15f), Offset(spine + 1.5f * bevel, 0f), Size(bevel, size.height))
+            drawRect(Color.Black.copy(alpha = 0.17f), Offset(0f, size.height - bevel), Size(size.width, bevel))
+            this@onDrawWithContent.drawContent()
+        }
+    }
 }
 
-/** Opaque tonal archive glyph; no shaders, redundant outline passes or row bitmaps. */
-@Composable
-internal fun KnowledgeObjectGlyph(isFolder: Boolean, modifier: Modifier = Modifier) {
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val rear = if (dark) Color(0xFF927554) else Color(0xFFD6AC74)
-    val front = if (dark) Color(0xFFC7A57B) else Color(0xFFF4D7A1)
-    val foot = if (dark) Color(0xFF987951) else Color(0xFFDEC18D)
-    val sheet = if (dark) Color(0xFF626A74) else Color(0xFFFFFFFF)
-    val sheetFoot = if (dark) Color(0xFF454D58) else Color(0xFFE4DCD0)
-    val line = if (dark) Color(0xFFACB4BE) else Color(0xFFB8AFA3)
-    Box(modifier.size(32.dp).drawWithCache {
-        val x = size.width / 32f
-        val y = size.height / 32f
-        // Cache only the geometry used by this glyph. Solid tonal surfaces
-        // preserve the archive metaphor without gradient shader/outline work.
-        val silhouette = if (isFolder) Path().apply {
-            moveTo(3f*x, 25f*y); lineTo(3f*x, 8f*y)
-            quadraticBezierTo(3f*x, 6f*y, 5.5f*x, 6f*y)
-            lineTo(12f*x, 6f*y); lineTo(15.5f*x, 9f*y)
-            lineTo(26f*x, 9f*y); quadraticBezierTo(29f*x, 9f*y, 29f*x, 12f*y)
-            lineTo(29f*x, 25f*y); close()
-        } else Path().apply {
-            moveTo(7f*x, 3f*y); lineTo(23f*x, 3f*y)
-            lineTo(29f*x, 9f*y); lineTo(29f*x, 26f*y)
-            quadraticBezierTo(29f*x, 28f*y, 27f*x, 28f*y)
-            lineTo(9f*x, 28f*y)
-            quadraticBezierTo(7f*x, 28f*y, 7f*x, 26f*y); close()
-        }
-        val detail = if (isFolder) null else Path().apply {
-            moveTo(23f*x, 3f*y); lineTo(23f*x, 9f*y)
-            lineTo(29f*x, 9f*y); close()
-            for (i in 0..2) {
-                val rowY = (14f + i*4f)*y
-                addRect(Rect(11f*x, rowY, (if (i == 2) 21f else 25f)*x, rowY + y))
+internal enum class ArchiveMark { FOLDER, EMPTY_FOLDER, PAGE, STACK, CANVAS, LINKS, CHAT, TEMPLATES }
+
+// Shared by Compose and the title SurfaceView. Paths and paints are local to
+// the visible glyph, contain no document data and use a 32-unit optical grid.
+private class ArchiveDrawing(private val mark: ArchiveMark, private val dark: Boolean) {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val face = android.graphics.Path()
+    private val fold = android.graphics.Path()
+    init {
+        when (mark) {
+            ArchiveMark.FOLDER, ArchiveMark.EMPTY_FOLDER -> face.apply {
+                moveTo(2f, 22f); lineTo(2f, 7f); quadTo(2f, 4.5f, 4.5f, 4.5f)
+                lineTo(11f, 4.5f); quadTo(12f, 4.5f, 13f, 5.5f)
+                lineTo(15.5f, 8f); lineTo(27.5f, 8f); quadTo(30f, 8f, 30f, 10.5f)
+                lineTo(30f, 22f); close()
             }
-        }
-        onDrawBehind {
-            if (isFolder) {
-                drawPath(path = silhouette, color = rear)
-                drawRoundRect(color = foot, topLeft = Offset(2f*x, 13f*y),
-                    size = Size(28f*x, 16f*y), cornerRadius = CornerRadius(3f*x, 3f*y))
-                drawRoundRect(color = front, topLeft = Offset(2f*x, 12f*y),
-                    size = Size(28f*x, 14f*y), cornerRadius = CornerRadius(3f*x, 3f*y))
-            } else {
-                drawPath(path = silhouette, color = sheet)
-                drawPath(path = detail!!, color = line)
-                drawRoundRect(color = sheetFoot, topLeft = Offset(9f*x, 26f*y),
-                    size = Size(18f*x, y), cornerRadius = CornerRadius(x, y))
+            ArchiveMark.PAGE, ArchiveMark.STACK -> {
+                face.moveTo(8f, 2.5f); face.lineTo(20f, 2.5f); face.lineTo(26f, 8.5f)
+                face.lineTo(26f, 27f); face.quadTo(26f, 29f, 24f, 29f)
+                face.lineTo(8f, 29f); face.quadTo(6f, 29f, 6f, 27f)
+                face.lineTo(6f, 4.5f); face.quadTo(6f, 2.5f, 8f, 2.5f); face.close()
+                fold.moveTo(20f, 2.5f); fold.lineTo(20f, 7f)
+                fold.quadTo(20f, 9f, 22f, 9f); fold.lineTo(26f, 9f); fold.close()
             }
+            ArchiveMark.CHAT -> face.apply {
+                moveTo(8f, 23f); lineTo(7f, 29f); lineTo(16f, 23f); close()
+            }
+            else -> Unit
         }
-    })
+    }
+
+    fun draw(c: android.graphics.Canvas, side: Float, top: Float) {
+        c.save()
+        try {
+            c.translate(0f, top)
+            c.scale(side / 32f, side / 32f)
+            paint.style = android.graphics.Paint.Style.FILL
+            val cream = 0xFFFFFCED.toInt()
+            val green = if (dark) 0xFF76B6A3.toInt() else 0xFF347569.toInt()
+            val blue = if (dark) 0xFF98B8D4.toInt() else 0xFF416887.toInt()
+            val gold = if (dark) 0xFFF0AF59.toInt() else 0xFFDF8D2F.toInt()
+            fun rect(color: Int, x: Float, y: Float, w: Float, h: Float, radius: Float) {
+                paint.color = color
+                c.drawRoundRect(x, y, x+w, y+h, radius, radius, paint)
+            }
+            when (mark) {
+                ArchiveMark.FOLDER, ArchiveMark.EMPTY_FOLDER -> {
+                    paint.color = if (dark) 0xFFB57932.toInt() else 0xFFB36A24.toInt()
+                    c.drawPath(face, paint)
+                    if (mark == ArchiveMark.FOLDER) {
+                        rect(cream, 4f, 9.5f, 24f, 10f, 1.4f)
+                        rect(0xFFDED3BA.toInt(), 4f, 12f, 24f, 5f, 1f)
+                    }
+                    rect(0xFFA55F20.toInt(), 1.5f, 14.5f, 29f, 13.5f, 2.5f)
+                    rect(0xFFFFDA83.toInt(), 1.5f, 13f, 29f, 13.5f, 2.5f)
+                    rect(if (dark) gold else 0xFFF4B854.toInt(), 1.5f, 14f, 29f, 12.5f, 2.5f)
+                    rect(cream, 5f, 17.5f, 10f, 3f, 0.75f)
+                }
+                ArchiveMark.PAGE, ArchiveMark.STACK -> {
+                    if (mark == ArchiveMark.STACK) rect(green, 3f, 6f, 20f, 25f, 2f)
+                    paint.color = if (dark) 0xFFDFE3DD.toInt() else 0xFFFFFFFF.toInt()
+                    c.drawPath(face, paint)
+                    paint.style = android.graphics.Paint.Style.STROKE
+                    paint.strokeWidth = 1.1f
+                    paint.color = if (dark) 0xFFBECBC6.toInt() else 0xFFA9B5B1.toInt()
+                    c.drawPath(face, paint)
+                    paint.style = android.graphics.Paint.Style.FILL
+                    c.drawPath(fold, paint)
+                    rect(0xFF356C61.toInt(), 9.5f, 11f, 9f, 2f, 0.75f)
+                    rect(0xFF889995.toInt(), 9.5f, 16f, 13f, 1.4f, 0.6f)
+                    rect(0xFF889995.toInt(), 9.5f, 20f, 10f, 1.4f, 0.6f)
+                }
+                ArchiveMark.CANVAS -> {
+                    paint.color = blue; paint.strokeWidth = 1.8f
+                    c.drawLine(8f, 9f, 23f, 14f, paint); c.drawLine(23f, 14f, 11f, 24f, paint)
+                    rect(blue, 2f, 3f, 12f, 10f, 2.5f)
+                    rect(gold, 18f, 9f, 12f, 10f, 2.5f)
+                    rect(green, 5f, 19f, 12f, 10f, 2.5f)
+                    rect(cream, 4.5f, 6f, 7f, 1.5f, 0.5f)
+                }
+                ArchiveMark.LINKS -> {
+                    c.rotate(-42f, 16f, 16f)
+                    paint.style = android.graphics.Paint.Style.STROKE; paint.strokeWidth = 3.2f
+                    rect(blue, 0.5f, 10.5f, 17f, 11f, 5.5f)
+                    rect(gold, 14.5f, 10.5f, 17f, 11f, 5.5f)
+                    paint.style = android.graphics.Paint.Style.FILL
+                    rect(blue, 15.9f, 14f, 3.2f, 4f, 0.5f)
+                }
+                ArchiveMark.CHAT -> {
+                    paint.color = green; c.drawPath(face, paint)
+                    rect(green, 2f, 4f, 28f, 20f, 7f)
+                    val dot = if (dark) 0xFF143E35.toInt() else cream
+                    for (i in 0..2) rect(dot, 8.5f + 6f*i, 12.5f, 3f, 3f, 1.5f)
+                }
+                ArchiveMark.TEMPLATES -> {
+                    rect(blue, 8f, 3f, 20f, 23f, 2.5f)
+                    rect(if (dark) 0xFFFFBE9B.toInt() else 0xFFBC6245.toInt(), 4f, 7f, 20f, 22f, 2.5f)
+                    val print = if (dark) 0xFF733822.toInt() else cream
+                    rect(print, 7.5f, 11f, 13f, 4f, 1f)
+                    rect(print, 7.5f, 17f, 5f, 8f, 1f)
+                    rect(print, 14.5f, 17f, 6f, 8f, 1f)
+                }
+            }
+        } finally { c.restore() }
+    }
 }
+
+@Composable
+internal fun KnowledgeObjectGlyph(mark: ArchiveMark, modifier: Modifier = Modifier) {
+    val dark = knowledgeArchivePalette() === nightArchive
+    val drawing = remember(mark, dark) { ArchiveDrawing(mark, dark) }
+    Canvas(modifier.size(32.dp)) {
+        drawIntoCanvas { drawing.draw(it.nativeCanvas, size.minDimension, (size.height - size.minDimension) / 2f) }
+    }
+}
+
+private fun childMark(folder: Boolean, hasChildren: Boolean) = when {
+    folder -> if (hasChildren) ArchiveMark.FOLDER else ArchiveMark.EMPTY_FOLDER
+    hasChildren -> ArchiveMark.STACK
+    else -> ArchiveMark.PAGE
+}
+
 // The title direction and the breadcrumb strip consume one route snapshot.
 // ancestors() already guards against dangling parents and cycles.
 private class DirectoryRoute(index: KnowledgeHierarchy, val id: String?) {
@@ -880,28 +972,25 @@ private fun KnowledgeBreadcrumbs(route: DirectoryRoute, onBrowse: (String?) -> U
     }
 }
 
-// Keep the original rounded silhouette and bounded ripple. The cached path
-// clips the actual content draw, not a separate composited RenderNode.
-private fun Modifier.archiveRowChrome(fill: Color, edge: Color): Modifier = drawWithCache {
-    val radius = 13.dp.toPx().coerceAtMost(size.minDimension / 2f)
-    val corners = CornerRadius(radius, radius)
+// Each LazyColumn item paints just its section of the same sheet. The clip
+// follows the current order, including when a row crosses either end.
+private fun Modifier.archiveRowChrome(archive: KnowledgeArchivePalette, first: Boolean, last: Boolean,
+    ruleStart: Int = 58): Modifier = drawWithCache {
+    val radius = 12.dp.toPx().coerceAtMost(size.minDimension / 2f)
+    val top = CornerRadius(if (first) radius else 0f)
+    val bottom = CornerRadius(if (last) radius else 0f)
     val outline = Path().apply {
-        addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(Offset.Zero, size), corners))
+        addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, size.height, top, top, bottom, bottom))
     }
-    val stroke = 1.dp.toPx()
-    val inset = stroke / 2f
-    val borderRadius = (radius - inset).coerceAtLeast(0f)
-    val borderStroke = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
+    val width = 0.75.dp.toPx().coerceAtLeast(1f)
+    val inset = ruleStart.dp.toPx().coerceAtMost(size.width)
     onDrawWithContent {
-        drawRoundRect(color = fill, cornerRadius = corners)
-        clipPath(outline) { this@onDrawWithContent.drawContent() }
-        if (size.width > stroke && size.height > stroke) {
-            drawRoundRect(color = edge,
-                topLeft = Offset(inset, inset),
-                size = Size(size.width - stroke, size.height - stroke),
-                cornerRadius = CornerRadius(borderRadius, borderRadius),
-                style = borderStroke)
+        drawPath(outline, archive.paper)
+        if (!last) {
+            val lineY = size.height - width / 2f
+            drawLine(archive.edge, Offset(inset, lineY), Offset(size.width, lineY), width)
         }
+        clipPath(outline) { this@onDrawWithContent.drawContent() }
     }
 }
 
@@ -910,38 +999,52 @@ private fun hierarchyItemCount(count: Int): String =
     if (count == 1) localizedUiText("1 个子项") else count.toString() + " " + localizedUiText("个子项")
 
 @Composable
+private fun ArchiveGrip(available: Boolean) {
+    val ink = knowledgeArchivePalette().muted.copy(alpha = if (available) 0.82f else 0.36f)
+    Canvas(Modifier.size(20.dp)) {
+        val shift = size.width * 0.14f
+        for (column in 0..1) for (y in -1..1) {
+            drawCircle(ink, size.width * 0.073f, center + Offset(if (column == 0) -shift else shift, y * 2f * shift))
+        }
+    }
+}
+
+@Composable
 private fun KnowledgeHierarchyRow(node: KnowledgeHierarchyNode, index: KnowledgeHierarchy,
-    modifier: Modifier = Modifier, enabled: Boolean = true,
+    modifier: Modifier = Modifier, enabled: Boolean = true, first: Boolean = true, last: Boolean = true,
     trailing: (@Composable () -> Unit)? = null, onOpen: () -> Unit) {
     val archive = knowledgeArchivePalette()
-    // The row owns opaque chrome, content and ripple clipping in a single
-    // cached draw scope. No per-row Surface graphics layer or elevation.
+    val issue = index.issues[node.id]
+    val count = index.children(node.id).size
+    val type = localizedUiText(if (node.isFolder) "文件夹" else "页面")
+    val supporting = when {
+        issue == KnowledgeHierarchyIssue.IDENTITY_CONFLICT -> "记录编号冲突，已保护原页面和旧文件夹，暂停修改"
+        node.note?.encryption != null -> localizedUiText("点按后输入密码解锁")
+        issue != null -> "上级不可用，已放在目录中"
+        !node.writable -> localizedUiText("只读") + if (count > 0) " · " + hierarchyItemCount(count) else ""
+        count > 0 -> hierarchyItemCount(count)
+        node.isFolder -> localizedUiText("空文件夹")
+        else -> null
+    }
     Row(modifier.fillMaxWidth()
-        .archiveRowChrome(if (node.isFolder) archive.folder else archive.paper, archive.edge)
-        .heightIn(min = 72.dp).clickable(
-                enabled = enabled && index.issues[node.id] != KnowledgeHierarchyIssue.IDENTITY_CONFLICT,
-                onClick = onOpen).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            KnowledgeObjectGlyph(node.isFolder)
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(node.title.ifBlank { "无标题" }, maxLines = 2,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                Text(when {
-                    index.issues[node.id] == KnowledgeHierarchyIssue.IDENTITY_CONFLICT -> "记录编号冲突，已保护原页面和旧文件夹，暂停修改"
-                    node.note?.encryption != null -> "加密页面"
-                    index.issues.containsKey(node.id) -> "上级不可用，已放在目录中"
-                    !node.writable -> localizedUiText("只读") + " · " + hierarchyItemCount(index.children(node.id).size)
-                    else -> localizedUiText(if (node.isFolder) "文件夹 ·" else "页面 ·") +
-                        " " + hierarchyItemCount(index.children(node.id).size)
-                }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.width(16.dp))
-            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
-                if (trailing != null) trailing() else Text("›")
-            }
+        .archiveRowChrome(archive, first, last)
+        .heightIn(min = 64.dp)
+        .clickable(enabled = enabled && issue != KnowledgeHierarchyIssue.IDENTITY_CONFLICT, onClick = onOpen)
+        .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        KnowledgeObjectGlyph(childMark(node.isFolder, count > 0),
+            Modifier.size(34.dp).semantics { contentDescription = type })
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            MaterialText(if (node.note?.encryption != null) localizedUiText("已加密笔记") else node.title.ifBlank { localizedUiText("无标题") }, maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                fontWeight = if (node.isFolder) FontWeight.SemiBold else FontWeight.Medium,
+                style = MaterialTheme.typography.bodyLarge, color = archive.ink)
+            if (supporting != null) Text(supporting, style = MaterialTheme.typography.bodySmall,
+                color = if (issue != null) MaterialTheme.colorScheme.error else archive.muted)
         }
+        if (trailing != null) trailing()
+    }
 }
 
 // The inline list belongs to the document's own scroll surface. Keep entries
@@ -962,7 +1065,7 @@ private fun KnowledgeHierarchyInlineRow(
     val descendantCount = index.children(node.id).size
     val supporting = when {
         issue == KnowledgeHierarchyIssue.IDENTITY_CONFLICT -> "记录编号冲突，暂不能打开"
-        node.note?.encryption != null -> "加密页面"
+        node.note?.encryption != null -> localizedUiText("点按后输入密码解锁")
         issue != null -> "上级不可用，已放在目录中"
         !node.writable -> localizedUiText("只读") +
             if (descendantCount > 0) " · " + hierarchyItemCount(descendantCount) else ""
@@ -971,9 +1074,7 @@ private fun KnowledgeHierarchyInlineRow(
     }
     Row(
         modifier = Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
-            .background(archive.inline)
-            .border(1.dp, archive.edge.copy(alpha = 0.72f), RoundedCornerShape(11.dp))
+            .archiveRowChrome(archive, first = false, last = false, ruleStart = 52)
             .heightIn(min = 52.dp)
             .clickable(
                 enabled = enabled && issue != KnowledgeHierarchyIssue.IDENTITY_CONFLICT,
@@ -981,12 +1082,12 @@ private fun KnowledgeHierarchyInlineRow(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        KnowledgeObjectGlyph(node.isFolder, Modifier.size(28.dp))
+        KnowledgeObjectGlyph(childMark(node.isFolder, descendantCount > 0), Modifier.size(28.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(node.title.ifBlank { "无标题" }, maxLines = 2,
+            MaterialText(if (node.note?.encryption != null) localizedUiText("已加密笔记") else node.title.ifBlank { localizedUiText("无标题") }, maxLines = 2,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium)
+                style = MaterialTheme.typography.bodyMedium, color = archive.ink)
             if (supporting != null) {
                 Text(supporting, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -994,7 +1095,6 @@ private fun KnowledgeHierarchyInlineRow(
         }
         Spacer(Modifier.width(8.dp))
         KnowledgeLegalExclusionAction(LocalNoteMediaWorkspaceKey.current, node.id, node.title, index, compact = true)
-        Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -1908,7 +2008,7 @@ private class KnowledgeDirectoryMotion(
 
 private data class KnowledgeIdentityModel(
     val routeKey: String?,
-    val folder: Boolean,
+    val mark: ArchiveMark,
     val title: String,
     val itemCount: String,
     val titleColor: Int,
@@ -1921,16 +2021,9 @@ private data class KnowledgeIdentityModel(
 private class KnowledgeIdentitySurface(context: android.content.Context) :
     android.view.SurfaceView(context), android.view.SurfaceHolder.Callback {
     private var model: KnowledgeIdentityModel? = null
-    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    // Only public icon geometry lives here; no title, count, workspace or route.
-    // Reuse the native paths until their pixel scale or vertical centering changes.
-    private class GlyphOutline(val fold: android.graphics.Path? = null) {
-        val face = android.graphics.Path()
-        var glyphSize = Float.NaN
-        var viewHeight = -1
-    }
-    private val folderOutline = GlyphOutline()
-    private val pageOutline = GlyphOutline(android.graphics.Path())
+    private var glyph: ArchiveDrawing? = null
+    private var glyphMark: ArchiveMark? = null
+    private var glyphDark = false
     private val titleTypeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
     private val subtitleTypeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
 
@@ -2115,54 +2208,13 @@ private class KnowledgeIdentitySurface(context: android.content.Context) :
     }
 
     private fun drawGlyph(canvas: android.graphics.Canvas, current: KnowledgeIdentityModel) {
-        val glyphSize = 46f * resources.displayMetrics.density
-        val unit = glyphSize / 32f
-        val ox = (glyphSize - 32f * unit) / 2f
-        val oy = (height - 32f * unit) / 2f
-        fun x(value: Float) = ox + value * unit
-        fun y(value: Float) = oy + value * unit
-        val outline = if (current.folder) folderOutline else pageOutline
-        val path = outline.face
-        if (outline.glyphSize != glyphSize || outline.viewHeight != height) {
-            path.rewind()
-            if (current.folder) {
-                path.moveTo(x(3f), y(25f)); path.lineTo(x(3f), y(8f))
-                path.quadTo(x(3f), y(6f), x(5.5f), y(6f))
-                path.lineTo(x(12f), y(6f)); path.lineTo(x(15.5f), y(9f))
-                path.lineTo(x(26f), y(9f)); path.quadTo(x(29f), y(9f), x(29f), y(12f))
-                path.lineTo(x(29f), y(25f)); path.close()
-            } else {
-                path.moveTo(x(7f), y(3f)); path.lineTo(x(23f), y(3f))
-                path.lineTo(x(29f), y(9f)); path.lineTo(x(29f), y(26f))
-                path.quadTo(x(29f), y(28f), x(27f), y(28f)); path.lineTo(x(9f), y(28f))
-                path.quadTo(x(7f), y(28f), x(7f), y(26f)); path.close()
-                val fold = requireNotNull(outline.fold)
-                fold.rewind(); fold.moveTo(x(23f), y(3f)); fold.lineTo(x(23f), y(9f))
-                fold.lineTo(x(29f), y(9f)); fold.close()
-            }
-            outline.glyphSize = glyphSize
-            outline.viewHeight = height
+        if (glyphMark != current.mark || glyphDark != current.dark) {
+            glyph = ArchiveDrawing(current.mark, current.dark)
+            glyphMark = current.mark
+            glyphDark = current.dark
         }
-        paint.style = android.graphics.Paint.Style.FILL
-        if (current.folder) {
-            paint.color = if (current.dark) 0xFF927554.toInt() else 0xFFD6AC74.toInt()
-            canvas.drawPath(path, paint)
-            paint.color = if (current.dark) 0xFF987951.toInt() else 0xFFDEC18D.toInt()
-            canvas.drawRoundRect(x(2f), y(13f), x(30f), y(29f), 3f * unit, 3f * unit, paint)
-            paint.color = if (current.dark) 0xFFC7A57B.toInt() else 0xFFF4D7A1.toInt()
-            canvas.drawRoundRect(x(2f), y(12f), x(30f), y(26f), 3f * unit, 3f * unit, paint)
-        } else {
-            paint.color = if (current.dark) 0xFF626A74.toInt() else 0xFFFFFFFF.toInt()
-            canvas.drawPath(path, paint)
-            paint.color = if (current.dark) 0xFFACB4BE.toInt() else 0xFFB8AFA3.toInt()
-            canvas.drawPath(requireNotNull(outline.fold), paint)
-            for (row in 0..2) {
-                val top = y(14f + row * 4f)
-                canvas.drawRect(x(11f), top, x(if (row == 2) 21f else 25f), top + unit, paint)
-            }
-            paint.color = if (current.dark) 0xFF454D58.toInt() else 0xFFE4DCD0.toInt()
-            canvas.drawRoundRect(x(9f), y(26f), x(27f), y(27f), unit, unit, paint)
-        }
+        val side = 46f * resources.displayMetrics.density
+        glyph?.draw(canvas, side, (height - side) / 2f)
     }
 }
 
@@ -2216,7 +2268,7 @@ private fun knowledgeIdentityPlatformView(
 private fun KnowledgeAnimatedIdentityRow(
     motion: KnowledgeDirectoryMotion,
     routeKey: String?,
-    folder: Boolean,
+    mark: ArchiveMark,
     title: String,
     itemCount: String,
     archive: KnowledgeArchivePalette,
@@ -2226,8 +2278,8 @@ private fun KnowledgeAnimatedIdentityRow(
         .takeIf { it.isFinite() && it > 0f } ?: 22f
     val labelSize = MaterialTheme.typography.labelMedium.fontSize.value
         .takeIf { it.isFinite() && it > 0f } ?: 12f
-    val model = KnowledgeIdentityModel(routeKey, folder, title, itemCount,
-        archive.ink.toArgb(), archive.ink.copy(alpha = 0.70f).toArgb(),
+    val model = KnowledgeIdentityModel(routeKey, mark, title, itemCount,
+        archive.foil.toArgb(), archive.foil.copy(alpha = 0.84f).toArgb(),
         MaterialTheme.colorScheme.background.luminance() < 0.5f, titleSize, labelSize)
     androidx.compose.ui.viewinterop.AndroidView(
         modifier = Modifier.fillMaxWidth(),
@@ -2530,7 +2582,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
     val node = parentId?.let(index.nodes::get)
     val canSort = active && !busy && !saving && loaded && !loading && directoryScope.canReorder && displayedIds.size > 1
     val navigationEnabled = active && !busy && !saving && dragging == null
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp)
+    Box(Modifier.fillMaxSize().background(knowledgeArchivePalette().desk).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 14.dp)
         .onGloballyPositioned { viewport.set(it) }
         .pointerInput(workspace, parentId, workerScope) {
             // The viewport owns the pointer: recycling an offscreen dragged row cannot end the gesture.
@@ -2561,7 +2613,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
             }
         }) {
         LazyColumn(Modifier.fillMaxSize(), state = listState, userScrollEnabled = active && dragging == null && !saving,
-            contentPadding = PaddingValues(bottom = 100.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            contentPadding = PaddingValues(bottom = 100.dp)) {
             item(key = headerKey) {
                 val archive = knowledgeArchivePalette()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -2599,43 +2651,31 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                     Spacer(
                         modifier = Modifier.matchParentSize().graphicsLayer {
                             compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
-                        }.drawWithCache {
-                        val stroke = 1.dp.toPx()
-                        val inset = stroke / 2f
-                        val radius = 18.dp.toPx().coerceAtMost(size.minDimension / 2f)
-                        val outlineRadius = (radius - inset).coerceAtLeast(0f)
-                        onDrawBehind {
-                            drawRoundRect(color = archive.paper,
-                                cornerRadius = CornerRadius(radius, radius))
-                            if (size.width > stroke && size.height > stroke) {
-                                drawRoundRect(color = archive.edge,
-                                    topLeft = Offset(inset, inset),
-                                    size = Size(size.width - stroke, size.height - stroke),
-                                    cornerRadius = CornerRadius(outlineRadius, outlineRadius),
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
-                            }
-                        }
-                    })
-                    Column(Modifier.fillMaxWidth().padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        }.notebookCover(archive, joined = true)
+                    )
+                    Box(Modifier.fillMaxWidth().padding(start = 23.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)) {
                         KnowledgeAnimatedIdentityRow(
                             motion = titleMotion,
                             routeKey = route.id,
-                            folder = node?.isFolder != false,
+                            mark = childMark(node?.isFolder != false, displayedIds.isNotEmpty()),
                             title = node?.title?.takeIf { it.isNotBlank() }
                                 ?: localizedUiText(if (node == null) "全部资料" else "无标题"),
                             itemCount = hierarchyItemCount(displayedIds.size),
                             archive = archive,
                             active = navigationEnabled
                         )
-                        HorizontalDivider(color = archive.edge.copy(alpha = 0.85f))
+                    }
+                }
+                Column(Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
+                    .background(archive.paper).padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 2.dp)) {
                         key(workspace, parentId) {
                             KnowledgeHierarchyActions(index, parentId, !navigationEnabled,
                                 onRequest = { request -> navigation { onRequest(request) } },
                                 onOpenBody = node?.note?.let { { navigation { onOpen(node) } } })
                         }
-                    }
                 }
+                Spacer(Modifier.height(12.dp))
                 if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error)
                 if (orderMessage.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(orderMessage, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error,
@@ -2663,6 +2703,7 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                         }
                     }
                     KnowledgeHierarchyRow(child, index, modifier = rowModifier, enabled = navigationEnabled,
+                        first = position == 0, last = position == displayedIds.lastIndex,
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // Allocate identical row width during the
@@ -2680,12 +2721,10 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                                     } else Modifier.clearAndSetSemantics {}
                                     Box(Modifier.size(48.dp).then(interaction),
                                         contentAlignment = Alignment.Center) {
-                                        Text("⠿", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                            alpha = if (draggable) 1f else 0.38f))
+                                        ArchiveGrip(draggable)
                                     }
                                 }
                                 KnowledgeLegalExclusionAction(workspace, child.id, child.title, index, compact = true)
-                                Text("›")
                             }
                         }) {
                         navigation { if (child.isFolder) onBrowse(child.id) else onOpen(child) }
@@ -2710,7 +2749,8 @@ private fun KnowledgeHierarchyBrowserFrame(index: KnowledgeHierarchy, parentId: 
                 tonalElevation = 3.dp, shadowElevation = 10.dp) {
                 KnowledgeHierarchyRow(visual.node, index, enabled = false,
                     trailing = { Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { Text("⠿") }; Text("›")
+                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { ArchiveGrip(true) }
+                        Spacer(Modifier.size(48.dp))
                     } }) { }
             }
         }
@@ -2933,11 +2973,21 @@ private fun KnowledgeLegalExclusionAction(
     if (compact) {
         Box {
             val settings = localizedUiText(settingsLabel ?: "法律风险分析设置")
-            TextButton(enabled = loaded?.isSuccess == true, onClick = { menuOpen = true },
-                colors = ButtonDefaults.textButtonColors(contentColor = archive.ink),
-                modifier = Modifier.heightIn(min = 48.dp).semantics {
-                    contentDescription = settings
-                }) { Text(if (settingsLabel != null) "$settings ▾" else "⋮", maxLines = 1, softWrap = false) }
+            if (settingsLabel == null) {
+                IconButton(enabled = loaded?.isSuccess == true, onClick = { menuOpen = true },
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = settings }) {
+                    val dots = archive.muted.copy(alpha = if (loaded?.isSuccess == true) 1f else 0.40f)
+                    Canvas(Modifier.size(20.dp)) {
+                        for (i in -1..1) drawCircle(dots, size.width * 0.08f, center + Offset(0f, i * size.height / 3.5f))
+                    }
+                }
+            } else {
+                TextButton(enabled = loaded?.isSuccess == true, onClick = { menuOpen = true },
+                    colors = ButtonDefaults.textButtonColors(contentColor = archive.ink),
+                    modifier = Modifier.heightIn(min = 48.dp).semantics {
+                        contentDescription = settings
+                    }) { Text("$settings ▾", maxLines = 1, softWrap = false) }
+            }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(caption) },
@@ -2952,11 +3002,12 @@ private fun KnowledgeLegalExclusionAction(
             Text(if (nodeId == null && !direct) "排除整个知识模块" else caption)
         }
     }
-    if (loaded?.isFailure == true) {
+    if (loaded?.isFailure == true && (!compact || settingsLabel != null)) {
         Text("排除规则不可读取，法律分析已阻止发送。", color = MaterialTheme.colorScheme.error)
     }
     if (failure != null) {
-        Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error)
+        AlertDialog(onDismissRequest = { failure = null }, text = { Text(failure.orEmpty()) },
+            confirmButton = { TextButton(onClick = { failure = null }) { Text("确定") } })
     }
     if (confirmation && enabled) {
         AlertDialog(
@@ -3256,11 +3307,10 @@ mod retained_directory_identity_tests {
     #[test]
     fn only_geometry_is_reused_and_rebinding_still_requires_an_exact_post() {
         let draw = section(CONTENTS, "    private fun drawGlyph(", "private class KnowledgeIdentityHost(");
-        assert!(draw.contains("val outline = if (current.folder) folderOutline else pageOutline"));
-        let build = section(draw, "if (outline.glyphSize != glyphSize || outline.viewHeight != height) {", "        paint.style =");
-        assert!(build.contains("path.rewind()") && build.contains("fold.rewind()"));
-        assert!(build.contains("outline.glyphSize = glyphSize") && build.contains("outline.viewHeight = height"));
-        assert!(!build.contains("current.title") && !build.contains("drawPath("));
+        let build = section(draw, "if (glyphMark != current.mark || glyphDark != current.dark)", "val side =");
+        assert!(build.contains("ArchiveDrawing(current.mark, current.dark)"));
+        assert!(!build.contains("current.title") && !build.contains("current.routeKey"));
+        assert!(draw.contains("glyph?.draw(canvas, side, (height - side) / 2f)"));
         let bind = section(CONTENTS, "    private fun bindPostedMotion()", "    fun release()");
         assert!(bind.find("motion.isBoundTo(view, active)").unwrap() < bind.find("view.hasPostedCurrentIdentity()").unwrap());
         let motion = section(CONTENTS, "private class KnowledgeDirectoryMotion(", "private data class KnowledgeIdentityModel(");

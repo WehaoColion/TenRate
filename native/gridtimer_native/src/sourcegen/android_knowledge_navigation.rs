@@ -1,3 +1,4 @@
+// 3.0.3.152 - 从工具栏直接调用关联检索。
 //! Android knowledge navigation, lexical links and backlinks. No data migration.
 //! Sources, UI and regression tests are emitted from Rust, not patched Kotlin outputs.
 pub const SCREEN_PATH: &str = "com/ofairyo/gridtimer/ui/NoteStudioSheet.kt";
@@ -59,17 +60,9 @@ const STATE: &str = r####"    val navigationWorkspaceKey = LocalNoteMediaWorkspa
         )
     }
     val notebookDocuments = remember(appData.notes) { appData.activeNotebookDocuments() }"####;
-const ENTRY_ANCHOR: &str = r####"            item {
-                KnowledgeAskEntryCard("####;
-const ENTRY: &str = r####"            item(key = "knowledge-navigation-entry") {
-                androidx.compose.material3.OutlinedButton(
-                    onClick = { knowledgeNavigationVisible = true },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .testTag("knowledge_open_navigation")
-                ) { Text("关联与检索") }
-            }
-            item {
-                KnowledgeAskEntryCard("####;
+const ENTRY_ANCHOR: &str = "                onOpenCanvas = onOpenCanvas,";
+const ENTRY: &str = r####"                onOpenCanvas = onOpenCanvas,
+                onOpenLinks = { knowledgeNavigationVisible = true },"####;
 
 pub const INDEX_CONTENTS: &str = r####"package com.ofairyo.gridtimer.ui
 

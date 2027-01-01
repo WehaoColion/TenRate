@@ -1,3 +1,4 @@
+// 3.0.3.152 - 去掉知识页头三轮全量统计。
 // v2.22.49.5 Android - Filter notes without account serialization or unused title parsing.
 #[path = "android_knowledge_header.rs"]
 mod android_knowledge_header;
@@ -23,15 +24,11 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
             return Err("note summary anchor missing".into());
         }
         result = result.replacen(anchor, SUMMARY, 1);
-        for (before, after) in [
-            ("trashCount = appData.sortedTrashedNotebookDocuments().size,", "trashCount = summaryTrashCount,"),
-            ("pinnedCount = notebookDocuments.count(NoteEntry::pinned),", "pinnedCount = summaryPinnedCount,"),
-            ("pendingChecklistCount = notebookDocuments.sumOf { note -> note.checklistStats()?.remaining ?: 0 },", "pendingChecklistCount = summaryPendingCount,"),
-            ("imageNoteCount = notebookDocuments.count { it.attachmentCount(NoteAttachmentKind.IMAGE) > 0 },", "imageNoteCount = summaryImageCount,"),
-        ] {
-            if !result.contains(before) { return Err(format!("note summary field missing: {before}")); }
-            result = result.replacen(before, after, 1);
+        let trash = "trashCount = appData.sortedTrashedNotebookDocuments().size,";
+        if result.matches(trash).count() != 1 {
+            return Err("note summary trash field missing or repeated".into());
         }
+        result = result.replacen(trash, "trashCount = summaryTrashCount,", 1);
     }
     android_knowledge_header::render(path, &result)
 }
@@ -102,9 +99,7 @@ fun AppData.sortedActiveNotebookDocuments(folderId: String? = null): List<NoteEn
 
 const SUMMARY: &str = r###"    val notebookDocuments = remember(appData.notes) { appData.activeNotebookDocuments() }
     val summaryTrashCount = remember(appData.notes) { appData.notes.count { it.isDeleted() && it.kind == NoteEntryKind.DOCUMENT } }
-    val summaryPinnedCount = remember(notebookDocuments) { notebookDocuments.count(NoteEntry::pinned) }
-    val summaryPendingCount = remember(notebookDocuments) { notebookDocuments.sumOf { it.checklistStats()?.remaining ?: 0 } }
-    val summaryImageCount = remember(notebookDocuments) { notebookDocuments.count { it.attachmentCount(NoteAttachmentKind.IMAGE) > 0 } }"###;
+"###;
 
 pub const TEST_PATH: &str = "com/ofairyo/gridtimer/ui/NoteListPerformanceTest.kt";
 pub const TEST_CONTENTS: &str = r###"package com.ofairyo.gridtimer.ui

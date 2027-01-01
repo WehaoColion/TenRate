@@ -1,3 +1,4 @@
+# 3.0.3.152 - Keep the knowledge redesign on the isolated signed build.
 # 3.0.3.151 - Keep the signed maintenance build isolated.
 # 3.0.3.150 - Isolate the signed build from device and publishing workflows.
 # 3.0.3.149 - Build and device checks run separately for this candidate.
@@ -9,7 +10,7 @@ name: Android signed APK
 
 on:
   push:
-    branches-ignore: ['fix/android-3.0.3.147', 'fix/android-3.0.3.148', 'fix/android-3.0.3.149', 'fix/android-3.0.3.150', 'fix/android-3.0.3.151']
+    branches-ignore: ['fix/android-3.0.3.147', 'fix/android-3.0.3.148', 'fix/android-3.0.3.149', 'fix/android-3.0.3.150', 'fix/android-3.0.3.151', 'fix/android-3.0.3.152']
     paths:
       - 'app/**'
       - 'native/gridtimer_native/**'

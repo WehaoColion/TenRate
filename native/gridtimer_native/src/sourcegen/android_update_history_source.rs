@@ -1,3 +1,4 @@
+// 3.0.3.152 - 记录知识首页和目录变化。
 // 3.0.3.151 - 手动整理的前台通知与续做。
 // 3.0.3.150 - 显示历史整理与回收变化。
 // 3.0.3.149 - 修复便签输入、文字截尾和旧历史整理停滞。
@@ -222,6 +223,18 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.152",
+        updatedAt = "",
+        summary = "知识首页与目录改版",
+        sections = listOf(
+            AndroidUpdateSection("知识", listOf(
+                "点红色书签一行，继续编辑最近修改的页面。新建直接写空白页，其他页型在「模板」里。",
+                "目录、画布、关联、AI 对话和模板排在一起。点「筛选」调整位置、类型和排序。",
+                "文件夹里有内容时露出纸页，页面下有子项时显示叠纸。长按六点手柄可以排序。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.151",
         updatedAt = "",

@@ -1,3 +1,5 @@
+[Android 3.0.3.152 知识首页与目录改版](android/release_notes_v3.0.3.152.md)。
+
 [Android 3.0.3.151 后台整理与进度通知](android/release_notes_v3.0.3.151.md)。
 
 [Android 3.0.3.150 历史复用与空间回收](android/release_notes_v3.0.3.150.md)。

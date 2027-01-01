@@ -1,3 +1,4 @@
+// 3.0.3.152 - 保留原对话回调，入口移至知识工具栏。
 // v2.23.2.24 - Bind document sources to a fresh readable target and isolate projection failures.
 // v2.23.2.23 - Bind review mode and verified draft state to the save boundary.
 // v2.23.2.20 - Show every sticky note and preserve complete legacy-note previews.
@@ -828,32 +829,6 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
                     source.insert_str(at,&line);
                 }
             }
-            let entry_start = source.find("@Composable\nprivate fun KnowledgeAskEntryCard(").ok_or("missing conversation entry")?;
-            let entry_end = source[entry_start..].find("@OptIn(ExperimentalLayoutApi::class)\n@Composable\nprivate fun KnowledgeAiDialog(").map(|offset| entry_start + offset).ok_or("missing conversation entry end")?;
-            source.replace_range(entry_start..entry_end, r####"@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-@Composable
-private fun KnowledgeAskEntryCard(
-    accent: Color,
-    sourceCount: Int,
-    selectedFolderName: String?,
-    onAskKnowledge: () -> Unit
-) {
-    FlowusPanel(accent = accent, modifier = Modifier.fillMaxWidth()
-        .semantics { testTagsAsResourceId = true }.testTag("knowledge_start_ai_chat")
-        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onAskKnowledge)) {
-        Row(modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("AI 对话", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("连续追问，保留本轮问答", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f))
-            }
-            Text("开始对话", style = MaterialTheme.typography.labelLarge, color = accent)
-        }
-    }
-}
-
-"####);
             let start = source
                 .find("@Composable\nprivate fun KnowledgeAiDialog(")
                 .ok_or("missing knowledge AI dialog")?;
@@ -867,11 +842,6 @@ private fun KnowledgeAskEntryCard(
                 "请先在“我的”里填写 OpenAI API Key",
                 "请先在“我的 → AI”中配置密钥、接口和模型。",
             );
-            source = source.replace(
-                "直接提问，或依据 $sourceCount 个知识页回答",
-                "连续追问 · 保留本轮问答记录",
-            );
-            source = source.replace("label = \"提问\"", "label = \"开始对话\"");
             render_legacy_sticky_source_fixes(&mut source)?;
         }
         "com/ofairyo/gridtimer/ui/SmartisanNoteUi.kt" => {

@@ -1,3 +1,4 @@
+// 3.0.3.152 - 重排知识首页封面、最近编辑书签与五个常用入口。
 //! Merge the document workspace heading and summary into one adaptive panel.
 //! This runs with the existing note-summary pass, before UI localization.
 
@@ -23,6 +24,12 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
     remove_unused_header(&mut result)?;
     for import in [
         "androidx.compose.foundation.layout.heightIn",
+        "androidx.compose.foundation.selection.selectable",
+        "androidx.compose.material.icons.rounded.Search",
+        "androidx.compose.ui.draw.drawWithCache",
+        "androidx.compose.ui.semantics.stateDescription",
+        "androidx.compose.material3.Text as DocumentText",
+        "com.ofairyo.gridtimer.i18n.localizedUiText",
         "androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight",
         "androidx.compose.ui.platform.testTag",
         "androidx.compose.ui.semantics.contentDescription",
@@ -153,121 +160,176 @@ private fun NoteSummaryCard(
 
 "####;
 
-const COMPACT_SUMMARY: &str = r####"@OptIn(ExperimentalLayoutApi::class)
+const COMPACT_SUMMARY: &str = r####"@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun NoteSummaryCard(
-    accent: Color,
     noteCount: Int,
     visibleCount: Int,
     onOpenRecent: (NoteEntry) -> Unit,
     trashCount: Int,
-    folderCount: Int,
-    pinnedCount: Int,
-    pendingChecklistCount: Int,
-    imageNoteCount: Int,
     latestNote: NoteEntry?,
     now: Long,
     trashMode: Boolean,
-    onCreateNote: () -> Unit,
+    onCreateNote: (NoteDraftPreset) -> Unit,
     onToggleTrash: () -> Unit,
-    onManageFolders: () -> Unit
+    onManageFolders: () -> Unit,
+    onOpenCanvas: () -> Unit,
+    onOpenLinks: () -> Unit,
+    onAskKnowledge: () -> Unit
 ) {
-    val totalCount = if (trashMode) trashCount else noteCount
     val archive = knowledgeArchivePalette()
-    FlowusPanel(modifier = Modifier.testTag("knowledge_compact_header"), accent = accent) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(
-                start = 14.dp, top = 14.dp, end = 14.dp, bottom = if (latestNote == null) 14.dp else 4.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // FlowRow also accommodates large fonts and long filtered counts.
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    KnowledgeObjectGlyph(isFolder = trashMode, modifier = Modifier.size(34.dp))
-                    Text(
-                        text = if (trashMode) "回收站" else "知识",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
-                    )
-                }
-                FlowusPropertyBadge(
-                    label = if (visibleCount == totalCount) "$totalCount 页"
-                        else "显示 $visibleCount / 共 $totalCount 页",
-                    accent = accent
-                )
+    val total = if (trashMode) trashCount else noteCount
+    val pages = localizedUiText("页")
+    val trash = localizedUiText("回收站")
+    val back = localizedUiText("回到文档")
+    val workspace = LocalNoteMediaWorkspaceKey.current
+    Column(Modifier.fillMaxWidth().testTag("knowledge_compact_header")) {
+        Row(Modifier.fillMaxWidth().notebookCover(archive, joined = !trashMode)
+            .padding(start = 25.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (trashMode) trash else "知识", style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold, color = archive.foil)
+                Text(if (visibleCount == total) "$total $pages" else "$visibleCount / $total $pages",
+                    style = MaterialTheme.typography.labelMedium, color = archive.foil.copy(alpha = 0.86f))
             }
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                androidx.compose.material3.Button(
-                    onClick = onCreateNote,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("knowledge_header_create"),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(11.dp),
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = archive.action, contentColor = archive.actionInk
-                    )
-                ) {
-                    androidx.compose.material3.Icon(Icons.Rounded.Add, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("新建页面")
+            if (trashMode) {
+                androidx.compose.material3.TextButton(onClick = onToggleTrash,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("knowledge_header_trash")) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = archive.foil)
+                    Text(back, color = archive.foil)
                 }
-                FlowusIconAction(
-                    if (trashMode) "回到文档" else "回收站 $trashCount",
-                    if (trashMode) Icons.Rounded.FolderOpen else Icons.Rounded.RestoreFromTrash,
-                    archive.ink,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("knowledge_header_trash"),
-                    onClick = onToggleTrash
-                )
-                FlowusIconAction(
-                    "文档库 $folderCount", Icons.Rounded.Folder, archive.ink,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("knowledge_header_folders")
-                        .semantics { contentDescription = "管理文档库，共 $folderCount 个" },
-                    onClick = onManageFolders
-                )
+            } else {
+                androidx.compose.material3.IconButton(onClick = onToggleTrash,
+                    modifier = Modifier.size(48.dp).testTag("knowledge_header_trash")) {
+                    Icon(Icons.Rounded.RestoreFromTrash, contentDescription = "$trash $trashCount",
+                        tint = archive.foil, modifier = Modifier.size(21.dp))
+                }
+                Spacer(Modifier.width(4.dp))
+                val touch = remember { MutableInteractionSource() }
+                val down by touch.collectIsPressedAsState()
+                val tap = rememberHapticPerformer()
+                Box(Modifier.heightIn(min = 48.dp).testTag("knowledge_header_create")
+                    .clickable(interactionSource = touch, indication = null,
+                        role = androidx.compose.ui.semantics.Role.Button) { tap(); onCreateNote(NoteDraftPreset.BLANK) },
+                    contentAlignment = Alignment.Center) {
+                    Box(Modifier.padding(top = 2.dp).background(Color(0xFFA99F83), RoundedCornerShape(9.dp))) {
+                        Row(Modifier.graphicsLayer { translationY = if (down) 0f else -2.dp.toPx() }
+                            .background(archive.foil, RoundedCornerShape(9.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = archive.binding, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("新建页面", fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelLarge, color = archive.binding)
+                        }
+                    }
+                }
             }
-            Text(
-                text = "置顶 $pinnedCount   ·   任务块 $pendingChecklistCount   ·   图片 $imageNoteCount",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            latestNote?.let { note ->
-                androidx.compose.runtime.key(note.id) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(8.dp))
+        }
+        if (!trashMode) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 13.dp, bottomEnd = 13.dp))
+                .background(archive.paper)) {
+                latestNote?.let { note ->
+                    androidx.compose.runtime.key(workspace, note.id) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 62.dp)
                             .testTag("knowledge_header_recent")
-                            .clickable(role = androidx.compose.ui.semantics.Role.Button) { onOpenRecent(note) },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "最近编辑：${noteUpdatedLabel(note, now)} · ${note.previewBody()}",
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = archive.ink
-                        )
-                        Icon(
-                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = archive.ink
-                        )
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button) { onOpenRecent(note) }
+                            .padding(start = 20.dp, end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            BookmarkTail(archive.ribbon, Modifier.align(Alignment.Top))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f).padding(vertical = 9.dp)) {
+                                Text(localizedUiText("最近编辑") + "  ·  " + noteUpdatedLabel(note, now),
+                                    style = MaterialTheme.typography.labelSmall, color = archive.muted)
+                                DocumentText(if (note.encryption != null) localizedUiText("已加密笔记") else note.displayTitle(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold, color = archive.ink)
+                            }
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null,
+                                modifier = Modifier.size(20.dp), tint = archive.muted)
+                        }
+                    }
+                    androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = archive.edge)
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp)
+                    .semantics { testTagsAsResourceId = true }) {
+                    val directory = localizedUiText("页面与文件夹")
+                    val links = localizedUiText("关联与检索")
+                    ShelfTool("目录", ArchiveMark.FOLDER, Modifier.weight(1f).testTag("knowledge_header_folders")
+                        .semantics { contentDescription = directory }, onManageFolders)
+                    ShelfTool("画布", ArchiveMark.CANVAS, Modifier.weight(1f), onOpenCanvas)
+                    ShelfTool("关联", ArchiveMark.LINKS, Modifier.weight(1f).testTag("knowledge_open_navigation")
+                        .semantics { contentDescription = links }, onOpenLinks)
+                    ShelfTool("AI 对话", ArchiveMark.CHAT, Modifier.weight(1f).testTag("knowledge_start_ai_chat"), onAskKnowledge)
+                    Box(Modifier.weight(1f)) {
+                        var choosing by remember(workspace) { mutableStateOf(false) }
+                        ShelfTool("模板", ArchiveMark.TEMPLATES, Modifier.fillMaxWidth()) { choosing = true }
+                        androidx.compose.material3.DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                            fun create(preset: NoteDraftPreset) {
+                                choosing = false
+                                onCreateNote(preset)
+                            }
+                            androidx.compose.material3.DropdownMenuItem(text = { Text("结构页") }, onClick = { create(NoteDraftPreset.STRUCTURED) })
+                            androidx.compose.material3.DropdownMenuItem(text = { Text("项目页") }, onClick = { create(NoteDraftPreset.CHECKLIST) })
+                            androidx.compose.material3.DropdownMenuItem(text = { Text("会议页") }, onClick = { create(NoteDraftPreset.MEETING) })
+                            androidx.compose.material3.DropdownMenuItem(text = { Text("复盘页") }, onClick = { create(NoteDraftPreset.REVIEW) })
+                            androidx.compose.material3.DropdownMenuItem(text = { Text("空白页") }, onClick = { create(NoteDraftPreset.BLANK) })
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun BookmarkTail(color: Color, modifier: Modifier) {
+    Spacer(modifier.size(width = 13.dp, height = 30.dp).drawWithCache {
+        val cut = androidx.compose.ui.graphics.Path().apply {
+            moveTo(0f, 0f); lineTo(size.width, 0f); lineTo(size.width, size.height)
+            lineTo(size.width / 2, size.height * 0.79f); lineTo(0f, size.height); close()
+        }
+        onDrawBehind {
+            drawPath(cut, color)
+            drawRect(Color.Black.copy(alpha = 0.16f), size = androidx.compose.ui.geometry.Size(size.width, 2.dp.toPx()))
+        }
+    })
+}
+
+@Composable
+private fun ShelfTool(label: String, mark: ArchiveMark, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(9.dp))
+        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+        .heightIn(min = 62.dp).padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        KnowledgeObjectGlyph(mark, Modifier.size(30.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = knowledgeArchivePalette().ink,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
+@Composable
+private fun ArchiveSearch(query: String, trash: Boolean, onChange: (String) -> Unit) {
+    val archive = knowledgeArchivePalette()
+    val clear = localizedUiText("清空搜索")
+    androidx.compose.material3.OutlinedTextField(
+        value = query, onValueChange = { onChange(boundedPlainField(query, it, 64)) },
+        singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = archive.muted) },
+        trailingIcon = if (query.isEmpty()) null else ({
+            androidx.compose.material3.IconButton(onClick = { onChange("") }) {
+                Icon(Icons.Rounded.Close, contentDescription = clear, tint = archive.muted)
+            }
+        }),
+        placeholder = { Text(if (trash) "搜索文档回收站" else "搜索标题、正文或文档库",
+            style = MaterialTheme.typography.bodyMedium, color = archive.muted) },
+        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+            focusedTextColor = archive.ink, unfocusedTextColor = archive.ink, cursorColor = archive.action,
+            focusedContainerColor = archive.paper, unfocusedContainerColor = archive.paper,
+            focusedBorderColor = archive.action, unfocusedBorderColor = archive.edge)
+    )
 }
 
 "####;

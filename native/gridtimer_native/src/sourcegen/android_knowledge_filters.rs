@@ -1,3 +1,4 @@
+// 3.0.3.152 - 筛选条件按需展开，结果与清除操作始终可见。
 // v2.23.2 - Keep knowledge filters local, recover the full list, and show explicit scopes.
 // UI, state, and JVM tests are authored in Rust and emitted by sourcegen.
 
@@ -376,6 +377,7 @@ const EMPTY_STATE: &str = r####"        if (!trashMode && filteredActiveNotes.is
 "####;
 
 const CONTROLS: &str = r####"private fun NoteCollectionControls(
+    expanded: Boolean,
     quickFilter: NoteQuickFilter,
     quickFilterCounts: Map<NoteQuickFilter, Int>,
     selectedFolderId: String?,
@@ -396,20 +398,25 @@ const CONTROLS: &str = r####"private fun NoteCollectionControls(
     val selectedFolder = folders.firstOrNull { it.id == selectedFolderId }
     val selectedSort = noteSortOptions().first { it.mode == sortMode }
     val hasFilters = query.isNotBlank() || quickFilter != NoteQuickFilter.ALL || selectedFolderId != null
-    FlowusPanel(accent = notesAccentColor) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(if (hasFilters) "筛选结果 · $resultCount / $totalCount 页" else "全部文档 · $totalCount 页",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (hasFilters) androidx.compose.material3.TextButton(onClick = onShowAll) { Text("清除筛选") }
+    val archive = knowledgeArchivePalette()
+    LaunchedEffect(expanded) { if (!expanded) openSelector = null }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(archive.paper)
+        .padding(horizontal = 10.dp)) {
+        if (hasFilters) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val pageUnit = localizedUiText("页")
+                val summary = buildList {
+                    selectedFolder?.let { add(it.name) }
+                    if (quickFilter != NoteQuickFilter.ALL) add(selectedType.label)
+                    add("$resultCount / $totalCount $pageUnit")
+                }.joinToString(" · ")
+                DocumentText(summary, modifier = Modifier.weight(1f), maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = archive.muted)
+                androidx.compose.material3.TextButton(onClick = onShowAll) { Text("清除筛选", color = archive.action) }
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
+        }
+        if (expanded) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Box {
                     androidx.compose.material3.TextButton(onClick = { openSelector = "folder" },
                         modifier = Modifier.heightIn(min = 48.dp)) {
@@ -460,16 +467,6 @@ const CONTROLS: &str = r####"private fun NoteCollectionControls(
                         }
                     }
                 }
-            }
-            if (hasFilters) {
-                val summary = buildList {
-                    selectedFolder?.let { add(it.name) }
-                    if (quickFilter != NoteQuickFilter.ALL) add(selectedType.label)
-                    if (query.isNotBlank()) add("搜索：$query")
-                }.joinToString(" · ")
-                if (summary.isNotBlank()) Text(summary, maxLines = 2,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

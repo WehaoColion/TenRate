@@ -1,3 +1,4 @@
+// 3.0.3.152 - 结构页使用统一模板菜单。
 // v2.23.2.16 - Scope preset branches and reject missing, repeated or reinjected editor hooks.
 //! FlowUs gap batch: safe mobile structured-page edits, local folds and outline navigation.
 //! Keep the protected reader guard; never send advanced data through the flat editor.
@@ -40,8 +41,6 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
         replace_once(&mut source, preset_anchor, &format!("{preset_anchor}        NoteDraftPreset.STRUCTURED -> return com.ofairyo.gridtimer.data.buildStructuredMobileNote(folderId, now)\n"))?;
         let sticky_anchor = "internal fun buildStickyPresetNote(\n    preset: NoteDraftPreset,\n    folderId: String? = null,\n    now: Long = System.currentTimeMillis()\n): NoteEntry {\n    val (title, body, accentSeed, markdownEnabled) = when (preset) {\n";
         replace_once(&mut source, sticky_anchor, &format!("{sticky_anchor}        NoteDraftPreset.STRUCTURED -> throw IllegalArgumentException(\"结构页只能在知识模块创建\")\n"))?;
-        let anchor = "private fun NotePresetRow(\n    onCreatePreset: (NoteDraftPreset) -> Unit\n) {\n    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {";
-        replace_once(&mut source, anchor, &format!("{anchor}{PRESET_CARD}"))?;
     } else if path.ends_with("/NoteEditorUi.kt")
         || source.contains("internal fun NoteEditorContent(")
     {
@@ -54,18 +53,6 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
     }
     Ok(source)
 }
-
-const PRESET_CARD: &str = r####"
-        item {
-            NotePresetCard(
-                title = "结构页",
-                description = "在手机上编辑待办、折叠内容、表格与属性。",
-                icon = Icons.Rounded.Title,
-                accent = notesAccentColor,
-                onClick = { onCreatePreset(NoteDraftPreset.STRUCTURED) }
-            )
-        }
-"####;
 
 const VIEW_MODEL_WRITE: &str = r####"    internal fun applyStructuredNotePatch(
         patch: com.ofairyo.gridtimer.data.StructuredNotePatch,

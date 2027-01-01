@@ -1,3 +1,4 @@
+// 3.0.3.152 - 知识首页改用文档索引，便签参考按需展开。
 // 3.0.3.149 - 便签保留空标题、首行与连续空格，整理结果只写回发起请求的原稿。
 // v3.0.3.146 - Share the sticky list open action with its summary.
 // v2.23.2.21 - Keep recent sticky summaries in the visible list scope.
@@ -51433,6 +51434,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -52344,14 +52346,18 @@ private fun NoteCollectionContent(
     showSheetHandle: Boolean = true
 ) {
     val notebookDocuments = remember(appData.notes) { appData.activeNotebookDocuments() }
+    val workspace = LocalNoteMediaWorkspaceKey.current
+    var showSources by rememberSaveable(workspace, trashMode) { mutableStateOf(false) }
+    var showSelectors by rememberSaveable(workspace, trashMode) { mutableStateOf(false) }
+    val activeFilter = quickFilter != NoteQuickFilter.ALL || selectedFolderId != null || query.isNotBlank()
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
-            .background(flowusPageBackground())
+            .background(knowledgeArchivePalette().desk)
             .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
             .padding(start = 14.dp, top = 4.dp, end = 14.dp),
         contentPadding = PaddingValues(bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (showSheetHandle) {
             item {
@@ -52376,53 +52382,34 @@ private fun NoteCollectionContent(
 
         item {
             NoteSummaryCard(
-                accent = accent,
                 noteCount = notebookDocuments.size,
                 trashCount = appData.sortedTrashedNotebookDocuments().size,
-                folderCount = appData.noteFolders.size,
-                pinnedCount = notebookDocuments.count(NoteEntry::pinned),
-                pendingChecklistCount = notebookDocuments.sumOf { note -> note.checklistStats()?.remaining ?: 0 },
-                imageNoteCount = notebookDocuments.count { it.attachmentCount(NoteAttachmentKind.IMAGE) > 0 },
                 latestNote = latestActiveNote,
                 now = now,
                 trashMode = trashMode,
-                onCreateNote = { onCreateNote(NoteDraftPreset.BLANK) },
+                onCreateNote = onCreateNote,
                 onToggleTrash = onToggleTrash,
+                onOpenCanvas = onOpenCanvas,
+                onAskKnowledge = onAskKnowledge,
                 onManageFolders = onManageFolders
             )
         }
 
-        if (!trashMode) {
-            item {
-                KnowledgeAskEntryCard(
-                    accent = accent,
-                    sourceCount = notebookDocuments.size,
-                    selectedFolderName = appData.findNoteFolder(selectedFolderId)?.name,
-                    onAskKnowledge = onAskKnowledge
-                )
-            }
-            item {
-                NotePresetRow(
-                    onCreatePreset = onCreateNote
-                )
-            }
-        }
-
         item {
-            SmartisanTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                label = if (trashMode) "搜索文档回收站" else "搜索文档",
-                hint = "标题、正文、文档库都能搜",
-                maxLength = 64,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            ArchiveSearch(query, trashMode, onQueryChange)
         }
 
         if (!trashMode) {
             item {
-                NoteCollectionControls(
+                NoteCollectionViewTabs(
+                    selectedView = collectionView, onSelectView = onSelectCollectionView,
+                    showSources = showSources && stickySources.isNotEmpty(), hasSources = stickySources.isNotEmpty(),
+                    onSources = { showSources = !showSources },
+                    expanded = showSelectors, activeFilter = activeFilter,
+                    onFilters = { showSelectors = !showSelectors }
+                )
+                if (showSelectors || activeFilter) NoteCollectionControls(
+                    expanded = showSelectors,
                     quickFilter = quickFilter,
                     quickFilterCounts = quickFilterCounts,
                     selectedFolderId = selectedFolderId,
@@ -52432,12 +52419,6 @@ private fun NoteCollectionContent(
                     onSelectQuickFilter = onSelectQuickFilter,
                     onSelectFolder = onSelectFolder,
                     onSelectSortMode = onSelectSortMode
-                )
-            }
-            item {
-                NoteCollectionViewTabs(
-                    selectedView = collectionView,
-                    onSelectView = onSelectCollectionView
                 )
             }
         } else {
@@ -52450,7 +52431,7 @@ private fun NoteCollectionContent(
             }
         }
 
-        if (!trashMode && stickySources.isNotEmpty()) {
+        if (!trashMode && showSources && stickySources.isNotEmpty()) {
             item {
                 StickySourceRail(
                     stickySources = stickySources,
@@ -52513,14 +52494,12 @@ private fun NoteCollectionContent(
                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
                                     )
                                 )
-                                MiniChromeBadge(
-                                    label = "${section.notes.size} 页",
-                                    accent = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.46f)
-                                )
+                                Text(text = section.notes.size.toString(), style = MaterialTheme.typography.labelMedium,
+                                    color = knowledgeArchivePalette().muted)
                             }
                         }
                         items(section.notes, key = NoteEntry::id) { note ->
-                            NoteOverviewCard(
+                            ArchivePageCard(
                                 note = note,
                                 folder = appData.findNoteFolder(note.folderId),
                                 now = now,
@@ -52811,51 +52790,6 @@ private fun FlowusIconAction(
     }
 }
 
-@Composable
-private fun KnowledgeAskEntryCard(
-    accent: Color,
-    sourceCount: Int,
-    selectedFolderName: String?,
-    onAskKnowledge: () -> Unit
-) {
-    FlowusPanel(accent = accent) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "AI 问答",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                )
-                Text(
-                    text = "直接提问，或依据 $sourceCount 个知识页回答",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                    )
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            PhysicalButton(
-                label = "提问",
-                icon = Icons.Rounded.Title,
-                accent = accent,
-                filled = true,
-                enabled = true,
-                onClick = onAskKnowledge
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KnowledgeAiDialog(
@@ -53138,114 +53072,6 @@ private fun KnowledgeSourceCard(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.70f)
                 )
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun NotePresetRow(
-    onCreatePreset: (NoteDraftPreset) -> Unit
-) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            NotePresetCard(
-                title = "空白页",
-                description = "先起一个页面，标题、正文和块结构稍后再补。",
-                icon = Icons.Rounded.Add,
-                accent = notesAccentColor,
-                onClick = { onCreatePreset(NoteDraftPreset.BLANK) }
-            )
-        }
-        item {
-            NotePresetCard(
-                title = "项目页",
-                description = "目标、进展、资料和任务块放在同一页里。",
-                icon = Icons.Rounded.CheckBox,
-                accent = accentFor("green"),
-                onClick = { onCreatePreset(NoteDraftPreset.CHECKLIST) }
-            )
-        }
-        item {
-            NotePresetCard(
-                title = "会议页",
-                description = "议题、决议和后续动作都有固定位置。",
-                icon = Icons.Rounded.Title,
-                accent = accentFor("blue"),
-                onClick = { onCreatePreset(NoteDraftPreset.MEETING) }
-            )
-        }
-        item {
-            NotePresetCard(
-                title = "复盘页",
-                description = "事实、判断、改进和下一步分开沉淀。",
-                icon = Icons.Rounded.SaveAlt,
-                accent = accentFor("red"),
-                onClick = { onCreatePreset(NoteDraftPreset.REVIEW) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun NotePresetCard(
-    title: String,
-    description: String,
-    icon: ImageVector,
-    accent: Color,
-    onClick: () -> Unit
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val tapHaptic = rememberHapticPerformer()
-
-    FlowusPanel(
-        modifier = Modifier
-            .width(188.dp)
-            .graphicsLayer { translationY = if (pressed) 2f else 0f }
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    tapHaptic()
-                    onClick()
-                }
-            ),
-        accent = accent,
-        shape = RoundedCornerShape(14.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = accent.copy(alpha = 0.12f)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                )
-                Text(
-                    text = description,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f)
-                    )
-                )
-            }
         }
     }
 }
@@ -53768,12 +53594,6 @@ private fun StickySourceRail(
                 text = "便签参考",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
             )
-            Text(
-                text = "这里能看便签内容，也能把它收进文档页面。",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                )
-            )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(stickySources, key = NoteEntry::id) { note ->
                     StickySourceCard(
@@ -54046,33 +53866,39 @@ private fun noteCollectionViewOptions(): List<NoteCollectionViewOption> {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NoteCollectionViewTabs(
-    selectedView: NoteCollectionView,
-    onSelectView: (NoteCollectionView) -> Unit
+    selectedView: NoteCollectionView, onSelectView: (NoteCollectionView) -> Unit,
+    hasSources: Boolean, showSources: Boolean, onSources: () -> Unit,
+    expanded: Boolean, activeFilter: Boolean, onFilters: () -> Unit
 ) {
-    FlowusPanel(accent = notesAccentColor) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-        Text(
-            text = "视图",
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            noteCollectionViewOptions().forEach { option ->
-                FlowusChip(
-                    text = option.label,
-                    selected = selectedView == option.view,
-                    accent = option.accent,
-                    onClick = { onSelectView(option.view) }
-                )
+    val archive = knowledgeArchivePalette()
+    val opened = localizedUiText("已展开")
+    val closed = localizedUiText("已收起")
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        noteCollectionViewOptions().forEach { option ->
+            val selected = selectedView == option.view
+            Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+                .selectable(selected, role = androidx.compose.ui.semantics.Role.Tab) { onSelectView(option.view) }
+                .padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
+                Text(option.label, style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (selected) archive.action else archive.muted)
+                if (selected) Spacer(Modifier.align(Alignment.BottomCenter).size(width = 24.dp, height = 3.dp)
+                    .background(archive.action, RoundedCornerShape(2.dp)))
             }
         }
+        if (hasSources) {
+            androidx.compose.material3.TextButton(modifier = Modifier.heightIn(min = 48.dp).semantics {
+                stateDescription = if (showSources) opened else closed
+            }, contentPadding = PaddingValues(horizontal = 5.dp), onClick = onSources) {
+                Text(if (showSources) "便签 ▴" else "便签 ▾", color = if (showSources) archive.action else archive.muted)
+            }
+        }
+        androidx.compose.material3.TextButton(modifier = Modifier.heightIn(min = 48.dp).semantics {
+            stateDescription = if (expanded) opened else closed
+        }, contentPadding = PaddingValues(horizontal = 5.dp), onClick = onFilters) {
+            Text(if (expanded) "筛选 ▴" else "筛选 ▾",
+                color = if (activeFilter || expanded) archive.action else archive.muted)
         }
     }
 }
@@ -54445,6 +54271,63 @@ private fun NoteEmptyCard(
                     onClick = onAction
                 )
             }
+        }
+    }
+}
+
+// The document collection has its own paper treatment. Sticky-note
+// cards use the original shared overview below.
+@Composable
+private fun ArchivePageCard(
+    note: NoteEntry, folder: NoteFolder?, now: Long,
+    onOpen: () -> Unit, onTogglePinned: () -> Unit
+) {
+    val archive = knowledgeArchivePalette()
+    val tap = rememberHapticPerformer()
+    val concealed = note.encryption != null
+    val title = if (concealed) localizedUiText("已加密笔记") else note.displayTitle()
+    val preview = if (concealed) "" else note.previewBody()
+    val stats = if (concealed) null else note.checklistStats()
+    val images = if (concealed) 0 else note.attachmentCount(NoteAttachmentKind.IMAGE)
+    val pin = localizedUiText(if (note.pinned) "取消置顶" else "置顶")
+    val mark = if (note.isKnowledgeFolder()) ArchiveMark.FOLDER else ArchiveMark.PAGE
+    Column(Modifier.fillMaxWidth()
+        .clip(RoundedCornerShape(11.dp))
+        .background(archive.paper)
+        .drawWithCache {
+            val rule = 0.8.dp.toPx().coerceAtLeast(1f)
+            onDrawBehind {
+                drawLine(archive.edge, androidx.compose.ui.geometry.Offset(0f, size.height - rule),
+                    androidx.compose.ui.geometry.Offset(size.width, size.height - rule), rule * 2)
+            }
+        }
+        .clickable(role = androidx.compose.ui.semantics.Role.Button) { tap(); onOpen() }
+        .padding(start = 12.dp, end = 4.dp, top = 3.dp, bottom = 11.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            KnowledgeObjectGlyph(mark, Modifier.size(28.dp))
+            Spacer(Modifier.width(9.dp))
+            DocumentText(title, modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold, color = archive.ink)
+            androidx.compose.material3.IconButton(onClick = onTogglePinned, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Rounded.PushPin, contentDescription = pin,
+                    modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = if (note.pinned) 0f else 36f },
+                    tint = if (note.pinned) archive.ribbon else archive.muted.copy(alpha = 0.68f))
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(start = 37.dp, end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (preview.isNotBlank() && preview != title) {
+                DocumentText(preview, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium, color = archive.ink.copy(alpha = 0.86f))
+            }
+            if (images > 0) NoteThumbnailStrip(attachments = note.documentImageAttachments(3))
+            val time = noteUpdatedLabel(note, now)
+            val todo = if (stats != null) localizedUiText("待办") + " " + stats.completed + "/" + stats.total else null
+            val photo = if (images > 0) localizedUiText("图片") + " " + images else null
+            DocumentText(listOfNotNull(time, todo, photo, folder?.name).joinToString("  ·  "),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, color = archive.muted,
+                style = MaterialTheme.typography.labelSmall)
         }
     }
 }
