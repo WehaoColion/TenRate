@@ -318,11 +318,13 @@ private fun ArchiveSearch(query: String, trash: Boolean, onChange: (String) -> U
         value = query, onValueChange = { onChange(boundedPlainField(query, it, 64)) },
         singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = archive.muted) },
-        trailingIcon = if (query.isEmpty()) null else ({
-            androidx.compose.material3.IconButton(onClick = { onChange("") }) {
-                Icon(Icons.Rounded.Close, contentDescription = clear, tint = archive.muted)
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                androidx.compose.material3.IconButton(onClick = { onChange("") }) {
+                    Icon(Icons.Rounded.Close, contentDescription = clear, tint = archive.muted)
+                }
             }
-        }),
+        },
         placeholder = { Text(if (trash) "搜索文档回收站" else "搜索标题、正文或文档库",
             style = MaterialTheme.typography.bodyMedium, color = archive.muted) },
         colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(

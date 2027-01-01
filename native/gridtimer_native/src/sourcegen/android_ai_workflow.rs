@@ -589,7 +589,7 @@ fn render_legacy_sticky_source_fixes(source: &mut String) -> Result<(), String> 
     replace(
         source,
         "text = \"这里能看便签内容，也能把它收进文档页面。\",",
-        "text = \"共 ${stickySources.size} 条，横向滑动可查看全部；点按可看内容或收进文档页面。\",",
+        "text = \"共 ${stickySources.size} 条，横向滑动可查看全部。\",",
     )?;
     replace(
         source,

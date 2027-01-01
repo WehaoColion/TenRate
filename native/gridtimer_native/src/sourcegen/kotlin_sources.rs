@@ -53594,6 +53594,12 @@ private fun StickySourceRail(
                 text = "便签参考",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
             )
+            Text(
+                text = "这里能看便签内容，也能把它收进文档页面。",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                )
+            )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(stickySources, key = NoteEntry::id) { note ->
                     StickySourceCard(
@@ -53891,14 +53897,13 @@ private fun NoteCollectionViewTabs(
             androidx.compose.material3.TextButton(modifier = Modifier.heightIn(min = 48.dp).semantics {
                 stateDescription = if (showSources) opened else closed
             }, contentPadding = PaddingValues(horizontal = 5.dp), onClick = onSources) {
-                Text(if (showSources) "便签 ▴" else "便签 ▾", color = if (showSources) archive.action else archive.muted)
+                ArchiveDisclosure("便签", showSources, if (showSources) archive.action else archive.muted)
             }
         }
         androidx.compose.material3.TextButton(modifier = Modifier.heightIn(min = 48.dp).semantics {
             stateDescription = if (expanded) opened else closed
         }, contentPadding = PaddingValues(horizontal = 5.dp), onClick = onFilters) {
-            Text(if (expanded) "筛选 ▴" else "筛选 ▾",
-                color = if (activeFilter || expanded) archive.action else archive.muted)
+            ArchiveDisclosure("筛选", expanded, if (activeFilter || expanded) archive.action else archive.muted)
         }
     }
 }

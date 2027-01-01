@@ -999,6 +999,24 @@ private fun hierarchyItemCount(count: Int): String =
     if (count == 1) localizedUiText("1 个子项") else count.toString() + " " + localizedUiText("个子项")
 
 @Composable
+internal fun ArchiveDisclosure(label: String, expanded: Boolean, ink: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = ink, maxLines = 1)
+        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.size(9.dp).drawWithCache {
+            val base = if (expanded) size.height * 0.75f else size.height * 0.25f
+            val triangle = Path().apply {
+                moveTo(0f, base)
+                lineTo(size.width, base)
+                lineTo(size.width * 0.5f, size.height - base)
+                close()
+            }
+            onDrawBehind { drawPath(triangle, ink) }
+        })
+    }
+}
+
+@Composable
 private fun ArchiveGrip(available: Boolean) {
     val ink = knowledgeArchivePalette().muted.copy(alpha = if (available) 0.82f else 0.36f)
     Canvas(Modifier.size(20.dp)) {
@@ -2986,7 +3004,7 @@ private fun KnowledgeLegalExclusionAction(
                     colors = ButtonDefaults.textButtonColors(contentColor = archive.ink),
                     modifier = Modifier.heightIn(min = 48.dp).semantics {
                         contentDescription = settings
-                    }) { Text("$settings ▾", maxLines = 1, softWrap = false) }
+                    }) { ArchiveDisclosure(settings, menuOpen, archive.ink) }
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
