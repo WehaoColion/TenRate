@@ -1,3 +1,4 @@
+// 3.0.3.153 - 统一主题与常用操作，按用途重绘各模块。
 // 3.0.3.152 - 知识首页改用文档索引，便签参考按需展开。
 // 3.0.3.149 - 便签保留空标题、首行与连续空格，整理结果只写回发起请求的原稿。
 // v3.0.3.146 - Share the sticky list open action with its summary.
@@ -30391,6 +30392,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -30547,15 +30549,15 @@ internal fun FinanceDetailLedgerSection(
 
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(13.dp),
         containerColor = MaterialTheme.colorScheme.surface,
-        shadowElevation = 6.dp
+        shadowElevation = 1.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -30723,7 +30725,7 @@ private fun FinanceCommandCenter(
     val topAlerts = (warningAlerts + quietAlerts).take(2)
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(13.dp),
         containerColor = MaterialTheme.colorScheme.panel.copy(alpha = 0.98f),
         shadowElevation = 0.dp,
         borderColor = accent.copy(alpha = 0.14f)
@@ -30816,7 +30818,7 @@ private fun FinanceScorePuck(
     accent: Color
 ) {
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(10.dp),
         color = accent.copy(alpha = 0.10f),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.18f))
     ) {
@@ -30853,7 +30855,7 @@ private fun FinanceSignalTile(
     val stateColor = if (signal.warning) detailFinanceWarningColor else accent
     SmartisanCardSurface(
         accent = stateColor,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(10.dp),
         containerColor = MaterialTheme.colorScheme.panelSecondary,
         shadowElevation = 0.dp,
         borderColor = stateColor.copy(alpha = 0.12f),
@@ -30903,7 +30905,7 @@ private fun FinanceAlertLine(
     val stateColor = if (alert.severity == FinanceAlertSeverity.WARNING) detailFinanceWarningColor else accent
     SmartisanCardSurface(
         accent = stateColor,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(10.dp),
         containerColor = stateColor.copy(alpha = 0.08f),
         shadowElevation = 0.dp,
         borderColor = stateColor.copy(alpha = 0.14f)
@@ -31073,7 +31075,7 @@ private fun FinanceDailyLedgerPane(
             }
         }
 
-        FinanceEditorSectionCard(title = "\u5f53\u65e5\u652f\u51fa", accent = accent) {
+        FinanceEditorSectionCard(title = "\u5f53\u65e5\u652f\u51fa", accent = MaterialTheme.colorScheme.tertiary) {
             FinanceTemplateChips(
                 title = if (recentExpenseTemplates.isNotEmpty()) "常用支出" else "建议支出模板",
                 accent = accent,
@@ -31671,29 +31673,21 @@ private fun FinanceLedgerPeriodSelector(
     accent: Color,
     onPeriodSelected: (FinanceReportPeriod) -> Unit
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        listOf(
-            FinanceReportPeriod.DAY,
-            FinanceReportPeriod.MONTH,
-            FinanceReportPeriod.QUARTER,
-            FinanceReportPeriod.YEAR
-        ).forEach { period ->
-            FinanceLedgerChip(
-                label = when (period) {
-                    FinanceReportPeriod.DAY -> TITLE_DAY
-                    FinanceReportPeriod.MONTH -> TITLE_MONTH
-                    FinanceReportPeriod.QUARTER -> TITLE_QUARTER
-                    FinanceReportPeriod.YEAR -> TITLE_YEAR
-                },
-                selected = period == selectedPeriod,
-                accent = accent,
-                onClick = { onPeriodSelected(period) }
-            )
-        }
-    }
+    DeskSegments(
+        options = listOf(FinanceReportPeriod.DAY, FinanceReportPeriod.MONTH,
+            FinanceReportPeriod.QUARTER, FinanceReportPeriod.YEAR),
+        selected = selectedPeriod,
+        accent = accent,
+        label = { period ->
+            when (period) {
+                FinanceReportPeriod.DAY -> TITLE_DAY
+                FinanceReportPeriod.MONTH -> TITLE_MONTH
+                FinanceReportPeriod.QUARTER -> TITLE_QUARTER
+                FinanceReportPeriod.YEAR -> TITLE_YEAR
+            }
+        },
+        onSelect = onPeriodSelected
+    )
 }
 
 @Composable
@@ -31710,37 +31704,30 @@ private fun FinanceRecordNavigator(
     onForward: () -> Unit,
     onToday: () -> Unit
 ) {
-    SmartisanCardSurface(
-        accent = accent,
-        shape = RoundedCornerShape(24.dp),
-        containerColor = MaterialTheme.colorScheme.panelSecondary,
-        shadowElevation = 0.dp,
-        borderColor = accent.copy(alpha = 0.12f)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        color = accent,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FinanceIconAction(icon = Icons.Rounded.ChevronLeft, contentDescription = "上一周期", accent = accent, onClick = onBack)
-                    FinanceIconAction(icon = Icons.Rounded.Today, contentDescription = "回到当前周期", accent = accent, onClick = onToday)
-                    FinanceIconAction(icon = Icons.Rounded.ChevronRight, contentDescription = "下一周期", accent = accent, onClick = onForward)
+    var editing by remember { mutableStateOf(false) }
+    val accentInk = if (isValidValue) accent else MaterialTheme.colorScheme.error
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(Modifier.weight(1f).heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .clickable(onClickLabel = com.ofairyo.gridtimer.i18n.localizedUiText(editorLabel),
+                    role = androidx.compose.ui.semantics.Role.Button) { editing = !editing }
+                .padding(vertical = 3.dp), verticalArrangement = Arrangement.Center) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall)
+                    Icon(androidx.compose.material.icons.Icons.Rounded.Edit, contentDescription = null,
+                        modifier = Modifier.padding(start = 5.dp).size(14.dp), tint = accentInk)
                 }
+                Text(value.ifBlank { "—" }, color = accentInk, style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold)
             }
+            FinanceIconAction(icon = Icons.Rounded.ChevronLeft, contentDescription = "上一周期", accent = accent, onClick = onBack)
+            FinanceIconAction(icon = Icons.Rounded.Today, contentDescription = "回到当前周期", accent = accent, onClick = onToday)
+            FinanceIconAction(icon = Icons.Rounded.ChevronRight, contentDescription = "下一周期", accent = accent, onClick = onForward)
+        }
+        if (editing || !isValidValue) {
             SmartisanTextField(
                 value = value,
                 onValueChange = onValueChange,
@@ -31779,7 +31766,7 @@ private fun FinanceYearQuarterControl(
 ) {
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(13.dp),
         containerColor = MaterialTheme.colorScheme.panelSecondary,
         shadowElevation = 0.dp,
         borderColor = accent.copy(alpha = 0.12f)
@@ -31840,7 +31827,7 @@ private fun FinanceYearControl(
 ) {
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(13.dp),
         containerColor = MaterialTheme.colorScheme.panelSecondary,
         shadowElevation = 0.dp,
         borderColor = accent.copy(alpha = 0.12f)
@@ -31887,7 +31874,7 @@ private fun FinanceEditorSectionCard(
 ) {
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(13.dp),
         containerColor = MaterialTheme.colorScheme.panel.copy(alpha = 0.98f),
         shadowElevation = 0.dp,
         borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
@@ -31918,7 +31905,7 @@ private fun FinanceCategorySettingsCard(
     val targetOvercommit = profile.settings.targetOvercommit()
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(13.dp),
         containerColor = MaterialTheme.colorScheme.panel.copy(alpha = 0.98f),
         shadowElevation = 0.dp,
         borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
@@ -31955,7 +31942,7 @@ private fun FinanceCategorySettingsCard(
                 val config = profile.settings.configFor(bucket)
                 SmartisanCardSurface(
                     accent = accent,
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(10.dp),
                     containerColor = MaterialTheme.colorScheme.panelSecondary,
                     shadowElevation = 0.dp,
                     borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.10f)
@@ -32017,7 +32004,7 @@ private fun FinanceQuickActionCard(
 ) {
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(10.dp),
         containerColor = MaterialTheme.colorScheme.panelSecondary,
         shadowElevation = 0.dp,
         borderColor = accent.copy(alpha = 0.12f)
@@ -32048,7 +32035,7 @@ private fun FinanceEmptyState(
 ) {
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(10.dp),
         containerColor = MaterialTheme.colorScheme.panelSecondary,
         shadowElevation = 0.dp,
         borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.10f)
@@ -32385,38 +32372,39 @@ private fun FinanceRowShell(
     var deleteConfirmationVisible by remember { mutableStateOf(false) }
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(22.dp),
-        containerColor = MaterialTheme.colorScheme.panelSecondary,
+        shape = RoundedCornerShape(10.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
         shadowElevation = 0.dp,
         borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            content()
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FinanceIconAction(
-                    icon = Icons.Rounded.DeleteOutline,
-                    contentDescription = if (isNew) "取消新增" else "删除记录",
-                    accent = detailFinanceWarningColor,
-                    onClick = { if (isNew) onDelete() else deleteConfirmationVisible = true }
-                )
+                if (!isNew) {
+                    FinanceIconAction(icon = Icons.Rounded.DeleteOutline,
+                        contentDescription = "删除记录", accent = MaterialTheme.colorScheme.error,
+                        onClick = { deleteConfirmationVisible = true })
+                }
                 onCancel?.let { cancel ->
                     FinanceTextAction(label = "取消", accent = MaterialTheme.colorScheme.onSurface, onClick = cancel)
                 }
-                if (canSave) {
-                    onSave?.let { save ->
-                        FinanceTextAction(label = "保存", accent = accent, onClick = save)
-                    }
+                onSave?.let { save ->
+                    androidx.compose.material3.Button(onClick = save, enabled = canSave,
+                        shape = RoundedCornerShape(10.dp), modifier = Modifier.heightIn(min = 48.dp),
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = accent, contentColor = bestContrastingContentColor(accent))
+                    ) { Text("保存") }
                 }
             }
-            content()
         }
     }
     if (deleteConfirmationVisible) {
@@ -32445,49 +32433,12 @@ private fun FinanceMetricFlow(
     accent: Color,
     items: List<FinanceMetricItem>
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         items.forEach { item ->
-            SmartisanCardSurface(
-                accent = accent,
-                shape = RoundedCornerShape(20.dp),
-                containerColor = MaterialTheme.colorScheme.panelSecondary,
-                shadowElevation = 0.dp,
-                borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f),
-                modifier = Modifier.widthIn(min = 140.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = item.title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    )
-                    Text(
-                        text = item.value,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Text(
-                        text = item.caption,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f)
-                        )
-                    )
-                }
+            FinanceRuling(item.title, item.value, accent)
+            if (item.caption.isNotBlank()) {
+                Text(item.caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 7.dp))
             }
         }
     }
@@ -32502,7 +32453,7 @@ private fun FinanceBucketBreakdown(
 ) {
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(13.dp),
         containerColor = MaterialTheme.colorScheme.panel.copy(alpha = 0.98f),
         shadowElevation = 0.dp,
         borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
@@ -32547,7 +32498,7 @@ private fun FinanceBucketBreakdown(
                     val targetShare = settings.configFor(bucket).targetShareOfIncome
                     SmartisanCardSurface(
                         accent = accent,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(10.dp),
                         containerColor = MaterialTheme.colorScheme.panelSecondary,
                         shadowElevation = 0.dp,
                         borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.10f),
@@ -32620,7 +32571,7 @@ private fun FinanceBudgetTrackBoard(
 
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(13.dp),
         containerColor = MaterialTheme.colorScheme.panel.copy(alpha = 0.98f),
         shadowElevation = 0.dp,
         borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
@@ -32662,7 +32613,7 @@ private fun FinanceBudgetTrackTile(
     val stateColor = if (track.healthy) accent else detailFinanceWarningColor
     SmartisanCardSurface(
         accent = stateColor,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(10.dp),
         containerColor = MaterialTheme.colorScheme.panelSecondary,
         shadowElevation = 0.dp,
         borderColor = stateColor.copy(alpha = 0.14f),
@@ -32735,7 +32686,7 @@ private fun FinanceInsightBanner(
 ) {
     SmartisanCardSurface(
         accent = accent,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(13.dp),
         containerColor = accent.copy(alpha = 0.08f),
         shadowElevation = 0.dp,
         borderColor = accent.copy(alpha = 0.16f)
@@ -32801,7 +32752,7 @@ private fun FinanceTextAction(
     )
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(10.dp),
         color = accent.copy(alpha = 0.10f),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.16f)),
         modifier = Modifier
@@ -32813,7 +32764,7 @@ private fun FinanceTextAction(
     ) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -32896,63 +32847,7 @@ private fun FinanceLedgerChip(
     accent: Color,
     onClick: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val tapHaptic = rememberHapticPerformer()
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.98f else 1f,
-        animationSpec = tween(150),
-        label = "financeLedgerChipScale"
-    )
-    val containerColor by animateColorAsState(
-        targetValue = if (selected) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
-        animationSpec = tween(180),
-        label = "financeLedgerChipColor"
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (selected) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-        animationSpec = tween(180),
-        label = "financeLedgerChipText"
-    )
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = containerColor,
-        border = BorderStroke(
-            if (selected) 1.2.dp else 1.dp,
-            if (selected) accent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
-        ),
-        modifier = Modifier.graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
-    ) {
-        Box(
-            modifier = Modifier
-                .defaultMinSize(minWidth = 56.dp, minHeight = 44.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = {
-                        tapHaptic()
-                        onClick()
-                    }
-                )
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    color = contentColor,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                )
-            )
-        }
-    }
+    ChoicePill(text = label, selected = selected, accent = accent, onClick = onClick)
 }
 
 private fun buildFinanceCommandCenterState(
@@ -33918,6 +33813,9 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -33952,6 +33850,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
@@ -34212,7 +34111,17 @@ private val timerTileReorderTween = tween<IntOffset>(durationMillis = 96)
 private val timerTileDragSpring = spring<Float>(dampingRatio = 0.80f, stiffness = 520f)
 private const val timerTileAutoScrollFrameMillis = 16L
 private const val timerTileDropTargetHoldMillis = 80L
-private val homeDockReservedSpace = 176.dp
+private val dockKeyHeight: Dp
+    @Composable get() = with(LocalDensity.current) {
+        // Both lines of a translated or enlarged caption remain inside the key.
+        (14.sp.toDp() * 2 + 36.dp).coerceAtLeast(62.dp)
+    }
+private val homeDockReservedSpace: Dp
+    @Composable get() {
+        val density = LocalDensity.current
+        val systemBottom = WindowInsets.navigationBars.getBottom(density)
+        return dockKeyHeight + 42.dp + with(density) { systemBottom.toDp() }
+    }
 private val financeAccentColor: Color
     @Composable get() = accentFor("teal")
 private val financeWarningColor: Color
@@ -34744,7 +34653,7 @@ fun GridTimerRoot(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .zIndex(20f)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
                     .navigationBarsPadding(),
                 visible = !detailOverlayVisible &&
                     quickActionSlotId == null &&
@@ -34845,6 +34754,8 @@ fun GridTimerRoot(
             quickActionSlot?.let { slot ->
                 SlotCommandSheet(
                     slot = slot,
+                    displayIndex = appData.orderedSlots().indexOfFirst { it.id == slot.id }
+                        .takeIf { it >= 0 }?.plus(1) ?: slot.id,
                     category = uiIndex.categoryFor(slot.categoryId),
                     sessionCount = uiIndex.history[slot.id].count,
                     archivedCount = uiIndex.history[slot.id].archived,
@@ -35652,7 +35563,8 @@ private fun TimerHomeScreen(
     val history = uiIndex.history
     val configuration = LocalConfiguration.current
     val tileMinWidth = when {
-        configuration.screenWidthDp < 420 -> 156.dp
+        LocalDensity.current.fontScale > 1.45f -> 216.dp
+        configuration.screenWidthDp < 420 -> 142.dp
         configuration.screenWidthDp < 840 -> 168.dp
         else -> 184.dp
     }
@@ -35903,13 +35815,13 @@ private fun TimerHomeScreen(
             state = gridState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 16.dp,
+                start = 12.dp,
                 top = topDockPadding,
-                end = 16.dp,
+                end = 12.dp,
                 bottom = bottomDockPadding
             ),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item(contentType = "timer-header", span = { GridItemSpan(maxLineSpan) }) {
                 HeaderBlock(
@@ -35924,6 +35836,7 @@ private fun TimerHomeScreen(
                     now = summaryNow,
                     focusSuggestion = focusSuggestion,
                     focusSlot = focusSlot,
+                    orderedSlots = orderedSlots,
                     focusCategory = focusCategory,
                     busiestTodaySlot = busiestTodaySlot,
                     busiestTodayDuration = busiestTodayDuration,
@@ -36054,10 +35967,10 @@ private fun HomeNavigationDock(
     val boardAccent = accentFor("red")
     val historyAccent = MaterialTheme.colorScheme.secondary
     val notesAccent = notesAccentColor
-    val notebookAccent = notebookAccentColor
-    val financeAccent = financeAccentColor
-    val myAccent = if (syncSession.loggedIn) accentFor("green") else accentFor("my")
-    val compactLayout = LocalConfiguration.current.screenWidthDp < 380
+    val notebookAccent = MaterialTheme.colorScheme.secondary
+    val financeAccent = MaterialTheme.colorScheme.tertiary
+    val myAccent = if (syncSession.loggedIn) MaterialTheme.colorScheme.primary else accentFor("my")
+    val keyHeight = dockKeyHeight
     val dockStrings = rememberHomeDockStrings()
     val selectedAccent by animateColorAsState(
         targetValue = when (selectedDestination) {
@@ -36082,151 +35995,110 @@ private fun HomeNavigationDock(
         shadowElevation = 20.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.glassStroke)
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.topHighlight,
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
-            Box(
+        Column(
+            modifier = Modifier.fillMaxWidth().machinedFace(depth = 1.dp).padding(horizontal = 8.dp, vertical = 6.dp)
+        ) {
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(1.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.topHighlight,
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .height(keyHeight)
             ) {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(64.dp)
-                ) {
-                    val segmentGap = if (compactLayout) 4.dp else 6.dp
-                    val segmentWidth = (maxWidth - segmentGap * 4) / 5
-                    val indicatorOffset by animateDpAsState(
-                        targetValue = when (selectedDestination) {
-                            HomeNavigationDestination.BOARD -> 0.dp
-                            HomeNavigationDestination.NOTES -> segmentWidth + segmentGap
-                            HomeNavigationDestination.NOTEBOOK -> segmentWidth * 2 + segmentGap * 2
-                            HomeNavigationDestination.HISTORY -> 0.dp
-                            HomeNavigationDestination.FINANCE -> segmentWidth * 3 + segmentGap * 3
-                            HomeNavigationDestination.MY -> segmentWidth * 4 + segmentGap * 4
-                        },
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 520f),
-                        label = "dock-indicator-offset"
-                    )
-                    val indicatorLift by animateDpAsState(
-                        targetValue = when (selectedDestination) {
-                            HomeNavigationDestination.BOARD -> 4.dp
-                            HomeNavigationDestination.NOTES -> 5.dp
-                            HomeNavigationDestination.NOTEBOOK -> 4.dp
-                            HomeNavigationDestination.HISTORY,
-                            HomeNavigationDestination.FINANCE,
-                            HomeNavigationDestination.MY -> 3.dp
-                        },
-                        animationSpec = componentShadowSpring,
-                        label = "dock-indicator-lift"
-                    )
+                val segmentGap = if (maxWidth < 320.dp) 1.dp else 4.dp
+                val segmentWidth = ((maxWidth - segmentGap * 4) / 5).coerceAtLeast(0.dp)
+                val indicatorOffset by animateDpAsState(
+                    targetValue = when (selectedDestination) {
+                        HomeNavigationDestination.BOARD -> 0.dp
+                        HomeNavigationDestination.NOTES -> segmentWidth + segmentGap
+                        HomeNavigationDestination.NOTEBOOK -> segmentWidth * 2 + segmentGap * 2
+                        HomeNavigationDestination.HISTORY -> 0.dp
+                        HomeNavigationDestination.FINANCE -> segmentWidth * 3 + segmentGap * 3
+                        HomeNavigationDestination.MY -> segmentWidth * 4 + segmentGap * 4
+                    },
+                    animationSpec = spring(dampingRatio = 1f, stiffness = 740f),
+                    label = "dock-indicator-offset"
+                )
+                val indicatorLift = 0.dp
 
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        Surface(
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Surface(
+                        modifier = Modifier
+                            .offset { IntOffset(indicatorOffset.roundToPx(), 0) }
+                            .width(segmentWidth)
+                            .height(keyHeight)
+                            .clip(RoundedCornerShape(20.dp)),
+                        shape = RoundedCornerShape(20.dp),
+                        color = selectedIndicatorColor,
+                        shadowElevation = indicatorLift,
+                        border = BorderStroke(1.dp, selectedAccent.copy(alpha = 0.20f))
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .offset(x = indicatorOffset)
-                                .width(segmentWidth)
-                                .height(64.dp)
-                                .clip(RoundedCornerShape(24.dp)),
-                            shape = RoundedCornerShape(24.dp),
-                            color = selectedIndicatorColor,
-                            shadowElevation = indicatorLift,
-                            border = BorderStroke(1.dp, selectedAccent.copy(alpha = 0.20f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(24.dp))
-                            )
-                        }
+                                .fillMaxSize()
+                                .insetFace()
+                        )
+                    }
 
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.spacedBy(segmentGap)
-                        ) {
-                            DockNavigationButton(
-                                label = dockStrings.boardLabel,
-                                icon = Icons.Rounded.PlayArrow,
-                                accent = boardAccent,
-                                selected = selectedDestination == HomeNavigationDestination.BOARD,
-                                livePulse = runningPulse,
-                                testTag = "home_nav_board",
-                                modifier = Modifier
-                                     .weight(1f)
-                                     .height(64.dp),
-                                onClick = onSelectBoard
-                            )
-                            DockNavigationButton(
-                                label = dockStrings.notesLabel,
-                                icon = Icons.Rounded.EditNote,
-                                accent = notesAccent,
-                                selected = selectedDestination == HomeNavigationDestination.NOTES,
-                                testTag = "home_nav_notes",
-                                modifier = Modifier
-                                     .weight(1f)
-                                     .height(64.dp),
-                                onClick = onSelectNote
-                            )
-                            DockNavigationButton(
-                                label = dockStrings.notebookLabel,
-                                icon = Icons.AutoMirrored.Rounded.Article,
-                                accent = notebookAccent,
-                                selected = selectedDestination == HomeNavigationDestination.NOTEBOOK,
-                                testTag = "home_nav_notebook",
-                                modifier = Modifier
-                                     .weight(1f)
-                                     .height(64.dp),
-                                onClick = onSelectNotebook
-                            )
-                            DockNavigationButton(
-                                label = dockStrings.financeLabel,
-                                icon = Icons.Rounded.AccountBalanceWallet,
-                                accent = financeAccent,
-                                selected = selectedDestination == HomeNavigationDestination.FINANCE,
-                                testTag = "home_nav_finance",
-                                modifier = Modifier
-                                     .weight(1f)
-                                     .height(64.dp),
-                                onClick = onSelectFinance
-                            )
-                            DockNavigationButton(
-                                label = dockStrings.myLabel,
-                                icon = Icons.Rounded.Person,
-                                accent = myAccent,
-                                selected = selectedDestination == HomeNavigationDestination.MY,
-                                testTag = "home_nav_my",
-                                modifier = Modifier
-                                     .weight(1f)
-                                     .height(64.dp),
-                                onClick = onSelectMy
-                            )
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxSize().selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(segmentGap)
+                    ) {
+                        DockNavigationButton(
+                            label = dockStrings.boardLabel,
+                            objectMark = DeskMark.WATCH,
+                            accent = boardAccent,
+                            selected = selectedDestination == HomeNavigationDestination.BOARD,
+                            running = activeCount > 0,
+                            livePulse = runningPulse,
+                            testTag = "home_nav_board",
+                            modifier = Modifier
+                                 .weight(1f)
+                                 .height(keyHeight),
+                            onClick = onSelectBoard
+                        )
+                        DockNavigationButton(
+                            label = dockStrings.notesLabel,
+                            objectMark = DeskMark.PAD,
+                            accent = notesAccent,
+                            selected = selectedDestination == HomeNavigationDestination.NOTES,
+                            testTag = "home_nav_notes",
+                            modifier = Modifier
+                                 .weight(1f)
+                                 .height(keyHeight),
+                            onClick = onSelectNote
+                        )
+                        DockNavigationButton(
+                            label = dockStrings.notebookLabel,
+                            objectMark = DeskMark.BOOK,
+                            accent = notebookAccent,
+                            selected = selectedDestination == HomeNavigationDestination.NOTEBOOK,
+                            testTag = "home_nav_notebook",
+                            modifier = Modifier
+                                 .weight(1f)
+                                 .height(keyHeight),
+                            onClick = onSelectNotebook
+                        )
+                        DockNavigationButton(
+                            label = dockStrings.financeLabel,
+                            objectMark = DeskMark.WALLET,
+                            accent = financeAccent,
+                            selected = selectedDestination == HomeNavigationDestination.FINANCE,
+                            testTag = "home_nav_finance",
+                            modifier = Modifier
+                                 .weight(1f)
+                                 .height(keyHeight),
+                            onClick = onSelectFinance
+                        )
+                        DockNavigationButton(
+                            label = dockStrings.myLabel,
+                            objectMark = DeskMark.BADGE,
+                            accent = myAccent,
+                            selected = selectedDestination == HomeNavigationDestination.MY,
+                            testTag = "home_nav_my",
+                            modifier = Modifier
+                                 .weight(1f)
+                                 .height(keyHeight),
+                            onClick = onSelectMy
+                        )
                     }
                 }
             }
@@ -36403,103 +36275,63 @@ private fun DockThemeButton(
 @Composable
 private fun DockNavigationButton(
     label: String,
-    icon: ImageVector,
+    objectMark: DeskMark,
     accent: Color,
     selected: Boolean,
     testTag: String,
     modifier: Modifier = Modifier,
-    livePulse: Float = 0f,
+    running: Boolean = false,
+    livePulse: State<Float>? = null,
     onClick: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val tapHaptic = rememberHapticPerformer()
-    val contentColor by animateColorAsState(
-        targetValue = if (selected) {
-            accent
-        } else {
-            MaterialTheme.colorScheme.onSurface.copy(alpha = if (pressed) 0.88f else 0.72f)
-        },
-        animationSpec = tween(160),
-        label = "dock-nav-content"
+    val touch = remember { MutableInteractionSource() }
+    val down by touch.collectIsPressedAsState()
+    val tap = rememberHapticPerformer()
+    val colors = MaterialTheme.colorScheme
+    val keySink by animateDpAsState(
+        if (down) 2.dp else if (selected) 0.75.dp else 0.dp,
+        componentShadowSpring, label = "dock-key-travel"
     )
-    val iconColor by animateColorAsState(
-        targetValue = if (selected) {
-            accent
-        } else {
-            accent.copy(alpha = 0.88f)
-        },
-        animationSpec = tween(160),
-        label = "dock-nav-icon"
-    )
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.988f else 1f,
-        animationSpec = componentPressSpring,
-        label = "dock-nav-scale"
-    )
-    val pressLift by animateFloatAsState(
-        targetValue = if (pressed) 1.5f else 0f,
-        animationSpec = componentPressSpring,
-        label = "dock-nav-lift"
-    )
-
-    Box(
-        modifier = modifier
-            .testTag(testTag)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-                translationY = pressLift
-            }
+    Column(
+        modifier = modifier.testTag(testTag)
             .clip(RoundedCornerShape(20.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    tapHaptic()
-                    onClick()
-                }
-            )
-            .padding(horizontal = 4.dp, vertical = 5.dp)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                modifier = Modifier.size(28.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (livePulse > 0f && testTag == "home_nav_board") {
-                    Box(
-                        modifier = Modifier
-                            .size((12.5f + livePulse * 5f).dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = if (selected) 0.24f else 0.16f + livePulse * 0.10f))
-                    )
-                }
-                BalancedIcon(
-                    imageVector = icon,
-                    tint = iconColor,
-                    size = 25.dp
-                )
+            .selectable(selected = selected, interactionSource = touch, indication = null, role = Role.Tab) {
+                tap()
+                onClick()
             }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = label,
-                modifier = Modifier.fillMaxWidth(),
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    color = contentColor,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                    lineHeight = 14.sp
-                )
-            )
+            .offset { IntOffset(0, keySink.roundToPx()) }
+            .padding(horizontal = 1.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(Modifier.size(30.dp)) {
+            DeskObject(objectMark, Modifier.fillMaxSize())
+            if (running) {
+                // The watch keeps a steady pilot light when the notebook is open.
+                Spacer(Modifier.align(Alignment.TopEnd).size(8.dp).drawBehind {
+                    val intensity = livePulse?.value ?: 0.5f
+                    drawCircle(colors.panel)
+                    drawCircle(accent, radius = size.width * (0.32f + intensity * 0.10f))
+                    drawCircle(Color.White.copy(alpha = 0.8f), radius = 0.7.dp.toPx(),
+                        center = center - Offset(0.8.dp.toPx(), 0.8.dp.toPx()))
+                })
+            }
         }
+        Spacer(Modifier.height(1.dp))
+        Text(
+            text = label, modifier = Modifier.fillMaxWidth(),
+            maxLines = 2, softWrap = true, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.labelSmall.copy(
+                color = if (selected || down) colors.onSurface else colors.onSurfaceVariant,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontSize = when {
+                    label.length > 10 -> 10.sp
+                    label.length > 6 -> 11.sp
+                    else -> 12.sp
+                },
+                lineHeight = 14.sp
+            )
+        )
     }
 }
 
@@ -36517,6 +36349,7 @@ private fun HeaderBlock(
     now: Long,
     focusSuggestion: HomeFocusSuggestion,
     focusSlot: TimerSlot?,
+    orderedSlots: List<TimerSlot>,
     focusCategory: Category?,
     busiestTodaySlot: TimerSlot?,
     busiestTodayDuration: Long,
@@ -36551,9 +36384,10 @@ private fun HeaderBlock(
                 now = now,
                 neutralAccent = neutralAccent,
                 thirdBadgeLabel = "归档状态",
-                description = "${headerFormatter.format(Instant.now())}  把下一步做得足够明确。先选一个格子，稳稳继续，让九宫格替你托住今天的节奏。",
+                description = "${headerFormatter.format(Instant.now())}",
                 focusSuggestion = focusSuggestion,
                 focusSlot = focusSlot,
+                orderedSlots = orderedSlots,
                 focusCategory = focusCategory,
                 busiestTodaySlot = busiestTodaySlot,
                 busiestTodayDuration = busiestTodayDuration,
@@ -36576,29 +36410,15 @@ private fun HeaderCardFrame(
     compactLayout: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val cardPadding = if (compactLayout) 20.dp else 24.dp
-    val sectionSpacing = if (compactLayout) 20.dp else 24.dp
+    val cardPadding = if (compactLayout) 12.dp else 16.dp
+    val sectionSpacing = if (compactLayout) 8.dp else 10.dp
     Surface(
         modifier = modifier,
         color = MaterialTheme.colorScheme.panel,
-        shape = RoundedCornerShape(32.dp),
+        shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.glassStroke)
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.topHighlight,
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
+        Box(modifier = Modifier.fillMaxWidth().machinedFace()) {
             Column(
                 modifier = Modifier
                     .animateContentSize(animationSpec = headerResizeSpring)
@@ -36627,6 +36447,7 @@ private fun ColumnScope.HeaderPanelContent(
     description: String,
     focusSuggestion: HomeFocusSuggestion,
     focusSlot: TimerSlot?,
+    orderedSlots: List<TimerSlot>,
     focusCategory: Category?,
     busiestTodaySlot: TimerSlot?,
     busiestTodayDuration: Long,
@@ -36639,6 +36460,13 @@ private fun ColumnScope.HeaderPanelContent(
     onFocusPrimaryAction: () -> Unit,
     onOpenFocus: () -> Unit
 ) {
+    // Only text gets the visual position. Timing, mode switches and actions keep the stable slot id.
+    fun displaySlot(slot: TimerSlot): TimerSlot {
+        val index = orderedSlots.indexOfFirst { it.id == slot.id }
+        return if (index < 0 || index + 1 == slot.id) slot else slot.copy(id = index + 1)
+    }
+    val shownFocus = focusSlot?.let(::displaySlot)
+    val shownBusiest = busiestTodaySlot?.let(::displaySlot)
     val rhythmNarrative = buildHomeRhythmNarrative(
         activeCount = activeCount,
         todaySessionCount = todaySessionCount,
@@ -36646,8 +36474,8 @@ private fun ColumnScope.HeaderPanelContent(
         latestSession = latestSession,
         peakSession = peakSession,
         focusSuggestion = focusSuggestion,
-        focusSlot = focusSlot,
-        busiestTodaySlot = busiestTodaySlot,
+        focusSlot = shownFocus,
+        busiestTodaySlot = shownBusiest,
         busiestTodayDuration = busiestTodayDuration,
         now = now
     )
@@ -36679,18 +36507,7 @@ private fun ColumnScope.HeaderPanelContent(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(if (compactLayout) 12.dp else 16.dp)) {
-        Text(
-            text = "建议动作",
-            style = (if (compactLayout) {
-                MaterialTheme.typography.titleLarge
-            } else {
-                MaterialTheme.typography.headlineSmall
-            }).copy(
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.1.sp
-            )
-        )
-        Text(
+        if (focusSlot == null) Text(
             text = heroDescription,
             maxLines = if (compactLayout) 2 else Int.MAX_VALUE,
             overflow = if (compactLayout) TextOverflow.Ellipsis else TextOverflow.Clip,
@@ -36706,38 +36523,42 @@ private fun ColumnScope.HeaderPanelContent(
             clock = clock,
             suggestion = focusSuggestion,
             slot = focusSlot,
+            displayIndex = shownFocus?.id ?: focusSlot.id,
             category = focusCategory,
             now = now,
             compactLayout = compactLayout,
+            showHint = overviewExpanded,
             onPrimaryAction = onFocusPrimaryAction,
             onOpenDetail = onOpenFocus
         )
     }
 
     if (compactLayout) {
-        FlowRow(
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            MiniChromeBadge(
-                label = "进行中 ${activeCount.toString().padStart(2, '0')}",
-                accent = MaterialTheme.colorScheme.primary
-            )
-            MiniChromeBadge(
-                label = "今日 ${formatCompactDuration(todayTotal)}",
-                accent = MaterialTheme.colorScheme.secondary
-            )
-            MiniChromeBadge(
-                label = "归档 ${archivedTaskCount.toString().padStart(2, '0')}",
-                accent = neutralAccent
-            )
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                MiniChromeBadge(
+                    label = "进行中 ${activeCount.toString().padStart(2, '0')}",
+                    accent = MaterialTheme.colorScheme.secondary
+                )
+                MiniChromeBadge(
+                    label = "归档 ${archivedTaskCount.toString().padStart(2, '0')}",
+                    accent = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            androidx.compose.material3.TextButton(onClick = onToggleOverview) {
+                Text(if (overviewExpanded) "收起概览" else "展开概览", style = MaterialTheme.typography.labelLarge)
+                Icon(if (overviewExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null, modifier = Modifier.size(18.dp))
+            }
         }
-        ChoicePill(
-            text = if (overviewExpanded) "收起概览" else "展开概览",
-            selected = overviewExpanded,
-            accent = MaterialTheme.colorScheme.secondary,
-            onClick = onToggleOverview
-        )
     }
 
     AnimatedVisibility(
@@ -36762,8 +36583,8 @@ private fun ColumnScope.HeaderPanelContent(
             )
 
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.panelSecondary,
+                shape = RoundedCornerShape(13.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
             ) {
                 Column(
@@ -36801,7 +36622,7 @@ private fun ColumnScope.HeaderPanelContent(
                                 accent = MaterialTheme.colorScheme.secondary
                             )
                         }
-                        busiestTodaySlot?.let {
+                        shownBusiest?.let {
                             MiniChromeBadge(
                                 label = busiestSlotBadgeLabel(it.id, busiestTodayDuration),
                                 accent = MaterialTheme.colorScheme.primary
@@ -36898,15 +36719,17 @@ private fun FocusCommandDeck(
     clock: State<Long>,
     suggestion: HomeFocusSuggestion,
     slot: TimerSlot,
+    displayIndex: Int,
     category: Category?,
     now: Long,
     compactLayout: Boolean = false,
+    showHint: Boolean,
     onPrimaryAction: () -> Unit,
     onOpenDetail: () -> Unit
 ) {
     val accent = accentFor(category?.accentSeed)
     val elapsed = slot.currentElapsed(now)
-    val slotIdLabel = slot.id.toString().padStart(2, '0')
+    val slotIdLabel = displayIndex.toString().padStart(2, '0')
     val primaryLabel = when (suggestion.kind) {
         HomeFocusKind.RUNNING -> "继续计时"
         HomeFocusKind.RESUME -> "继续任务"
@@ -36917,10 +36740,10 @@ private fun FocusCommandDeck(
         HomeFocusKind.RESUME -> "继续"
         HomeFocusKind.START_FRESH -> "新开始"
     }
-    val guidance = when (suggestion.kind) {
+    val guidance = if (!showHint) "" else when (suggestion.kind) {
         HomeFocusKind.RUNNING -> NativeOptimizerBridge.homeFocusGuidance(
             focusKind = suggestion.kind,
-            slotId = slot.id,
+            slotId = displayIndex,
             elapsedMillis = elapsed,
             hasTitle = slot.title.isNotBlank(),
             hasNote = slot.note.isNotBlank()
@@ -36928,7 +36751,7 @@ private fun FocusCommandDeck(
         HomeFocusKind.RESUME -> when {
             else -> NativeOptimizerBridge.homeFocusGuidance(
                 focusKind = suggestion.kind,
-                slotId = slot.id,
+                slotId = displayIndex,
                 elapsedMillis = elapsed,
                 hasTitle = slot.title.isNotBlank(),
                 hasNote = slot.note.isNotBlank()
@@ -36941,7 +36764,7 @@ private fun FocusCommandDeck(
         }
         HomeFocusKind.START_FRESH -> NativeOptimizerBridge.homeFocusGuidance(
             focusKind = suggestion.kind,
-            slotId = slot.id,
+            slotId = displayIndex,
             elapsedMillis = elapsed,
             hasTitle = slot.title.isNotBlank(),
             hasNote = slot.note.isNotBlank()
@@ -36951,10 +36774,10 @@ private fun FocusCommandDeck(
     val contentSpacing = if (compactLayout) 14.dp else 16.dp
 
     Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.panelSecondary,
+        shape = RoundedCornerShape(13.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.18f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
             modifier = Modifier
@@ -36962,36 +36785,35 @@ private fun FocusCommandDeck(
                 .padding(contentPadding),
             verticalArrangement = Arrangement.spacedBy(contentSpacing)
         ) {
+            Text(
+                text = TimerRepository.slotDisplayTitle(slot),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = eyebrow,
+                        text = "$slotIdLabel  ·  $eyebrow",
                         style = MaterialTheme.typography.labelLarge.copy(
-                            color = accent,
-                            fontWeight = FontWeight.SemiBold
+                            color = accent, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"
                         )
                     )
                     Text(
-                        text = TimerRepository.slotDisplayTitle(slot),
-                        style = (if (compactLayout) {
-                            MaterialTheme.typography.titleMedium
-                        } else {
-                            MaterialTheme.typography.titleLarge
-                        }).copy(fontWeight = FontWeight.Bold)
+                        text = category?.name ?: "未分类",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 SlotBadge(id = slot.id)
             }
 
-            Text(
+            FocusElapsedBadge(rememberElapsed(slot, clock), suggestion.kind == HomeFocusKind.RUNNING)
+            if (showHint) Text(
                 text = guidance,
                 maxLines = if (compactLayout) 3 else Int.MAX_VALUE,
                 overflow = if (compactLayout) TextOverflow.Ellipsis else TextOverflow.Clip,
@@ -36999,22 +36821,6 @@ private fun FocusCommandDeck(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f)
                 )
             )
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CategoryPill(label = category?.name ?: "未分类", accent = accent)
-                MiniChromeBadge(
-                    label = when (suggestion.kind) {
-                        HomeFocusKind.RUNNING -> "正在计时"
-                        HomeFocusKind.RESUME -> "继续提示"
-                        HomeFocusKind.START_FRESH -> "开始提示"
-                    },
-                    accent = if (suggestion.kind == HomeFocusKind.RUNNING) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
-                )
-                FocusElapsedBadge(rememberElapsed(slot, clock), accent)
-            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -37027,7 +36833,8 @@ private fun FocusCommandDeck(
                     } else {
                         Icons.Rounded.PlayArrow
                     },
-                    accent = accent,
+                    accent = if (suggestion.kind == HomeFocusKind.RUNNING) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.secondary,
                     filled = true,
                     modifier = Modifier.weight(1.1f),
                     onClick = onPrimaryAction
@@ -37035,7 +36842,7 @@ private fun FocusCommandDeck(
                 PhysicalButton(
                     label = "打开详情",
                     icon = Icons.Rounded.EditNote,
-                    accent = accent,
+                    accent = MaterialTheme.colorScheme.onSurface,
                     filled = false,
                     modifier = Modifier.weight(0.9f),
                     onClick = onOpenDetail
@@ -37046,17 +36853,31 @@ private fun FocusCommandDeck(
 }
 
 @Composable
-private fun FocusElapsedBadge(elapsed: State<Long>, accent: Color) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = accent.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.15f))
+private fun FocusElapsedBadge(elapsed: State<Long>, running: Boolean) {
+    val oled = LocalOledTheme.current
+    val lens = if (oled) Color.Black else Color(0xFF1B302D)
+    val type = if (running) Color(0xFFFFDE95) else Color(0xFFE1EAE0)
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(lens)
+            .insetFace()
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        TimerReadout(
-            elapsed, compact = false,
-            style = MaterialTheme.typography.labelMedium.copy(color = accent, fontWeight = FontWeight.Medium),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        TimerDial(
+            accent = if (running) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            elapsedMillis = elapsed, isRunning = running, modifier = Modifier.size(56.dp)
         )
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            TimerReadout(
+                elapsed, compact = false,
+                style = MaterialTheme.typography.displaySmall.copy(
+                    fontWeight = FontWeight.SemiBold, fontSize = 35.sp, lineHeight = 41.sp, color = type
+                )
+            )
+        }
     }
 }
 
@@ -37691,10 +37512,10 @@ private fun HeaderMetricDivider() {
 internal fun SmartisanCardSurface(
     modifier: Modifier = Modifier,
     accent: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
-    shape: RoundedCornerShape = RoundedCornerShape(24.dp),
+    shape: RoundedCornerShape = RoundedCornerShape(14.dp),
     containerColor: Color = MaterialTheme.colorScheme.panel,
-    shadowElevation: Dp = 6.dp,
-    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f),
+    shadowElevation: Dp = 1.dp,
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
     content: @Composable () -> Unit
 ) {
     Surface(
@@ -37702,47 +37523,10 @@ internal fun SmartisanCardSurface(
         shape = shape,
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = shadowElevation,
+        shadowElevation = shadowElevation.coerceIn(0.dp, 2.dp),
         border = BorderStroke(1.dp, borderColor)
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                accent.copy(alpha = 0.035f)
-                            )
-                        )
-                    )
-            )
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(accent.copy(alpha = 0.055f), Color.Transparent),
-                            center = Offset(72f, 16f),
-                            radius = 260f
-                        )
-                    )
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.topHighlight,
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
+        Box(modifier = Modifier.fillMaxWidth().paperEdge(accent)) {
             content()
         }
     }
@@ -37833,7 +37617,8 @@ private fun opticalIconScale(imageVector: ImageVector): Float {
 private fun TextStyle.instrumentStyle(): TextStyle {
     return copy(
         fontFamily = FontFamily.Monospace,
-        letterSpacing = 0.6.sp
+        fontFeatureSettings = "tnum",
+        letterSpacing = 0.sp
     )
 }
 
@@ -37862,37 +37647,12 @@ private fun SummaryCard(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 8.dp,
+        shadowElevation = 1.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(accent.copy(alpha = 0.10f), Color.Transparent),
-                            center = Offset(60f, 20f),
-                            radius = 220f
-                        )
-                    )
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.topHighlight,
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
+        Box(modifier = Modifier.fillMaxWidth().paperEdge(accent)) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -37984,7 +37744,7 @@ private fun TimerTile(
     val signalAccent = when {
         isRunning -> categoryAccent
         todayDuration > 0L || canArchive -> MaterialTheme.colorScheme.secondary
-        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val todayStatsLabel = remember(todayDuration, todayTotalDuration) {
         timerTileTodayStatsLabel(
@@ -38007,7 +37767,7 @@ private fun TimerTile(
             minLines = 2, maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodySmall.copy(
-                color = signalAccent.copy(alpha = if (isRunning) 0.90f else 0.74f),
+                color = if (isRunning) signalAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 20.sp
             )
         )
@@ -38027,9 +37787,9 @@ private fun TimerTile(
     }
     val borderColor by animateColorAsState(
         targetValue = if (isRunning) {
-            categoryAccent.copy(alpha = 0.30f)
+            categoryAccent.copy(alpha = 0.78f)
         } else {
-            MaterialTheme.colorScheme.outline.copy(alpha = if (pressed) 0.18f else 0.12f)
+            if (pressed) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant
         },
         animationSpec = tween(220),
         label = "tile-border"
@@ -38054,7 +37814,7 @@ private fun TimerTile(
     )
     val positionedModifier = modifier.offset { animatedPreviewOffset }
     val timerDialModifier = Modifier
-        .size(72.dp)
+        .size(60.dp)
         .clip(CircleShape)
         .then(
             if (interactionEnabled && !isHiddenPlaceholder) {
@@ -38077,7 +37837,7 @@ private fun TimerTile(
 
     val neutralSurfaceModifier = Modifier
         .fillMaxWidth()
-        .heightIn(min = 300.dp)
+        .heightIn(min = 218.dp)
     // The ordinary board owns no transform. Add a RenderNode only for the
     // short press/drag/placeholder interval that actually changes its values.
     val baseSurfaceModifier = if (
@@ -38131,11 +37891,11 @@ private fun TimerTile(
     val surfaceContent: @Composable () -> Unit = {
         Surface(
             modifier = surfaceModifier,
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(15.dp),
             color = when {
                 isHiddenPlaceholder -> Color.Transparent
-                isRunning -> homeAccent.mixOverDock(MaterialTheme.colorScheme.panel, 0.05f)
-                else -> MaterialTheme.colorScheme.panel
+                isRunning -> homeAccent.mixOverDock(MaterialTheme.colorScheme.surfaceContainerLow, 0.055f)
+                else -> MaterialTheme.colorScheme.surfaceContainerLow
             },
             shadowElevation = if (isDragging && !isHiddenPlaceholder) 16.dp else 0.dp,
             border = if (isHiddenPlaceholder) null else BorderStroke(1.dp, borderColor)
@@ -38175,8 +37935,8 @@ private fun TimerTile(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -38211,13 +37971,13 @@ private fun TimerTile(
                     androidx.compose.ui.layout.Layout(
                         modifier = Modifier.fillMaxWidth(),
                         content = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TimerTileBodyText(
                                     textMeasurer = textMeasurer,
                                     title = timerDialTitle,
                                     categoryLabel = category?.name ?: "未分类",
                                     categoryAccent = if (isRunning) categoryAccent
-                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
                                     elapsedMillis = elapsedMillis
                                 )
                             }
@@ -38231,8 +37991,8 @@ private fun TimerTile(
                     ) { children, limits ->
                         val loose = limits.copy(minWidth = 0, minHeight = 0)
                         val dial = children[1].measure(loose)
-                        val stacked = !limits.hasBoundedWidth || limits.maxWidth.toDp() < 156.dp || fontScale > 1.15f
-                        val gap = if (stacked) 10.dp.roundToPx() else 12.dp.roundToPx()
+                        val stacked = !limits.hasBoundedWidth || limits.maxWidth.toDp() < 170.dp || fontScale > 1.2f
+                        val gap = if (stacked) 4.dp.roundToPx() else 8.dp.roundToPx()
                         val available = if (stacked) limits.maxWidth
                             else (limits.maxWidth - dial.width - gap).coerceAtLeast(0)
                         val body = children[0].measure(loose.copy(maxWidth = available))
@@ -38251,7 +38011,20 @@ private fun TimerTile(
                         }
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val share = if (todayTotalDuration > 0L)
+                            (todayDuration.toFloat() / todayTotalDuration.toFloat()).coerceIn(0f, 1f) else 0f
+                        val rail = MaterialTheme.colorScheme.outlineVariant
+                        Spacer(Modifier.fillMaxWidth().height(3.dp).drawBehind {
+                            val y = size.height / 2f
+                            drawLine(rail, Offset(0f, y), Offset(size.width, y), size.height)
+                            if (share > 0f) {
+                                val rtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
+                                val x = if (rtl) size.width else 0f
+                                val endX = size.width * (if (rtl) 1f - share else share)
+                                drawLine(signalAccent, Offset(x, y), Offset(endX, y), size.height)
+                            }
+                        })
                         Text(
                             text = todayStatsLabel,
                             maxLines = 1,
@@ -38264,12 +38037,12 @@ private fun TimerTile(
                             )
                         )
                         slotStatusLabel()
-                        Text(
+                        if (slot.note.isNotBlank()) Text(
                             text = footerLabel,
-                            minLines = 2, maxLines = 2,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 lineHeight = 20.sp
                             )
                         )
@@ -38293,7 +38066,7 @@ private fun TimerTile(
 private fun Modifier.timerTilePill(fill: Color, edge: Color): Modifier = drawWithCache {
     val stroke = 1.dp.toPx()
     val inset = stroke / 2f
-    val outerRadius = size.minDimension / 2f
+    val outerRadius = 6.dp.toPx().coerceAtMost(size.minDimension / 2f)
     val innerRadius = (outerRadius - inset).coerceAtLeast(0f)
     val border = Stroke(width = stroke)
     val borderSize = Size((size.width - stroke).coerceAtLeast(0f), (size.height - stroke).coerceAtLeast(0f))
@@ -38302,7 +38075,7 @@ private fun Modifier.timerTilePill(fill: Color, edge: Color): Modifier = drawWit
         drawRoundRect(color = edge, topLeft = Offset(inset, inset), size = borderSize,
             cornerRadius = CornerRadius(innerRadius, innerRadius), style = border)
     }
-}.padding(horizontal = 12.dp, vertical = 8.dp)
+}.padding(horizontal = 8.dp, vertical = 4.dp)
 
 @Composable
 private fun TimerTileBodyText(
@@ -38314,11 +38087,13 @@ private fun TimerTileBodyText(
 ) {
     Text(
         text = categoryLabel,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
         modifier = Modifier.timerTilePill(categoryAccent.copy(alpha = 0.08f), categoryAccent.copy(alpha = 0.15f)),
         style = MaterialTheme.typography.labelMedium.copy(color = categoryAccent, fontWeight = FontWeight.Medium)
     )
     Text(
         text = title,
+        minLines = 1, maxLines = 2, overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.titleMedium.copy(
             fontWeight = FontWeight.SemiBold,
             lineBreak = LineBreak.Heading,
@@ -38800,13 +38575,13 @@ private fun CategoryPill(label: String, accent: Color) {
 @Composable
 internal fun MiniChromeBadge(label: String, accent: Color) {
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(9.dp),
         color = accent.copy(alpha = 0.08f),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.15f))
     ) {
         Text(
             text = label,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
             style = MaterialTheme.typography.labelMedium.copy(
                 color = accent,
                 fontWeight = FontWeight.Medium
@@ -38961,7 +38736,7 @@ private fun TimerDetailScreen(
                 .navigationBarsPadding()
                 .graphicsLayer { translationY = sheetOffsetPx },
             color = MaterialTheme.colorScheme.background,
-            shape = RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp)
+            shape = RoundedCornerShape(topStart = 21.dp, topEnd = 21.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Box(
@@ -39052,6 +38827,7 @@ private fun TimerDetailScreen(
                     StaggeredReveal(index = 1, verticalOffset = 24.dp) {
                         DetailHeroCard(
                             slot = slot,
+                            displayIndex = displayIndex,
                             categoryName = category?.name ?: "未分类",
                             accent = accent,
                             elapsedMillis = elapsedMillis,
@@ -39316,6 +39092,7 @@ private fun TimerDetailScreen(
 @Composable
 private fun DetailHeroCard(
     slot: TimerSlot,
+    displayIndex: Int,
     categoryName: String,
     accent: Color,
     elapsedMillis: State<Long>,
@@ -39345,27 +39122,24 @@ private fun DetailHeroCard(
     SmartisanCardSurface(
         modifier = Modifier.fillMaxWidth(),
         accent = accent,
-        shape = RoundedCornerShape(32.dp),
+        shape = RoundedCornerShape(18.dp),
         containerColor = MaterialTheme.colorScheme.panel,
-        shadowElevation = 14.dp,
+        shadowElevation = 1.dp,
         borderColor = accent.copy(alpha = 0.18f)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SlotBadge(id = slot.id)
+                SlotBadge(id = displayIndex)
                 CategoryPill(label = categoryName, accent = accent)
-                MiniChromeBadge(
-                    label = "九宫格位",
-                    accent = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
-                )
+
             }
             Text(
                 text = TimerRepository.slotDisplayTitle(slot),
@@ -39381,7 +39155,7 @@ private fun DetailHeroCard(
                         accent = accent,
                         elapsedMillis = elapsedMillis,
                         isRunning = isRunning,
-                        modifier = Modifier.size(150.dp)
+                        modifier = Modifier.size(132.dp)
                     )
                     TimerReadout(
                         elapsedMillis, compact = true,
@@ -39499,9 +39273,9 @@ private fun DetailActionDock(
     SmartisanCardSurface(
         modifier = modifier.fillMaxWidth(),
         accent = accent,
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(16.dp),
         containerColor = MaterialTheme.colorScheme.panel.copy(alpha = 0.98f),
-        shadowElevation = 18.dp,
+        shadowElevation = 2.dp,
         borderColor = accent.copy(alpha = 0.18f)
     ) {
         Column(
@@ -39558,14 +39332,14 @@ internal fun SectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     SmartisanCardSurface(
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(16.dp),
         accent = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.34f),
         shadowElevation = 4.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(
@@ -39581,7 +39355,7 @@ internal fun SectionCard(
 internal fun InAppBottomSheetOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    topCornerRadius: Dp = 34.dp,
+    topCornerRadius: Dp = 21.dp,
     content: @Composable () -> Unit
 ) {
     val scrimInteractionSource = remember { MutableInteractionSource() }
@@ -39688,7 +39462,7 @@ private fun InAppCenteredOverlay(
             visibleState = transitionState,
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(24.dp),
+                .padding(16.dp),
             enter = fadeIn(animationSpec = tween(180)) +
                 scaleIn(
                     initialScale = 0.95f,
@@ -39709,6 +39483,7 @@ private fun InAppCenteredOverlay(
 @Composable
 private fun SlotCommandSheet(
     slot: TimerSlot,
+    displayIndex: Int,
     category: Category?,
     sessionCount: Int,
     archivedCount: Int,
@@ -39743,7 +39518,7 @@ private fun SlotCommandSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "格子 ${slot.id.toString().padStart(2, '0')} 快捷操作",
+                        text = "格子 ${displayIndex.toString().padStart(2, '0')} 快捷操作",
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                     )
@@ -39770,7 +39545,7 @@ private fun SlotCommandSheet(
 
             SmartisanCardSurface(
                 accent = accent,
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(16.dp),
                 containerColor = MaterialTheme.colorScheme.panel,
                 shadowElevation = 8.dp,
                 borderColor = accent.copy(alpha = 0.18f)
@@ -39778,7 +39553,7 @@ private fun SlotCommandSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
+                        .padding(15.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
@@ -39792,7 +39567,7 @@ private fun SlotCommandSheet(
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
-                        SlotBadge(id = slot.id)
+                        SlotBadge(id = displayIndex)
                     }
 
                     TimerReadout(
@@ -42848,6 +42623,8 @@ private fun HistorySheet(
     onRequestDeleteSession: (TimerSession) -> Unit,
     onRequestDeleteArchivedTask: (ArchivedTask) -> Unit
 ) {
+    var showFilters by rememberSaveable(initialSlotFilterId) { mutableStateOf(false) }
+    var archivesOpen by rememberSaveable(initialSlotFilterId) { mutableStateOf(false) }
     val slotDisplayNumbers = remember(appData.slots, appData.slotOrder) {
         appData.orderedSlots().mapIndexed { index, slot -> slot.id to (index + 1) }.toMap()
     }
@@ -42906,21 +42683,20 @@ private fun HistorySheet(
                 .testTag("history_sheet")
                 .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)),
             contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
                 StaggeredReveal(index = 0, verticalOffset = 16.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "历史",
-                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "已完成的记录按时间排序，方便你回看当天的节奏，也能删除不再需要的条目。",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                            )
-                        )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        DeskHeading(DeskMark.HISTORY, "历史", Modifier.weight(1f))
+                        androidx.compose.material3.TextButton(
+                            modifier = Modifier.testTag("history_filter_toggle"),
+                            onClick = { showFilters = !showFilters }
+                        ) {
+                            Text("筛选")
+                            Icon(if (showFilters) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -42980,62 +42756,92 @@ private fun HistorySheet(
                     }
                 }
             }
-            item {
-                StaggeredReveal(index = 3, verticalOffset = 14.dp) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ChoicePill(
-                            text = "全部分类",
-                            selected = filterCategoryId == null,
-                            accent = MaterialTheme.colorScheme.primary,
-                            onClick = { filterCategoryId = null }
+            if (!showFilters && (filterCategoryId != null || filterSlotId != null)) {
+                item {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        val selectedFilters = listOfNotNull(
+                            filterCategoryId?.let { id -> uiIndex.categoryFor(id)?.name ?: localizedUiText("未分类") },
+                            filterSlotId?.let { id -> slotReferenceText(slotDisplayNumbers[id] ?: id) }
                         )
-                        appData.categories.forEach { category ->
-                            ChoicePill(
-                                text = category.name,
-                                selected = filterCategoryId == category.id,
-                                accent = accentFor(category.accentSeed),
-                                onClick = { filterCategoryId = category.id }
-                            )
+                        androidx.compose.material3.Text(
+                            selectedFilters.joinToString("  ·  "), modifier = Modifier.weight(1f),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium
+                        )
+                        androidx.compose.material3.TextButton(onClick = { filterCategoryId = null; filterSlotId = null }) {
+                            Text("清除筛选")
                         }
                     }
                 }
             }
-            item {
-                StaggeredReveal(index = 4, verticalOffset = 14.dp) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ChoicePill(
-                            text = "全部格子",
-                            selected = filterSlotId == null,
-                            accent = MaterialTheme.colorScheme.secondary,
-                            onClick = { filterSlotId = null }
-                        )
-                        appData.slots.forEach { slot ->
+            if (showFilters) {
+                item {
+                    StaggeredReveal(index = 3, verticalOffset = 14.dp) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             ChoicePill(
-                                text = slot.id.toString().padStart(2, '0'),
-                                selected = filterSlotId == slot.id,
-                                accent = MaterialTheme.colorScheme.secondary,
-                                onClick = { filterSlotId = slot.id }
+                                text = "全部分类",
+                                selected = filterCategoryId == null,
+                                accent = MaterialTheme.colorScheme.primary,
+                                onClick = { filterCategoryId = null }
                             )
+                            appData.categories.forEach { category ->
+                                ChoicePill(
+                                    text = category.name,
+                                    selected = filterCategoryId == category.id,
+                                    accent = accentFor(category.accentSeed),
+                                    onClick = { filterCategoryId = category.id }
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    StaggeredReveal(index = 4, verticalOffset = 14.dp) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ChoicePill(
+                                text = "全部格子",
+                                selected = filterSlotId == null,
+                                accent = MaterialTheme.colorScheme.secondary,
+                                onClick = { filterSlotId = null }
+                            )
+                            appData.orderedSlots().forEach { slot ->
+                                ChoicePill(
+                                    text = (slotDisplayNumbers[slot.id] ?: slot.id).toString().padStart(2, '0'),
+                                    selected = filterSlotId == slot.id,
+                                    accent = MaterialTheme.colorScheme.secondary,
+                                    onClick = { filterSlotId = slot.id }
+                                )
+                            }
                         }
                     }
                 }
             }
             if (filteredArchivedTasks.isNotEmpty()) {
+                val alwaysOpen = filteredSessions.isEmpty() || trimmedSearchQuery.isNotEmpty()
+                val expanded = alwaysOpen || archivesOpen
                 item {
-                    StaggeredReveal(index = 5, verticalOffset = 14.dp) {
-                        Text(
-                            text = "归档任务",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                        )
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .then(if (alwaysOpen) Modifier else Modifier.clickable(role = Role.Button) { archivesOpen = !archivesOpen })
+                            .heightIn(min = 52.dp).padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        DeskHeading(DeskMark.FILE, "归档任务", Modifier.weight(1f))
+                        Text(filteredArchivedTasks.size.toString(), style = MaterialTheme.typography.titleSmall)
+                        if (!alwaysOpen) Icon(
+                            if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null, modifier = Modifier.size(20.dp))
                     }
                 }
-                items(filteredArchivedTasks.take(40), key = { it.id }) { archivedTask ->
+                if (expanded) items(filteredArchivedTasks, key = { "archive:${it.id}" }) { archivedTask ->
                     val restoreTargetSlotId = appData.restoreTargetSlotId(archivedTask)
                     ArchivedTaskCard(
                         archivedTask = archivedTask,
@@ -43072,9 +42878,10 @@ private fun HistorySheet(
                     }
                 }
             } else {
-                items(filteredSessions.take(80), key = { it.id }) { session ->
+                items(filteredSessions, key = { "session:${it.id}" }) { session ->
                     HistorySessionCard(
                         session = session,
+                        displayNumber = slotDisplayNumbers[session.slotId] ?: session.slotId,
                         category = uiIndex.categoryFor(session.categoryId),
                         onOpen = { onOpenSlot(session.slotId) },
                         onRequestDelete = { onRequestDeleteSession(session) }
@@ -43167,7 +42974,7 @@ private fun ArchivedTaskCard(
                 PhysicalButton(
                     label = "删除归档",
                     icon = Icons.Rounded.DeleteForever,
-                    accent = MaterialTheme.colorScheme.primary,
+                    accent = MaterialTheme.colorScheme.error,
                     filled = false,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onRequestDelete
@@ -43180,92 +42987,46 @@ private fun ArchivedTaskCard(
 @Composable
 private fun HistorySessionCard(
     session: TimerSession,
+    displayNumber: Int,
     category: Category?,
     onOpen: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
+    val palette = MaterialTheme.colorScheme
     val accent = accentFor(category?.accentSeed)
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val tapHaptic = rememberHapticPerformer()
-    val lift by animateFloatAsState(
-        targetValue = if (pressed) 2f else 0f,
-        animationSpec = tween(140),
-        label = "history-card-lift"
-    )
-    val shadow by animateDpAsState(
-        targetValue = if (pressed) 3.dp else 7.dp,
-        animationSpec = tween(140),
-        label = "history-card-shadow"
-    )
-
-    StaggeredReveal(index = min(session.slotId, 4), verticalOffset = 16.dp) {
-        SmartisanCardSurface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer { translationY = lift }
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = {
-                        tapHaptic()
-                        onOpen()
-                    }
-                ),
-            accent = accent,
-            shadowElevation = shadow
+    val tap = rememberHapticPerformer()
+    val start = safeFormat(dateTimeFormatter, session.startedAtEpochMillis, "--")
+    val sameDate = isSameDay(session.startedAtEpochMillis, session.endedAtEpochMillis)
+    val end = safeFormat(if (sameDate) timeFormatter else dateTimeFormatter, session.endedAtEpochMillis, "--")
+    SmartisanCardSurface(Modifier.fillMaxWidth(), accent = accent, shadowElevation = 0.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth().bookBinding(accent, 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                Modifier.weight(1f).clickable(role = Role.Button) { tap(); onOpen() }
+                    .padding(start = 16.dp, top = 12.dp, end = 4.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = session.slotTitle,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                    )
-                    InstrumentText(
-                        text = formatCompactDuration(session.durationMillis),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    CapsuleAction(
-                        text = "删除",
-                        icon = Icons.Rounded.DeleteForever,
-                        accent = MaterialTheme.colorScheme.primary,
-                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                        onClick = onRequestDelete
-                    )
-                }
-                Text(
-                    text = "${safeFormat(dateTimeFormatter, session.startedAtEpochMillis, "--")}  ${safeFormat(timeFormatter, session.startedAtEpochMillis)}-${safeFormat(timeFormatter, session.endedAtEpochMillis)}",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                    )
+                Text(text = "$start – $end", color = palette.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
+                androidx.compose.material3.Text(
+                    text = session.slotTitle.ifBlank { slotReferenceText(displayNumber) },
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CategoryPill(label = category?.name ?: "未分类", accent = accent)
-                    Text(
-                        text = slotReferenceText(session.slotId),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.54f)
-                        )
-                    )
-                }
+                Text(
+                    text = formatCompactDuration(session.durationMillis),
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"), color = accent
+                )
+                androidx.compose.material3.Text(
+                    text = listOfNotNull(category?.name, slotReferenceText(displayNumber)).joinToString("  ·  "),
+                    style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+            }
+            androidx.compose.material3.IconButton(onClick = onRequestDelete, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Rounded.DeleteForever, contentDescription = localizedUiText("删除"),
+                    tint = palette.error, modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -43290,19 +43051,19 @@ private fun DeleteHistoryDialog(
         Box(contentAlignment = Alignment.Center) {
             SmartisanCardSurface(
                 modifier = Modifier.fillMaxWidth(),
-                accent = MaterialTheme.colorScheme.primary,
-                shape = RoundedCornerShape(32.dp),
+                accent = MaterialTheme.colorScheme.error,
+                shape = RoundedCornerShape(18.dp),
                 containerColor = MaterialTheme.colorScheme.panel.copy(alpha = 0.99f),
-                shadowElevation = 18.dp,
-                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                shadowElevation = 2.dp,
+                borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
             ) {
                 Column(
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     MiniChromeBadge(
                         label = entryLabel,
-                        accent = MaterialTheme.colorScheme.primary
+                        accent = MaterialTheme.colorScheme.error
                     )
                     Text(
                         text = "要删除这条内容吗？",
@@ -43315,7 +43076,7 @@ private fun DeleteHistoryDialog(
                         )
                     )
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
                     ) {
@@ -43347,7 +43108,7 @@ private fun DeleteHistoryDialog(
                         PhysicalButton(
                             label = confirmLabel,
                             icon = Icons.Rounded.DeleteForever,
-                            accent = MaterialTheme.colorScheme.primary,
+                            accent = MaterialTheme.colorScheme.error,
                             filled = true,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = onConfirm
@@ -43425,7 +43186,7 @@ internal fun CapsuleAction(
         label = "capsule-lift"
     )
     val shadow by animateDpAsState(
-        targetValue = if (pressed) 0.dp else 6.dp,
+        targetValue = if (pressed) 0.dp else 1.dp,
         animationSpec = componentShadowSpring,
         label = "capsule-shadow"
     )
@@ -43436,18 +43197,19 @@ internal fun CapsuleAction(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = {
                     tapHaptic()
                     onClick()
                 }
             ),
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(11.dp),
         color = containerColor,
         shadowElevation = shadow,
         border = BorderStroke(1.dp, borderColor)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.heightIn(min = 44.dp).machinedFace().padding(horizontal = 13.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -43468,7 +43230,7 @@ internal fun CapsuleAction(
 }
 
 @Composable
-private fun bestContrastingContentColor(background: Color): Color {
+internal fun bestContrastingContentColor(background: Color): Color {
     val candidateA = MaterialTheme.colorScheme.onBackground
     val candidateB = MaterialTheme.colorScheme.background
     fun ratio(foreground: Color): Float {
@@ -43492,148 +43254,63 @@ internal fun PhysicalButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val tapHaptic = rememberHapticPerformer()
-    val container by animateColorAsState(
-        targetValue = when {
-            !enabled -> MaterialTheme.colorScheme.surface.copy(alpha = 0.76f)
-            filled -> accent
-            else -> MaterialTheme.colorScheme.surface
-        },
-        animationSpec = tween(160),
-        label = "button-container"
+    val palette = MaterialTheme.colorScheme
+    val face = when {
+        !enabled -> palette.surfaceContainerHigh
+        filled -> accent
+        else -> palette.surfaceContainerLow
+    }
+    val ink = when {
+        !enabled -> palette.onSurfaceVariant.copy(alpha = 0.65f)
+        filled -> bestContrastingContentColor(face)
+        else -> accent
+    }
+    val rim = if (!enabled) palette.outlineVariant else if (filled) Color.Black.copy(alpha = 0.12f)
+        else accent.copy(alpha = 0.28f)
+    val radius = 11.dp
+    val travel = if (enabled) 2.dp else 0.dp
+    val sink by animateDpAsState(
+        targetValue = if (pressed && enabled) travel else 0.dp,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 1250f),
+        label = "key-sink"
     )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.36f)
-            filled -> bestContrastingContentColor(accent)
-            else -> accent
-        },
-        animationSpec = tween(160),
-        label = "button-content"
-    )
-    val depthColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> MaterialTheme.colorScheme.depthShadow.copy(alpha = 0.10f)
-            filled -> MaterialTheme.colorScheme.depthShadow.copy(alpha = 0.22f)
-            else -> accent.copy(alpha = 0.14f)
-        },
-        animationSpec = tween(160),
-        label = "button-depth"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
-            filled -> accent.copy(alpha = 0.22f)
-            else -> accent.copy(alpha = 0.24f)
-        },
-        animationSpec = tween(160),
-        label = "button-border"
-    )
-    val shadow by animateDpAsState(
-        targetValue = if (pressed || !enabled) 0.dp else if (filled) 8.dp else 3.dp,
-        animationSpec = componentShadowSpring,
-        label = "button-shadow"
-    )
-    val depthOffset = if (filled) 4.dp else 3.dp
-    val pressOffset by animateDpAsState(
-        targetValue = if (pressed && enabled) depthOffset else 0.dp,
-        animationSpec = componentShadowSpring,
-        label = "button-press-offset"
-    )
-    val glossAlpha by animateFloatAsState(
-        targetValue = when {
-            !enabled -> 0.06f
-            pressed && filled -> 0.12f
-            pressed -> 0.08f
-            filled -> 0.28f
-            else -> 0.16f
-        },
-        animationSpec = tween(150),
-        label = "button-gloss-alpha"
-    )
-    val glossHeight by animateDpAsState(
-        targetValue = if (pressed && enabled) 12.dp else 18.dp,
-        animationSpec = componentShadowSpring,
-        label = "button-gloss-height"
-    )
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.992f else 1f,
-        animationSpec = componentPressSpring,
-        label = "button-press-scale"
-    )
-    val shape = RoundedCornerShape(18.dp)
-
+    val base = when {
+        !enabled -> palette.surfaceContainerHigh
+        filled -> Color.Black.mixOverDock(accent, 0.36f)
+        else -> palette.outlineVariant
+    }
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 52.dp)
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(
+                interactionSource = interactionSource, indication = null,
+                enabled = enabled, role = Role.Button,
+                onClick = {
+                    tapHaptic()
+                    onClick()
+                }
+            )
             .drawBehind {
-                val offsetPx = depthOffset.toPx()
-                val depthHeight = (size.height - offsetPx).coerceAtLeast(0f)
-                drawRoundRect(
-                    color = depthColor,
-                    topLeft = Offset(0f, offsetPx),
-                    size = Size(width = size.width, height = depthHeight),
-                    cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
-                )
-            }
+                drawRoundRect(base, topLeft = Offset(0f, travel.toPx()),
+                    size = Size(size.width, (size.height - travel.toPx()).coerceAtLeast(0f)),
+                    cornerRadius = CornerRadius(radius.toPx()))
+            },
+        contentAlignment = Alignment.Center
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    translationY = pressOffset.toPx()
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    enabled = enabled,
-                    onClick = {
-                        tapHaptic()
-                        onClick()
-                    }
-                ),
-            shape = shape,
-            color = container,
-            contentColor = contentColor,
-            shadowElevation = shadow,
-            border = BorderStroke(1.dp, borderColor)
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .padding(bottom = travel)
+                .offset { IntOffset(0, sink.roundToPx()) }
+                .keyFace(face, rim, radius, enabled)
+                .defaultMinSize(minHeight = 48.dp - travel)
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(glossHeight)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = glossAlpha),
-                                    Color.White.copy(alpha = glossAlpha * 0.42f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BalancedIcon(
-                        imageVector = icon,
-                        tint = contentColor,
-                        size = 18.dp
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                    )
-                }
-            }
+            BalancedIcon(imageVector = icon, tint = ink, size = 18.dp)
+            Spacer(Modifier.width(6.dp))
+            Text(text = label, color = ink, textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
         }
     }
 }
@@ -43805,11 +43482,11 @@ internal fun SmartisanTextField(
         animationSpec = tween(180),
         label = "textfield-glow"
     )
-    val fieldShape = RoundedCornerShape(20.dp)
+    val fieldShape = RoundedCornerShape(11.dp)
 
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -43819,7 +43496,7 @@ internal fun SmartisanTextField(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge.copy(
-                    color = if (focused) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                    color = if (focused) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.SemiBold
                 )
             )
@@ -43827,7 +43504,7 @@ internal fun SmartisanTextField(
                 Text(
                     text = "${value.length}/$it",
                     style = MaterialTheme.typography.labelMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.46f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 )
             }
@@ -43836,7 +43513,7 @@ internal fun SmartisanTextField(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(13.dp))
                 .background(glowColor)
                 .padding(2.dp)
         ) {
@@ -43857,7 +43534,7 @@ internal fun SmartisanTextField(
                     Text(
                         text = hint,
                         style = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.36f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     )
                 },
@@ -43870,9 +43547,9 @@ internal fun SmartisanTextField(
                 interactionSource = fieldInteractions,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.secondary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.60f),
                     focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     cursorColor = MaterialTheme.colorScheme.secondary
                 )
             )
@@ -43902,11 +43579,11 @@ internal fun SmartisanTextField(
         animationSpec = tween(180),
         label = "textfield-glow-value"
     )
-    val fieldShape = RoundedCornerShape(20.dp)
+    val fieldShape = RoundedCornerShape(11.dp)
 
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -43916,7 +43593,7 @@ internal fun SmartisanTextField(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge.copy(
-                    color = if (focused) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                    color = if (focused) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.SemiBold
                 )
             )
@@ -43924,7 +43601,7 @@ internal fun SmartisanTextField(
                 Text(
                     text = "${value.text.length}/$it",
                     style = MaterialTheme.typography.labelMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.46f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 )
             }
@@ -43933,7 +43610,7 @@ internal fun SmartisanTextField(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(13.dp))
                 .background(glowColor)
                 .padding(2.dp)
         ) {
@@ -43960,7 +43637,7 @@ internal fun SmartisanTextField(
                     Text(
                         text = hint,
                         style = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.36f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     )
                 },
@@ -43972,9 +43649,9 @@ internal fun SmartisanTextField(
                 keyboardActions = keyboardActions,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.secondary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.60f),
                     focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     cursorColor = MaterialTheme.colorScheme.secondary
                 )
             )
@@ -43993,33 +43670,26 @@ internal fun ChoicePill(
     val pressed by interactionSource.collectIsPressedAsState()
     val tapHaptic = rememberHapticPerformer()
 
-    Surface(
-        modifier = Modifier
-            .graphicsLayer { translationY = if (pressed) 2f else 0f }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    tapHaptic()
-                    onClick()
-                }
-            ),
-        shape = RoundedCornerShape(999.dp),
-        color = if (selected) accent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
-        shadowElevation = if (selected && !pressed) 3.dp else 0.dp,
-        border = BorderStroke(
-            1.dp,
-            if (selected) accent.copy(alpha = 0.26f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
-        )
+    val palette = MaterialTheme.colorScheme
+    val bevel = RoundedCornerShape(10.dp)
+    val label = if (selected) bestContrastingContentColor(accent) else palette.onSurfaceVariant
+    Box(
+        Modifier.heightIn(min = 44.dp)
+            .clip(bevel)
+            .selectable(selected = selected, interactionSource = interactionSource, indication = null, role = Role.Tab) {
+                tapHaptic()
+                onClick()
+            }
+            .padding(vertical = 3.dp)
+            .clip(bevel)
+            .background(if (selected) accent else palette.surfaceContainerLow)
+            .border(1.dp, if (selected) accent else palette.outlineVariant, bevel)
+            .then(if (pressed || selected) Modifier.insetFace() else Modifier.paperEdge(accent))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = text,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.labelLarge.copy(
-                color = if (selected) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-            )
-        )
+        Text(text = text, style = MaterialTheme.typography.labelLarge.copy(
+            color = label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium))
     }
 }
 
@@ -44451,12 +44121,13 @@ internal fun buildShareableNoteText(note: NoteEntry): String {
 
 @Composable
 internal fun noteSurfaceColor(accentSeed: String): Color {
-    return when (accentSeed) {
+    val stock = when (accentSeed) {
         "red" -> MaterialTheme.colorScheme.errorContainer
         "blue" -> MaterialTheme.colorScheme.primaryContainer
         "green", "teal" -> MaterialTheme.colorScheme.secondaryContainer
         else -> MaterialTheme.colorScheme.tertiaryContainer
     }
+    return stock.mixOverDock(MaterialTheme.colorScheme.surface, 0.46f)
 }
 
 private fun buildVersionBadgeLabel(): String {
@@ -45262,6 +44933,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.FormatBold
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
@@ -45469,10 +45142,10 @@ private data class DocumentInsertCommand(
 )
 
 @Composable
-private fun flowusEditorBackground(): Color = MaterialTheme.colorScheme.background
+private fun flowusEditorBackground(): Color = MaterialTheme.colorScheme.surface
 
 @Composable
-private fun flowusEditorBorder(): Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+private fun flowusEditorBorder(): Color = MaterialTheme.colorScheme.outlineVariant
 
 private fun NoteEntry.isDocumentCanvasBlankDraft(): Boolean {
     if (encryption != null || title.isNotBlank()) return false
@@ -45496,7 +45169,7 @@ private fun FlowusDocPanel(
         border = BorderStroke(1.dp, if (selected) accent.copy(alpha = 0.24f) else flowusEditorBorder()),
         shadowElevation = 0.dp
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth().paperEdge(accent)) {
             content()
         }
     }
@@ -45521,7 +45194,7 @@ private fun FlowusDocChip(
             text = text,
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
             style = MaterialTheme.typography.labelMedium.copy(
-                color = if (selected) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.66f),
+                color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             )
         )
@@ -46879,46 +46552,57 @@ private fun DocumentEditorTopBar(
     onBack: () -> Unit,
     onMore: () -> Unit
 ) {
+    val palette = MaterialTheme.colorScheme
+    val ink = when (saveState) {
+        DocumentEditorSaveState.SAVED -> palette.secondary
+        DocumentEditorSaveState.LOCAL_SAVED -> palette.primary
+        DocumentEditorSaveState.SAVING -> palette.tertiary
+        DocumentEditorSaveState.FAILED -> palette.error
+    }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(54.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         DocumentRoundIconButton(
             label = "返回",
             icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = palette.onSurface,
             onClick = onBack
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = when (saveState) {
-                    DocumentEditorSaveState.SAVED -> "已保存"
-                    DocumentEditorSaveState.SAVING -> "保存中"
-                    DocumentEditorSaveState.LOCAL_SAVED -> "本地已保存"
-                    DocumentEditorSaveState.FAILED -> "保存失败"
-                },
-                style = MaterialTheme.typography.labelMedium.copy(
-                    color = if (saveState == DocumentEditorSaveState.FAILED) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                    .background(ink.copy(alpha = 0.08f)).insetFace()
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (saveState == DocumentEditorSaveState.SAVING) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp), color = ink, strokeWidth = 1.5.dp)
+                } else {
+                    Box(Modifier.size(7.dp).background(ink, RoundedCornerShape(4.dp)))
+                }
+                Text(
+                    text = when (saveState) {
+                        DocumentEditorSaveState.SAVED -> "已保存"
+                        DocumentEditorSaveState.SAVING -> "保存中"
+                        DocumentEditorSaveState.LOCAL_SAVED -> "本地已保存"
+                        DocumentEditorSaveState.FAILED -> "保存失败"
                     },
-                    fontWeight = FontWeight.Medium
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        color = ink, fontWeight = FontWeight.SemiBold
+                    )
                 )
-            )
-            DocumentRoundIconButton(
-                label = "更多",
-                icon = Icons.Rounded.MoreHoriz,
-                tint = accent,
-                onClick = onMore
-            )
+            }
         }
+        DocumentRoundIconButton(
+            label = "更多",
+            icon = Icons.Rounded.MoreHoriz,
+            tint = accent,
+            onClick = onMore
+        )
     }
 }
 
@@ -46934,12 +46618,12 @@ private fun DocumentRoundIconButton(
         modifier = Modifier
             .size(48.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = com.ofairyo.gridtimer.i18n.localizedUiText(label),
             tint = if (enabled) tint else tint.copy(alpha = 0.28f)
         )
     }
@@ -47014,6 +46698,7 @@ private fun DocumentCanvasTitleField(
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(onNext = { onNext() }),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(accent),
             textStyle = MaterialTheme.typography.headlineLarge.copy(
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.SemiBold,
@@ -47026,7 +46711,7 @@ private fun DocumentCanvasTitleField(
                         Text(
                             text = "无标题",
                             style = MaterialTheme.typography.headlineLarge.copy(
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 29.sp
                             )
@@ -47111,14 +46796,15 @@ private fun DocumentEditorBottomBar(
 ) {
     Surface(
         modifier = modifier,
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 10.dp
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shadowElevation = 2.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .machinedFace()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -47150,22 +46836,37 @@ private fun DocumentToolbarAction(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val palette = MaterialTheme.colorScheme
+    val description = com.ofairyo.gridtimer.i18n.localizedUiText(label)
+    val icon = when (glyph) {
+        "＋" -> Icons.Rounded.Add
+        "H" -> Icons.Rounded.Title
+        "☑" -> Icons.Rounded.CheckBox
+        "图" -> Icons.Rounded.Image
+        "❞" -> Icons.Rounded.FormatQuote
+        "↶" -> Icons.AutoMirrored.Rounded.Undo
+        "↷" -> Icons.AutoMirrored.Rounded.Redo
+        "•" -> Icons.AutoMirrored.Rounded.FormatListBulleted
+        "B" -> Icons.Rounded.FormatBold
+        else -> null
+    }
+    val lead = glyph == "＋"
+    val ink = if (!enabled) palette.onSurface.copy(0.36f) else if (lead) palette.onPrimary else accent
     Box(
         modifier = Modifier
-            .size(width = 50.dp, height = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .semantics { contentDescription = label }
-            .clickable(enabled = enabled, onClick = onClick),
+            .size(48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .semantics { contentDescription = description }
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(2.dp)
+            .keyFace(if (lead) palette.primary else palette.surface,
+                palette.outlineVariant, 9.dp, enabled),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = glyph,
-            style = MaterialTheme.typography.titleMedium.copy(
-                color = if (enabled) accent else accent.copy(alpha = 0.26f),
-                fontWeight = FontWeight.SemiBold
-            ),
-            maxLines = 1
-        )
+        if (icon != null) Icon(imageVector = icon, contentDescription = null, tint = ink,
+            modifier = Modifier.size(21.dp))
+        else Text(text = glyph, style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold, color = ink, maxLines = 1)
     }
 }
 
@@ -53121,7 +52822,7 @@ private fun StickyNoteCollectionContent(
             .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
             .padding(start = 16.dp, top = 4.dp, end = 16.dp),
         contentPadding = PaddingValues(bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (showSheetHandle) {
             item {
@@ -53137,10 +52838,8 @@ private fun StickyNoteCollectionContent(
 
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = if (trashMode) "便签回收站" else "便签",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                )
+                DeskHeading(DeskMark.PAD, if (trashMode) "便签回收站" else "便签",
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp))
                 if (trashMode) {
                     Text(
                         text = "误删内容会在这里。",
@@ -53186,14 +52885,16 @@ private fun StickyNoteCollectionContent(
         }
 
         if (!trashMode) {
-            item {
-                StickyNoteViewSummary(
-                    expanded = setupExpanded,
-                    quickFilter = quickFilter,
-                    selectedFolder = appData.findNoteFolder(selectedFolderId),
-                    sortMode = appData.notePreferences.sortMode,
-                    onToggleExpanded = { setupExpanded = !setupExpanded }
-                )
+            if (collectionFilterState.hasActiveFilters || appData.notePreferences.sortMode != NoteSortMode.UPDATED_DESC) {
+                item {
+                    StickyNoteViewSummary(
+                        hasFilters = collectionFilterState.hasActiveFilters,
+                        quickFilter = quickFilter,
+                        selectedFolder = appData.findNoteFolder(selectedFolderId),
+                        sortMode = appData.notePreferences.sortMode,
+                        onClear = onShowAllNotes
+                    )
+                }
             }
             if (setupExpanded) {
                 item {
@@ -53211,12 +52912,14 @@ private fun StickyNoteCollectionContent(
                 }
             }
         } else {
-            item {
-                StickyTrashedSummaryCard(
-                    count = filteredTrashedNotes.size,
-                    accent = accent,
-                    onEmptyTrash = onEmptyTrash
-                )
+            if (filteredTrashedNotes.isNotEmpty()) {
+                item {
+                    StickyTrashedSummaryCard(
+                        count = filteredTrashedNotes.size,
+                        accent = MaterialTheme.colorScheme.error,
+                        onEmptyTrash = onEmptyTrash
+                    )
+                }
             }
         }
 
@@ -53428,11 +53131,11 @@ private fun StickyNotePresetRow(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StickyNoteViewSummary(
-    expanded: Boolean,
+    hasFilters: Boolean,
     quickFilter: NoteQuickFilter,
     selectedFolder: NoteFolder?,
     sortMode: NoteSortMode,
-    onToggleExpanded: () -> Unit
+    onClear: () -> Unit
 ) {
     val filterLabel = stickyNoteQuickFilterOptions()
         .firstOrNull { it.filter == quickFilter }
@@ -53443,32 +53146,15 @@ private fun StickyNoteViewSummary(
         ?.label
         ?: "最近更新"
 
-    SectionCard(title = "视图") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FlowRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                MiniChromeBadge(label = filterLabel, accent = notesAccentColor)
-                selectedFolder?.let { folder ->
-                    MiniChromeBadge(label = "文件夹：${folder.name}", accent = accentFor("blue"))
-                }
-                if (sortMode != NoteSortMode.UPDATED_DESC) {
-                    MiniChromeBadge(label = sortLabel, accent = accentFor("teal"))
-                }
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            CapsuleAction(
-                text = if (expanded) "收起" else "筛选",
-                icon = if (expanded) Icons.Rounded.Close else Icons.Rounded.FolderOpen,
-                accent = if (expanded) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f) else notesAccentColor,
-                onClick = onToggleExpanded
-            )
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        DocumentText(listOfNotNull(
+            selectedFolder?.name,
+            if (quickFilter != NoteQuickFilter.ALL || selectedFolder == null) localizedUiText(filterLabel) else null,
+            if (sortMode != NoteSortMode.UPDATED_DESC) localizedUiText(sortLabel) else null
+        ).joinToString("  ·  "), modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+        if (hasFilters) {
+            androidx.compose.material3.TextButton(onClick = onClear) { Text("清除筛选") }
         }
     }
 }
@@ -53552,11 +53238,11 @@ private fun StickyTrashedSummaryCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (count == 0) "回收站空空如也" else "这里有 $count 张便签等待处理",
+                text = "$count 张便签",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
             )
             Text(
@@ -53568,7 +53254,7 @@ private fun StickyTrashedSummaryCard(
             PhysicalButton(
                 label = "清空回收站",
                 icon = Icons.Rounded.DeleteForever,
-                accent = MaterialTheme.colorScheme.primary,
+                accent = accent,
                 filled = false,
                 enabled = count > 0,
                 onClick = onEmptyTrash
@@ -54350,86 +54036,48 @@ private fun NoteOverviewCard(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val tapHaptic = rememberHapticPerformer()
-    val checklistStats = remember(note.content) { note.checklistStats() }
-
-    FlowusPanel(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer { translationY = if (pressed) 2f else 0f }
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    tapHaptic()
-                    onOpen()
-                }
-            ),
-        accent = accent,
-        shape = RoundedCornerShape(12.dp)
+    val palette = MaterialTheme.colorScheme
+    val concealed = note.encryption != null
+    val title = if (concealed) localizedUiText("已加密便签") else note.displayTitle()
+    val preview = if (concealed) "" else note.previewBody()
+    val stats = if (concealed) null else remember(note) { note.checklistStats() }
+    val images = if (concealed) 0 else note.attachmentCount(NoteAttachmentKind.IMAGE)
+    val corners = RoundedCornerShape(10.dp)
+    Surface(
+        modifier = Modifier.fillMaxWidth().clip(corners)
+            .clickable(interactionSource = interactionSource, indication = null,
+                role = androidx.compose.ui.semantics.Role.Button) { tapHaptic(); onOpen() },
+        shape = corners,
+        color = if (pressed) palette.surfaceContainerHigh else palette.surface,
+        contentColor = palette.onSurface
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            Modifier.fillMaxWidth().paperEdge(accent)
+                .bookBinding(accent.copy(alpha = if (note.pinned) 0.9f else 0.42f), 4.dp)
+                .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = note.displayTitle(),
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                MiniChromeIconBadge(
-                    icon = Icons.Rounded.PushPin,
-                    accent = if (note.pinned) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.52f),
-                    onClick = onTogglePinned
-                )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                DocumentText(title, modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                androidx.compose.material3.IconButton(onClick = { tapHaptic(); onTogglePinned() }) {
+                    Icon(Icons.Rounded.PushPin,
+                        contentDescription = localizedUiText(if (note.pinned) "取消置顶" else "置顶"),
+                        modifier = Modifier.size(19.dp).graphicsLayer { rotationZ = if (note.pinned) 0f else 36f },
+                        tint = if (note.pinned) accent else palette.onSurfaceVariant)
+                }
             }
-
-            Text(
-                text = note.previewBody(),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.74f)
-                )
-            )
-
-            if (note.attachments.isNotEmpty()) {
-                NoteThumbnailStrip(attachments = note.documentImageAttachments(3))
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                folder?.let {
-                    FlowusPropertyBadge(label = it.name, accent = MaterialTheme.colorScheme.secondary)
+            Column(Modifier.fillMaxWidth().padding(end = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (preview.isNotBlank() && preview != title) {
+                    DocumentText(preview, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        color = palette.onSurface.copy(0.82f), style = MaterialTheme.typography.bodyMedium)
                 }
-                checklistStats?.let {
-                    FlowusPropertyBadge(
-                        label = "待办 ${it.completed}/${it.total}",
-                        accent = if (it.remaining == 0) accentFor("green") else accent
-                    )
-                }
-                if (note.attachmentCount(NoteAttachmentKind.IMAGE) > 0) {
-                    FlowusPropertyBadge(
-                        label = "图片 ${note.attachmentCount(NoteAttachmentKind.IMAGE)}",
-                        accent = accentFor("teal")
-                    )
-                }
-                FlowusPropertyBadge(
-                    label = noteUpdatedLabel(note, now),
-                    accent = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
-                )
+                if (images > 0) NoteThumbnailStrip(attachments = note.documentImageAttachments(3))
+                val todo = if (stats == null) null else localizedUiText("待办") + " " + stats.completed + "/" + stats.total
+                val photo = if (images > 0) localizedUiText("图片") + " " + images else null
+                DocumentText(listOfNotNull(noteUpdatedLabel(note, now), todo, photo, folder?.name).joinToString("  ·  "),
+                    color = palette.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -54445,6 +54093,7 @@ private fun TrashedNoteCard(
     onDeletePermanently: () -> Unit
 ) {
     val accent = accentFor(note.accentSeed)
+    val concealed = note.encryption != null
     FlowusPanel(
         accent = accent,
         shape = RoundedCornerShape(14.dp)
@@ -54452,16 +54101,16 @@ private fun TrashedNoteCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = note.displayTitle(),
+            DocumentText(
+                text = if (concealed) localizedUiText("已加密便签") else note.displayTitle(),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
             )
-            Text(
+            if (!concealed) DocumentText(
                 text = note.previewBody(),
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
@@ -57621,34 +57270,16 @@ internal fun SmartisanNoteEditorContent(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp),
                     accent = paperAccent,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(10.dp),
                     containerColor = noteSurfaceColor(accentSeed),
-                    shadowElevation = 4.dp,
+                    shadowElevation = 1.dp,
                     borderColor = paperAccent.copy(alpha = 0.12f)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent)
-                                )
-                            )
-                            .drawBehind {
-                                val lineSpacing = 31.dp.toPx()
-                                val firstLine = 96.dp.toPx()
-                                var lineY = firstLine
-                                while (lineY < size.height) {
-                                    drawLine(
-                                        color = paperAccent.copy(alpha = 0.08f),
-                                        start = androidx.compose.ui.geometry.Offset(0f, lineY),
-                                        end = androidx.compose.ui.geometry.Offset(size.width, lineY),
-                                        strokeWidth = 1.dp.toPx()
-                                    )
-                                    lineY += lineSpacing
-                                }
-                            }
-                            .padding(horizontal = 18.dp, vertical = 18.dp),
+                            .bookBinding(paperAccent.copy(0.55f), 4.dp)
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         BasicTextField(
@@ -57675,7 +57306,7 @@ internal fun SmartisanNoteEditorContent(
                                         text = "标题",
                                         style = MaterialTheme.typography.headlineSmall.copy(
                                             fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     )
                                 }
@@ -57685,8 +57316,8 @@ internal fun SmartisanNoteEditorContent(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(1.dp)
-                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                                .height(2.dp)
+                                .perforatedRule(paperAccent.copy(0.36f))
                         )
                         if (!richTextEnabled && (note.resolvedDocument().markdownEnabled || looksLikeSmartisanMarkdown(bodyFieldValue.text))) {
                             androidx.compose.material3.TextButton(onClick = {
@@ -58723,12 +58354,13 @@ private fun SimpleNoteVersionBar(
                 onOlder = onOlder,
                 onNewer = onNewer
             ),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.bookBinding(if (latest) accentFor("green") else accentFor("amber"), 4.dp)
+                .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Row(
@@ -58736,7 +58368,7 @@ private fun SimpleNoteVersionBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = if (totalCount > 1) {
                             "版本 ${version?.sequence ?: currentIndex + 1L} / $totalCount"
@@ -58748,7 +58380,7 @@ private fun SimpleNoteVersionBar(
                     Text(
                         text = "创建于 ${safeFormat(dateTimeFormatter, version?.createdAtEpochMillis ?: 0L, "--")}",
                         style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     )
                 }
@@ -58761,7 +58393,7 @@ private fun SimpleNoteVersionBar(
                 Text(
                     text = "向右查看旧版，向左查看新版",
                     style = MaterialTheme.typography.labelSmall.copy(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.48f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 )
             }
@@ -58808,20 +58440,16 @@ private fun HistoricalNoteVersionCard(
             .fillMaxWidth()
             .padding(horizontal = 12.dp),
         accent = accent,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(10.dp),
         containerColor = noteSurfaceColor(version.accentSeed),
-        shadowElevation = 4.dp,
+        shadowElevation = 1.dp,
         borderColor = accent.copy(alpha = 0.12f)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent)
-                    )
-                )
-                .padding(horizontal = 18.dp, vertical = 18.dp),
+                .bookBinding(accent.copy(0.55f), 4.dp)
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             SelectionContainer {
@@ -58910,67 +58538,71 @@ private fun SimpleNoteEditorTopBar(
     onPickImage: () -> Unit,
     onSave: () -> Unit
 ) {
-    val barColor = Color(0xFF73584B)
-    val contentColor = Color(0xFFFDF8F2)
-    val actionSize = if (compact) 40.dp else 46.dp
+    val palette = MaterialTheme.colorScheme
+    val contentColor = palette.onSurface
+    val actionSize = if (compact) 44.dp else 48.dp
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = barColor
+        color = palette.surfaceContainerLow
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = if (compact) 4.dp else 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            SimpleNoteIconButton(
-                label = "返回",
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                tint = contentColor,
-                size = actionSize,
-                onClick = onBack
-            )
-            SimpleNoteIconButton(
-                label = "撤销",
-                icon = Icons.AutoMirrored.Rounded.Undo,
-                tint = contentColor,
-                size = actionSize,
-                enabled = canUndo,
-                onClick = onUndo
-            )
-            SimpleNoteIconButton(
-                label = "重做",
-                icon = Icons.AutoMirrored.Rounded.Redo,
-                tint = contentColor,
-                size = actionSize,
-                enabled = canRedo,
-                onClick = onRedo
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            SimpleNoteTextButton(
-                label = "AI",
-                tint = contentColor,
-                size = actionSize,
-                enabled = !busy,
-                onClick = onRequestModelRewrite
-            )
-            SimpleNoteIconButton(
-                label = "图片",
-                icon = Icons.Rounded.Image,
-                tint = contentColor,
-                size = actionSize,
-                enabled = !busy,
-                onClick = onPickImage
-            )
-            SimpleNoteIconButton(
-                label = "完成",
-                icon = Icons.Rounded.Check,
-                tint = contentColor,
-                size = actionSize,
-                enabled = !busy,
-                onClick = onSave
-            )
+        BoxWithConstraints(Modifier.fillMaxWidth().machinedFace()) {
+            val scroll = maxWidth < actionSize * 6 + 28.dp
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
+                    .padding(horizontal = 6.dp, vertical = if (compact) 2.dp else 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)
+            ) {
+                SimpleNoteIconButton(
+                    label = "返回",
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    tint = contentColor,
+                    size = actionSize,
+                    onClick = onBack
+                )
+                SimpleNoteIconButton(
+                    label = "撤销",
+                    icon = Icons.AutoMirrored.Rounded.Undo,
+                    tint = contentColor,
+                    size = actionSize,
+                    enabled = canUndo,
+                    onClick = onUndo
+                )
+                SimpleNoteIconButton(
+                    label = "重做",
+                    icon = Icons.AutoMirrored.Rounded.Redo,
+                    tint = contentColor,
+                    size = actionSize,
+                    enabled = canRedo,
+                    onClick = onRedo
+                )
+                Spacer(modifier = if (scroll) Modifier.width(6.dp) else Modifier.weight(1f))
+                SimpleNoteTextButton(
+                    label = "AI",
+                    tint = contentColor,
+                    size = actionSize,
+                    enabled = !busy,
+                    onClick = onRequestModelRewrite
+                )
+                SimpleNoteIconButton(
+                    label = "图片",
+                    icon = Icons.Rounded.Image,
+                    tint = contentColor,
+                    size = actionSize,
+                    enabled = !busy,
+                    onClick = onPickImage
+                )
+                SimpleNoteIconButton(
+                    label = "完成",
+                    icon = Icons.Rounded.Check,
+                    primary = true,
+                    tint = if (busy) contentColor else palette.onSecondary,
+                    size = actionSize,
+                    enabled = !busy,
+                    onClick = onSave
+                )
+            }
         }
     }
 }
@@ -58999,7 +58631,7 @@ private fun SimpleNoteMetadataRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
@@ -59029,7 +58661,7 @@ private fun SimpleNoteMetadataRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.54f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             letterSpacing = 0.sp
                         )
                     )
@@ -59037,7 +58669,7 @@ private fun SimpleNoteMetadataRow(
                 SimpleNoteIconButton(
                     label = if (pinned) "取消置顶" else "置顶",
                     icon = Icons.Rounded.PushPin,
-                    tint = if (pinned) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                    tint = if (pinned) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                     size = 40.dp,
                     onClick = onTogglePinned
                 )
@@ -59050,7 +58682,7 @@ private fun SimpleNoteMetadataRow(
                 SimpleNoteIconButton(
                     label = "更多",
                     icon = Icons.Rounded.MoreHoriz,
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     size = 40.dp,
                     onClick = onMoreActions
                 )
@@ -59066,20 +58698,23 @@ private fun SimpleNoteIconButton(
     tint: Color,
     size: Dp = 46.dp,
     enabled: Boolean = true,
+    primary: Boolean = false,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, onClick = onClick),
+            .clip(RoundedCornerShape(11.dp))
+            .then(if (primary && enabled) Modifier.keyFace(MaterialTheme.colorScheme.secondary,
+                MaterialTheme.colorScheme.outlineVariant, 11.dp, true) else Modifier)
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         BalancedIcon(
             imageVector = icon,
             tint = if (enabled) tint else tint.copy(alpha = 0.32f),
             size = 23.dp,
-            contentDescription = label
+            contentDescription = localizedUiText(label)
         )
     }
 }
@@ -59096,7 +58731,7 @@ private fun SimpleNoteTextButton(
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -59159,7 +58794,7 @@ private fun NotePaperSettingsDialog(
                 .heightIn(max = 720.dp)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(20.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.background
         ) {
             LazyColumn(
@@ -59172,10 +58807,7 @@ private fun NotePaperSettingsDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "便签设置",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
-                        )
+                        DeskHeading(DeskMark.PAD, "便签设置", Modifier.weight(1f))
                         CapsuleAction(
                             text = "关闭",
                             icon = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -60168,46 +59800,7 @@ import androidx.core.view.WindowCompat
 import com.ofairyo.gridtimer.core.NativeOptimizerBridge
 import com.ofairyo.gridtimer.data.ThemeMode
 
-private const val ThemeTokenFieldCount = 37
-
-private val FallbackLightTokens = longArrayOf(
-    0L, 0L,
-    0xFFFAF9FCL, 0xFF1A1C20L, 0xFFF7F7FAL, 0xFF1A1C20L,
-    0xFFE0E3E8L, 0xFF44474FL, 0xFFDAD9DDL, 0xFFFAF9FCL,
-    0xFFFFFFFFL, 0xFFF7F7FAL, 0xFFF3F4F7L, 0xFFEAECF1L, 0xFFE0E3E8L,
-    0xFF3F608FL, 0xFFFFFFFFL, 0xFFD6E3FFL, 0xFF244875L,
-    0xFF526072L, 0xFFFFFFFFL, 0xFFD6E4F7L, 0xFF3B4859L,
-    0xFF8A4B08L, 0xFFFFFFFFL, 0xFFFFDDBFL, 0xFF2D1600L,
-    0xFF74777FL, 0xFFC4C6D0L,
-    0xFFBA1A1AL, 0xFFFFFFFFL, 0xFFFFDAD6L, 0xFF410002L,
-    0xFF2F3035L, 0xFFF1F0F4L, 0xFFAFC6FFL, 0x99000000L
-)
-
-private val FallbackDarkTokens = longArrayOf(
-    1L, 0L,
-    0xFF101114L, 0xFFE7E9EDL, 0xFF13151AL, 0xFFE7E9EDL,
-    0xFF3A404BL, 0xFFADB3BDL, 0xFF101114L, 0xFF353B46L,
-    0xFF0B0C0FL, 0xFF13151AL, 0xFF171A20L, 0xFF252A33L, 0xFF2D333DL,
-    0xFFAFC6FFL, 0xFF0B2E5AL, 0xFF244A78L, 0xFFD7E3FFL,
-    0xFFA7D5C2L, 0xFF10372AL, 0xFF274E40L, 0xFFC2F1DDL,
-    0xFFFFB77DL, 0xFF4B2500L, 0xFF6A3A08L, 0xFFFFDDBFL,
-    0xFF747B87L, 0xFF3A404BL,
-    0xFFFFB4ABL, 0xFF690005L, 0xFF93000AL, 0xFFFFDAD6L,
-    0xFFE7E9EDL, 0xFF2D333DL, 0xFF3F608FL, 0xB3000000L
-)
-
-private val FallbackOledTokens = FallbackDarkTokens.copyOf().apply {
-    this[1] = 1L
-    this[2] = 0xFF000000L
-    this[4] = 0xFF000000L
-    this[8] = 0xFF000000L
-    this[10] = 0xFF000000L
-    this[11] = 0xFF08090BL
-    this[12] = 0xFF0D0F12L
-    this[13] = 0xFF111419L
-    this[14] = 0xFF1B1F25L
-    this[9] = 0xFF242A32L
-}
+__TENFOLD_ANDROID_THEME_TABLES__
 
 private fun ThemeMode.nativeCode(): Int = when (this) {
     ThemeMode.SYSTEM -> 0
@@ -60223,6 +59816,9 @@ private fun fallbackThemeTokens(preference: ThemeMode, systemIsDark: Boolean): L
         ThemeMode.OLED -> FallbackOledTokens
         ThemeMode.SYSTEM -> if (systemIsDark) FallbackDarkTokens else FallbackLightTokens
     }
+
+internal fun themeSample(mode: ThemeMode, systemIsDark: Boolean): ColorScheme =
+    fallbackThemeTokens(mode, systemIsDark).toColorScheme()
 
 private fun Long.asComposeColor(): Color = Color(this)
 
@@ -60322,13 +59918,13 @@ val ColorScheme.panelTertiary: Color
     get() = surfaceContainerLow
 
 val ColorScheme.glassStroke: Color
-    get() = outline.copy(alpha = if (isLight(this)) 0.34f else 0.72f)
+    get() = outlineVariant
 
 val ColorScheme.chrome: Color
     get() = surfaceContainerHighest
 
 val ColorScheme.topHighlight: Color
-    get() = onSurface.copy(alpha = if (isLight(this)) 0.18f else 0.09f)
+    get() = Color.White.copy(alpha = if (isLight(this)) 0.64f else 0.065f)
 
 val ColorScheme.depthShadow: Color
     get() = Color.Black.copy(alpha = if (isLight(this)) 0.14f else 0.64f)
@@ -60347,14 +59943,14 @@ private val SmartisanTypography = Typography(
         fontWeight = FontWeight.Bold,
         fontSize = 38.sp,
         lineHeight = 42.sp,
-        letterSpacing = 1.1.sp
+        letterSpacing = 0.sp
     ),
     headlineSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 27.sp,
+        fontSize = 26.sp,
         lineHeight = 33.sp,
-        letterSpacing = 0.8.sp
+        letterSpacing = 0.sp
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -60365,7 +59961,7 @@ private val SmartisanTypography = Typography(
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
+        fontSize = 17.sp,
         lineHeight = 24.sp
     ),
     titleSmall = TextStyle(
@@ -60377,31 +59973,35 @@ private val SmartisanTypography = Typography(
     bodyLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontSize = 16.sp,
-        lineHeight = 28.sp
+        lineHeight = 26.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontSize = 15.sp,
-        lineHeight = 26.sp
+        lineHeight = 23.sp
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontSize = 13.sp,
-        lineHeight = 22.sp
+        lineHeight = 20.sp
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
         lineHeight = 19.sp,
-        letterSpacing = 0.4.sp
+        letterSpacing = 0.1.sp
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.3.sp
+        letterSpacing = 0.1.sp
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium,
+        fontSize = 11.sp, lineHeight = 15.sp, letterSpacing = 0.1.sp
     )
 )
 
@@ -60409,8 +60009,8 @@ private val SmartisanShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(21.dp)
 )
 
 @Composable

@@ -1,3 +1,4 @@
+// 3.0.3.153 - 启动时沿用工作台物件，只展示本机恢复状态。
 // v2.23.4.14 - Compact read-only startup shell without faux interactions.
 // v2.23.2.57 - Make first UI frame independent from durable workspace hydration.
 //
@@ -34,33 +35,30 @@ const SHELL: &str = r####"    val initialized by viewModel.isInitialized.collect
     if (!initialized) {
         val startupSections = listOf("计时", "便签", "知识", "风控")
         SmartisanTheme(preference = ThemeMode.SYSTEM) {
-            Surface(modifier = Modifier.fillMaxSize()) {
+            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Column(
                     modifier = Modifier.fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
-                        .padding(horizontal = 20.dp, vertical = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(22.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            "十倍率",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text("工作台", style = MaterialTheme.typography.headlineMedium)
-                    }
+                    Text("十倍率", style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                     // Labels preview the real navigation but deliberately have
                     // no click handlers or synthetic module state before restore.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val marks = listOf(DeskMark.WATCH, DeskMark.PAD, DeskMark.BOOK, DeskMark.WALLET)
                         startupSections.forEachIndexed { index, title ->
                             Column(
                                 modifier = Modifier.weight(1f),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                DeskObject(marks[index], Modifier.size(32.dp))
                                 Text(
                                     title,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -83,8 +81,8 @@ const SHELL: &str = r####"    val initialized by viewModel.isInitialized.collect
                     // false progress percentage. Completion replaces this shell.
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f)
+                        shape = RoundedCornerShape(13.dp),
+                        color = MaterialTheme.colorScheme.surface
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(18.dp),
@@ -104,11 +102,6 @@ const SHELL: &str = r####"    val initialized by viewModel.isInitialized.collect
                                     style = MaterialTheme.typography.titleSmall
                                 )
                             }
-                            Text(
-                                "数据准备完成后自动进入工作台",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }

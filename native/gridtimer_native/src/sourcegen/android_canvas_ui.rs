@@ -1,3 +1,4 @@
+// 3.0.3.153 - 画布按连线、选中、拖动分层，模板和列表可一起滚动。
 // 3.0.3.152 - 画布入口改由首页工具栏呈现。
 // v3.0.2.15 - Settle programmed canvas motion with a critically damped spring.
 // v3.0.2 - Readable DeepSeek answers, exact local result cards and source-first navigation.
@@ -335,6 +336,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -1132,42 +1137,49 @@ internal fun KnowledgeCanvasScreen(appData: AppData, syncSession: SyncAccountSes
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text("返回") }
-                Text("我的画布", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                DeskHeading(DeskMark.BOARD, "我的画布", Modifier.weight(1f))
                 Text("${boards.size} 张", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             }
-            Text("新建画布", style = MaterialTheme.typography.titleMedium)
-            Text("从空白画布开始，或选择客户网络模板。普通卡片与连线始终可用。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(onClick = { createCanvas("blank") }, enabled = model.canCreateBoard, modifier = Modifier.weight(1f).height(124.dp), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                        Text("＋", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-                        Text("空白画布", style = MaterialTheme.typography.titleMedium)
-                        Text("便签 · 页面 · 自由连线", style = MaterialTheme.typography.labelSmall)
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Text("新建画布", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(onClick = { createCanvas("blank") }, enabled = model.canCreateBoard,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                            Column(Modifier.paperEdge(MaterialTheme.colorScheme.primary).padding(13.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                DeskObject(DeskMark.BOARD)
+                                Text("空白画布", style = MaterialTheme.typography.titleMedium)
+                                Text("便签 · 页面 · 自由连线", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Surface(onClick = { createCanvas("customer_network") }, enabled = model.canCreateBoard,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                            Column(Modifier.paperEdge(MaterialTheme.colorScheme.secondary).padding(13.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                DeskObject(DeskMark.NETWORK)
+                                Text("客户网络模板", style = MaterialTheme.typography.titleMedium)
+                                Text("客户 · 推荐关系 · 收款", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
-                }
-                Surface(onClick = { createCanvas("customer_network") }, enabled = model.canCreateBoard, modifier = Modifier.weight(1f).height(124.dp), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                        Text("◎", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-                        Text("客户网络模板", style = MaterialTheme.typography.titleMedium)
-                        Text("推荐关系 · 共享基础工具", style = MaterialTheme.typography.labelSmall)
+                    Row(Modifier.padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("全部画布", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        if (modelState.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     }
+                    if (model.error.isNotBlank()) Text(model.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
-            }
-            Spacer(Modifier.height(20.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("全部画布", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (modelState.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            }
-            if (model.error.isNotBlank()) Text(model.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(boards, key = { it.id }) { board ->
                     Surface(onClick = {
                         if (board.id == canvas?.id) showLibrary = false
                         else if (model.submit(canvasRequest("switch") { put("id",board.id) })) showLibrary = false
-                    }, enabled = ready, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("▤", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+                    }, enabled = ready, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface) {
+                        Row(Modifier.fillMaxWidth().paperEdge(MaterialTheme.colorScheme.primary).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            DeskObject(if (board.template == "customer_network") DeskMark.NETWORK else DeskMark.BOARD, Modifier.size(26.dp))
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(board.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
@@ -1191,13 +1203,22 @@ internal fun KnowledgeCanvasScreen(appData: AppData, syncSession: SyncAccountSes
                 Text("${canvas?.nodes?.size ?: 0} 张卡片 · ${canvas?.edges?.size ?: 0} 条关系", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (showBusy) CircularProgressIndicator(Modifier.padding(12.dp).size(18.dp), strokeWidth = 2.dp)
-            else TextButton(onClick = { panel = "more" }, enabled = ready) { Text("⋯ 更多") }
+            else TextButton(onClick = { panel = "more" }, enabled = ready) { Text("更多") }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(enabled = ready, onClick = { panel = "addActions" }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) { Text("＋ 添加") }
-            OutlinedButton(enabled = ready, onClick = { panel = "nodes" }, shape = RoundedCornerShape(14.dp)) { Text("查找") }
-            TextButton(enabled = ready && model.reply?.canUndo == true, onClick = { model.submit(canvasRequest("undo")) }, modifier = Modifier.width(42.dp).semantics { contentDescription = "撤销" }) { Text("↶", style = MaterialTheme.typography.titleMedium) }
-            TextButton(enabled = ready && model.reply?.canRedo == true, onClick = { model.submit(canvasRequest("redo")) }, modifier = Modifier.width(42.dp).semantics { contentDescription = "重做" }) { Text("↷", style = MaterialTheme.typography.titleMedium) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            PhysicalButton(label = "添加", icon = Icons.Rounded.Add, accent = MaterialTheme.colorScheme.primary,
+                filled = true, enabled = ready, modifier = Modifier.weight(1f), onClick = { panel = "addActions" })
+            OutlinedButton(enabled = ready, onClick = { panel = "nodes" }, shape = RoundedCornerShape(11.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.heightIn(min = 48.dp)) { Text("查找") }
+            IconButton(enabled = ready && model.reply?.canUndo == true,
+                onClick = { model.submit(canvasRequest("undo")) }) {
+                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = com.ofairyo.gridtimer.i18n.localizedUiText("撤销"))
+            }
+            IconButton(enabled = ready && model.reply?.canRedo == true,
+                onClick = { model.submit(canvasRequest("redo")) }) {
+                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = com.ofairyo.gridtimer.i18n.localizedUiText("重做"))
+            }
         }
         if (model.error.isNotBlank()) Text(model.error, Modifier.padding(horizontal = 14.dp, vertical = 5.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         if (connectFrom != null) Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)) {
@@ -1636,7 +1657,10 @@ private fun CanvasSurface(canvas: CanvasBoard, pages: Map<String,NoteEntry>, mod
     val primary = MaterialTheme.colorScheme.primary.toArgb()
     val surface = MaterialTheme.colorScheme.surface.toArgb()
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
-    val lineColor = MaterialTheme.colorScheme.outlineVariant.toArgb()
+    val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.19f).toArgb()
+    val lineColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f).toArgb()
+    val paperShadow = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f).toArgb()
+    val highlight = MaterialTheme.colorScheme.primaryContainer.toArgb()
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)).clipToBounds().onSizeChanged { size = it }) {
         Canvas(Modifier.fillMaxSize().semantics { contentDescription = "知识画布，${canvas.nodes.size} 张卡片，${canvas.edges.size} 条连线。通过卡片列表选择和编辑。" }
             .pointerInput(model,canvas.id,density) {
@@ -1712,7 +1736,7 @@ private fun CanvasSurface(canvas: CanvasBoard, pages: Map<String,NoteEntry>, mod
             native.save()
             native.translate(this.size.width/2-viewport.x*scale,this.size.height/2-viewport.y*scale)
             native.scale(scale,scale)
-            paint.color = lineColor; paint.style = Paint.Style.FILL
+            paint.color = gridColor; paint.style = Paint.Style.FILL
             val step = canvasGridStep(viewport.zoom, density)
             var gx = floor(left/step)*step
             while(gx <= right) { var gy=floor(top/step)*step; while(gy<=bottom) { native.drawCircle(gx,gy,0.8f/viewport.zoom,paint); gy+=step }; gx+=step }
@@ -1742,11 +1766,19 @@ private fun CanvasSurface(canvas: CanvasBoard, pages: Map<String,NoteEntry>, mod
                             native.drawCircle(cx, cy, radius + 2f / viewport.zoom, paint)
                         }
                     } else {
-                    paint.style=Paint.Style.FILL; paint.color=surface
-                    native.drawRoundRect(nodeX,nodeY,nodeX+node.width,nodeY+node.height,16f,16f,paint)
-                    paint.style=Paint.Style.STROKE; paint.strokeWidth=if(node.id==selected || node.id==focusNodeId || node.id==connectFrom) 2.5f/viewport.zoom else 1f/viewport.zoom
-                    paint.color=if(node.id==selected || node.id==focusNodeId || node.id==connectFrom) primary else canvasTint(node.color).copy(alpha=0.45f).toArgb()
-                    native.drawRoundRect(nodeX,nodeY,nodeX+node.width,nodeY+node.height,16f,16f,paint)
+                    val active = node.id == selected || node.id == focusNodeId || node.id == connectFrom
+                    paint.style = Paint.Style.FILL
+                    if (viewport.zoom >= 0.35f) {
+                        paint.color = paperShadow
+                        val lift = (if (active) 3f else 1.5f) / viewport.zoom
+                        native.drawRoundRect(nodeX, nodeY + lift, nodeX + node.width, nodeY + node.height + lift, 10f, 10f, paint)
+                    }
+                    paint.color = if (active) highlight else surface
+                    native.drawRoundRect(nodeX,nodeY,nodeX+node.width,nodeY+node.height,10f,10f,paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = (if (active) 2.5f else 1f) / viewport.zoom
+                    paint.color = if (active) primary else canvasTint(node.color).copy(alpha=0.45f).toArgb()
+                    native.drawRoundRect(nodeX,nodeY,nodeX+node.width,nodeY+node.height,10f,10f,paint)
                     paint.style=Paint.Style.FILL; paint.color=if (node.kind == "client") canvasTint("green").toArgb() else canvasTint(node.color).toArgb()
                     native.drawRoundRect(nodeX+12,nodeY+13,nodeX+16,nodeY+35,2f,2f,paint)
                     val textLayout = if(node.kind=="page") {
@@ -1769,7 +1801,9 @@ private fun CanvasSurface(canvas: CanvasBoard, pages: Map<String,NoteEntry>, mod
             Text(if (canvas.template == "customer_network") "客户、便签和知识页面都可以自由连接" else "添加便签或页面，自由组织卡片与连线", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             FilledTonalButton(onClick = onAddFirst, enabled = visualReady) { Text(if (canvas.template == "customer_network") "＋ 添加第一个客户" else "＋ 添加第一张便签") }
         }
-        Row(Modifier.align(Alignment.BottomEnd).padding(10.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), RoundedCornerShape(18.dp)), verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.align(Alignment.BottomEnd).padding(10.dp)
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+            .paperEdge(MaterialTheme.colorScheme.primary).horizontalScroll(rememberScrollState()), verticalAlignment=Alignment.CenterVertically) {
             TextButton(enabled=visualReady, onClick={
                 val nodes=canvas.nodes
                 if(nodes.isNotEmpty() && size.width>0 && size.height>0) {
@@ -1819,7 +1853,7 @@ private fun CanvasSurface(canvas: CanvasBoard, pages: Map<String,NoteEntry>, mod
             Surface(Modifier.fillMaxWidth().fillMaxHeight(0.84f).padding(horizontal = 12.dp), shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("画布总览", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        DeskHeading(DeskMark.BOARD, "画布总览", Modifier.weight(1f))
                         TextButton(onClick = { overview = false }) { Text("关闭") }
                     }
                     Text("点击概览中的位置跳转。这里仅浏览，不会改变已保存的缩放范围。",

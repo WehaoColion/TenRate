@@ -1,3 +1,4 @@
+// 3.0.3.153 - 确认发送前突出接收方，放大字体时操作区可滚动。
 //! Final Android legal-analysis UI transform. Run after every older source transform.
 //! Only the explicit confirmation handler may start a model request.
 
@@ -168,8 +169,10 @@ const LEGAL_REPLACEMENTS: &[(&str, &str, &str)] = &[
         r####"        LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),"####,
         r####"        // Outside LazyColumn: actions cannot be buried by notes, omissions or old reports.
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.56f)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val action = legalActionState(
@@ -180,7 +183,8 @@ const LEGAL_REPLACEMENTS: &[(&str, &str, &str)] = &[
                 recipient != null, current?.capturedData == latestAppData
             )
             Button(
-                modifier = Modifier.fillMaxWidth().testTag("legal_primary_action"),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("legal_primary_action"),
+                shape = RoundedCornerShape(11.dp),
                 enabled = action.action != LegalPrimaryAction.WAIT,
                 onClick = {
                     when (action.action) {
@@ -195,7 +199,7 @@ const LEGAL_REPLACEMENTS: &[(&str, &str, &str)] = &[
                     }
                 }
             ) { Text(action.label) }
-            Text(action.hint, style = MaterialTheme.typography.bodySmall)
+            Text(action.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall,
                 maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (running) {
@@ -219,6 +223,7 @@ const LEGAL_REPLACEMENTS: &[(&str, &str, &str)] = &[
                 }
             }
         }
+        }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),"####,
     ),
@@ -229,11 +234,12 @@ const LEGAL_REPLACEMENTS: &[(&str, &str, &str)] = &[
     if (consent != null && current != null) {
         AlertDialog(
             onDismissRequest = { pendingConsent = null },
-            title = { Text("确认发送并开始分析") },
+            title = { DeskHeading(DeskMark.FILE, "确认发送并开始分析") },
             text = {
                 Column(modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("接收方：${legalRecipient(consent.baseUrl) ?: "地址无效"}")
+                    Text("接收方：${legalRecipient(consent.baseUrl) ?: "地址无效"}",
+                        color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                     Text("模型：${consent.model}")
                     Text("资料：${current.manifest.optInt("evidenceCount")} 条；约 ${formatLegalBytes(current.manifest.optLong("uploadBytes"))}")
                     Text("快照时间：${formatLegalTime(current.manifest.optLong("capturedAtEpochMillis"))}")

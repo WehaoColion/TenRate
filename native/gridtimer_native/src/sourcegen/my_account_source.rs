@@ -1,3 +1,4 @@
+// 3.0.3.153 - 账户状态与同步消息分列，主题实色预览，存储按实际进度显示。
 // 3.0.3.151 - 展示续做进度和当前后台运行状态。
 // 3.0.3.150 - 显示本机容量、整理进度和比对结果。
 // v3.0.2.62 - Show actual storage maintenance stages and exact recovered bytes.
@@ -21,7 +22,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -163,66 +170,53 @@ internal fun MyAccountScreen(
             .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)),
         contentPadding = PaddingValues(
-            start = 20.dp,
-            top = 18.dp,
-            end = 20.dp,
+            start = 16.dp,
+            top = 10.dp,
+            end = 16.dp,
             bottom = bottomContentPadding + 28.dp
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = myPageText(MyPageText.TITLE),
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
-                )
-                Text(
-                text = if (syncSession.loggedIn) syncSession.email else myPageText(MyPageText.ACCOUNT_FALLBACK),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                )
-            }
+            DeskHeading(DeskMark.BADGE, myPageText(MyPageText.TITLE),
+                Modifier.fillMaxWidth().padding(vertical = 4.dp))
         }
 
         item {
             CompactSettingsCard {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth().perforatedRule(MaterialTheme.colorScheme.outlineVariant)
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = myPageText(MyPageText.ACCOUNT),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(text = myPageText(MyPageText.ACCOUNT), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium)
+                        Text(text = if (syncSession.loggedIn) syncSession.email else myPageText(MyPageText.ACCOUNT_FALLBACK),
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    }
                     AccountStatusPill(
                         label = if (syncSession.loggedIn) myPageText(MyPageText.LOGGED_IN) else myPageText(MyPageText.LOGGED_OUT),
                         active = syncSession.loggedIn
                     )
                 }
+                if (syncSession.syncing) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
                 if (syncSession.loggedIn) {
-                    Text(
-                        text = localizedUiText(
-                            if (syncSession.lastMessage.startsWith("Authenticated response omitted its token owner."))
-                                "上次账户同步未完成，请点立即同步重试。AI 可使用本机保存的配置。"
-                            else syncSession.lastMessage.ifBlank { myPageText(MyPageText.WAITING_SYNC) }
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        DeskObject(DeskMark.SYNC, Modifier.size(26.dp))
+                        Text(
+                            text = localizedUiText(
+                                if (syncSession.lastMessage.startsWith("Authenticated response omitted its token owner."))
+                                    "上次账户同步未完成，请点立即同步重试。AI 可使用本机保存的配置。"
+                                else syncSession.lastMessage.ifBlank { myPageText(MyPageText.WAITING_SYNC) }
+                            ),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    )
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -231,6 +225,7 @@ internal fun MyAccountScreen(
                             label = if (syncSession.syncing) myPageText(MyPageText.SYNCING) else myPageText(MyPageText.SYNC_NOW),
                             accent = MaterialTheme.colorScheme.primary,
                             enabled = !syncSession.syncing,
+                            primary = true,
                             onClick = onSyncNow
                         )
                         CompactActionButton(
@@ -338,6 +333,7 @@ internal fun MyAccountScreen(
                             label = if (syncSession.syncing) myPageText(MyPageText.PROCESSING) else myPageText(MyPageText.SIGN_IN),
                             accent = MaterialTheme.colorScheme.primary,
                             enabled = !syncSession.syncing,
+                            primary = true,
                             onClick = { onLogin(email, password) }
                         )
                         CompactActionButton(
@@ -411,7 +407,7 @@ internal fun MyAccountScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🌐", style = MaterialTheme.typography.titleLarge)
+                    DeskObject(DeskMark.LANGUAGE, Modifier.size(28.dp))
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -421,8 +417,7 @@ internal fun MyAccountScreen(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Text(
-                            text = "${selectedLanguage.displayFlag(systemLocale)} " +
-                                if (selectedLanguage == AppLanguage.SYSTEM) myPageText(MyPageText.SYSTEM_LANGUAGE)
+                            text = if (selectedLanguage == AppLanguage.SYSTEM) myPageText(MyPageText.SYSTEM_LANGUAGE)
                                 else selectedLanguage.nativeName,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -501,26 +496,32 @@ internal fun MyAccountScreen(
 
         item {
             CompactSettingsCard {
-                Text(
-                    text = myPageText(MyPageText.APPEARANCE),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                DeskHeading(DeskMark.TOOLBOX, myPageText(MyPageText.APPEARANCE))
+                val modes = listOf(
+                    ThemeMode.SYSTEM to myPageText(MyPageText.SYSTEM_THEME),
+                    ThemeMode.LIGHT to myPageText(MyPageText.LIGHT_THEME),
+                    ThemeMode.DARK to myPageText(MyPageText.DARK_THEME),
+                    ThemeMode.OLED to myPageText(MyPageText.OLED_THEME)
                 )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(
-                        ThemeMode.SYSTEM to myPageText(MyPageText.SYSTEM_THEME),
-                        ThemeMode.LIGHT to myPageText(MyPageText.LIGHT_THEME),
-                        ThemeMode.DARK to myPageText(MyPageText.DARK_THEME),
-                        ThemeMode.OLED to myPageText(MyPageText.OLED_THEME)
-                    ).forEach { (mode, label) ->
-                        CompactThemeChoice(
-                            label = label,
-                            selected = appData.resolvedThemeMode == mode,
-                            onClick = { onThemeModeSelected(mode) }
-                        )
+                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    val perRow = when {
+                        maxWidth >= 520.dp * density.fontScale -> 4
+                        maxWidth >= 240.dp * density.fontScale -> 2
+                        else -> 1
+                    }
+                    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        modes.chunked(perRow).forEach { group ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                group.forEach { (mode, label) ->
+                                    CompactThemeChoice(
+                                        modifier = Modifier.weight(1f), mode = mode, label = label,
+                                        selected = appData.resolvedThemeMode == mode,
+                                        onClick = { onThemeModeSelected(mode) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -533,18 +534,20 @@ internal fun MyAccountScreen(
                 val running = phase.running
                 val chinese = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]?.language == "zh"
                 val heading = if (chinese) "存储整理" else "Storage maintenance"
-                Text(heading, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                DeskHeading(DeskMark.FILE, heading)
                 Text(if (chinese) "回收数据库空闲空间，不删除正文、版本或附件。" else "Reclaim unused database space without deleting documents, versions or attachments.", style = MaterialTheme.typography.bodySmall)
                 val context = LocalContext.current
                 fun capacity(bytes: Long) = android.text.format.Formatter.formatFileSize(context, bytes)
                 val info = storageInfo?.takeIf { it.owner == workspaceKey }
                 if (info != null) {
                     val currentSize = if (running) storageMaintenance.progress?.bytes ?: info.bytes else info.bytes
-                    Text(if (chinese) "本机数据库  " + capacity(currentSize)
-                        else "Local database  " + capacity(currentSize), style = MaterialTheme.typography.bodyMedium)
-                    Text(if (chinese) "当前工作区  " + capacity(info.current) + "    附件  " + capacity(info.mediaBytes)
-                        else "Workspace  " + capacity(info.current) + "    Files  " + capacity(info.mediaBytes),
-                        style = MaterialTheme.typography.bodySmall)
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow).insetFace().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StorageAmount(if (chinese) "本机数据库" else "Local database", capacity(currentSize))
+                        StorageAmount(if (chinese) "当前工作区" else "Workspace", capacity(info.current))
+                        StorageAmount(if (chinese) "附件" else "Files", capacity(info.mediaBytes))
+                    }
                     Text(if (chinese) "历史 " + info.all + " 条，已共享 " + info.shared + " 条，旧分块 " + info.legacyBlocks + " 条"
                         else "History " + info.all + " · Shared " + info.shared + " · Older blocks " + info.legacyBlocks,
                         style = MaterialTheme.typography.bodySmall)
@@ -578,7 +581,13 @@ internal fun MyAccountScreen(
                     } else {
                         if (chinese) "请保持本页打开，整理期间暂停编辑。" else "Keep this page open and wait to edit."
                     }, style = MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    val scan = storageMaintenance.progress
+                    if (phase == StorageMaintenancePhase.HISTORY && scan != null && scan.total > 0L) {
+                        LinearProgressIndicator(progress = { (scan.examined.toFloat() / scan.total.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                     Text(
                         when (phase) {
                             StorageMaintenancePhase.COOLING -> if (chinese) "正在等手机降温，稍后自动继续" else "Waiting for the device to cool"
@@ -767,14 +776,14 @@ private fun AndroidAiSettingsCard(
     }
     Surface(
         modifier = Modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("AI", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold))
+                    DeskHeading(DeskMark.LAMP, "AI")
                     Text(summary, style = MaterialTheme.typography.bodySmall,
                         color = if (outcome != null && !outcome.ok) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -786,7 +795,8 @@ private fun AndroidAiSettingsCard(
                 }
             }
             if (configuration.apiKey.isNotBlank() && !dirty && outcome == null) {
-                Text("连接检测可选。AI 请求直接发往配置的接口，独立于账户同步。", style = MaterialTheme.typography.bodySmall)
+                Text("连接检测可选。AI 请求直接发往配置的接口，独立于账户同步。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             AiFeatureEntry(
                 title = "问 AI",
@@ -965,14 +975,14 @@ private fun AiFeatureEntry(title: String, detail: String, action: String, enable
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
             .semantics { role = Role.Button }.clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (enabled) 0.62f else 0.24f)
+        color = if (enabled) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceVariant
     ) {
-        Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.machinedFace().padding(13.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
-                Text(detail, style = MaterialTheme.typography.bodySmall)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(action, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(action, style = MaterialTheme.typography.labelLarge, color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -993,8 +1003,8 @@ internal fun AndroidUpdateHistorySection() {
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -1012,6 +1022,7 @@ internal fun AndroidUpdateHistorySection() {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                DeskObject(DeskMark.HISTORY, Modifier.size(28.dp))
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -1252,19 +1263,29 @@ private fun AndroidUpdateHistoryEntry(
 }
 
 @Composable
+private fun StorageAmount(title: String, value: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
 private fun CompactSettingsCard(content: @Composable () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxWidth().paperEdge(MaterialTheme.colorScheme.primary).padding(15.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
             content()
         }
@@ -1292,49 +1313,45 @@ private fun AccountStatusPill(label: String, active: Boolean) {
 
 @Composable
 private fun CompactThemeChoice(
+    modifier: Modifier,
+    mode: ThemeMode,
     label: String,
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val accent = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    val sample = remember(mode, dark) { themeSample(mode, dark) }
+    val palette = MaterialTheme.colorScheme
+    val rim = if (selected) palette.primary else palette.outlineVariant
+    val shape = RoundedCornerShape(11.dp)
     Surface(
-        modifier = Modifier
-            .clip(RoundedCornerShape(15.dp))
-            .semantics {
-                this.selected = selected
-                role = Role.RadioButton
-            }
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(15.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
-        },
-        border = BorderStroke(1.dp, accent.copy(alpha = if (selected) 0.72f else 0.24f))
+        modifier = modifier.clip(shape).selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        shape = shape,
+        color = if (selected) palette.primaryContainer else palette.surfaceContainerLow,
+        border = BorderStroke(if (selected) 2.dp else 1.dp, rim)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                modifier = Modifier.size(14.dp),
-                shape = CircleShape,
-                color = if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent,
-                border = BorderStroke(1.dp, accent)
-            ) {}
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold
-                )
-            )
+        Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                .background(sample.background).insetFace().padding(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(20.dp).background(sample.secondary, CircleShape), contentAlignment = Alignment.Center) {
+                    Spacer(Modifier.size(10.dp).background(sample.surface, CircleShape))
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Spacer(Modifier.fillMaxWidth(0.86f).height(4.dp).background(sample.onSurface, CircleShape))
+                    Spacer(Modifier.fillMaxWidth(0.55f).height(3.dp).background(sample.onSurfaceVariant, CircleShape))
+                }
+                Spacer(Modifier.size(13.dp).background(sample.tertiary, RoundedCornerShape(4.dp)))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(Modifier.size(14.dp), shape = CircleShape, color = palette.surface,
+                    border = BorderStroke(1.dp, rim)) {
+                    if (selected) Spacer(Modifier.size(14.dp).padding(3.dp).background(rim, CircleShape))
+                }
+                Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) palette.onPrimaryContainer else palette.onSurface,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+            }
         }
     }
 }
@@ -1344,25 +1361,23 @@ private fun CompactActionButton(
     label: String,
     accent: androidx.compose.ui.graphics.Color,
     enabled: Boolean,
+    primary: Boolean = false,
     onClick: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .semantics { role = Role.Button }
-            .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = accent.copy(alpha = if (enabled) 0.14f else 0.06f),
-        border = BorderStroke(1.dp, accent.copy(alpha = if (enabled) 0.24f else 0.10f))
+    val palette = MaterialTheme.colorScheme
+    val face = if (enabled && primary) accent else palette.surfaceContainerLow
+    val ink = if (!enabled) palette.onSurfaceVariant.copy(alpha = 0.64f)
+        else if (primary) bestContrastingContentColor(accent) else accent
+    val tap = rememberHapticPerformer()
+    Box(
+        modifier = Modifier.heightIn(min = 46.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, role = Role.Button) { tap(); onClick() }
+            .padding(vertical = 2.dp)
+            .keyFace(face, palette.outlineVariant, 10.dp, enabled)
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-            style = MaterialTheme.typography.labelLarge.copy(
-                color = accent.copy(alpha = if (enabled) 0.94f else 0.42f),
-                fontWeight = FontWeight.SemiBold
-            )
-        )
+        Text(label, style = MaterialTheme.typography.labelLarge, color = ink, fontWeight = FontWeight.SemiBold)
     }
 }
 "####;

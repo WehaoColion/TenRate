@@ -1,3 +1,4 @@
+// 3.0.3.153 - 提问与回答分层，提问原文直接显示。
 // 3.0.3.152 - 保留原对话回调，入口移至知识工具栏。
 // v2.23.2.24 - Bind document sources to a fresh readable target and isolate projection failures.
 // v2.23.2.23 - Bind review mode and verified draft state to the save boundary.
@@ -1790,10 +1791,13 @@ private fun KnowledgeAiDialog(
                 if (!agentMode) {
                     items(conversation, key = { "turn-${it.id}" }) { entry ->
                         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Surface(shape = RoundedCornerShape(16.dp), color = notesAccentColor.copy(alpha = 0.10f)) {
-                                Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                                    Text("你", style = MaterialTheme.typography.labelSmall, color = notesAccentColor)
-                                    Text(entry.turn.question, style = MaterialTheme.typography.bodyLarge)
+                            Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                                Column(modifier = Modifier.fillMaxWidth().bookBinding(notesAccentColor, 4.dp)
+                                    .padding(start = 16.dp, top = 10.dp, end = 12.dp, bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("你", style = MaterialTheme.typography.labelMedium, color = notesAccentColor)
+                                    DocumentText(entry.turn.question, style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface)
                                     if (entry.imageCount > 0) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text("附图 " + entry.imageCount + " 张", style = MaterialTheme.typography.labelSmall)
@@ -1806,7 +1810,8 @@ private fun KnowledgeAiDialog(
                                     }
                                 }
                             }
-                            Text("AI", style = MaterialTheme.typography.labelSmall)
+                            Text("AI", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(top = 6.dp))
                             AndroidRenderedMarkdown(entry.turn.answer, modifier = Modifier.fillMaxWidth())
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = {

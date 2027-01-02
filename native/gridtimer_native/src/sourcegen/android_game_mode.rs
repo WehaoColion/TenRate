@@ -1,3 +1,4 @@
+// 3.0.3.153 - 工作和游戏切换键独立选中态与收纳位置。
 // v3.0.3.41 - Route a claimed game interval through the shared alarm-stream break bell.
 // v3.0.3.34 - Keep reminder delivery optional when notifications are disabled or revoked.
 // v3.0.3.33 - Check exact-alarm access before scheduling game reminders.
@@ -77,8 +78,8 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
             replace(
                 &mut source,
                 "    val contentPadding = if (compactLayout) 16.dp else 20.dp\n    val contentSpacing = if (compactLayout) 14.dp else 16.dp\n",
-                r####"    val contentPadding = if (compactLayout) 16.dp else 20.dp
-    val contentSpacing = if (compactLayout) 14.dp else 16.dp
+                r####"    val contentPadding = if (compactLayout) 11.dp else 14.dp
+    val contentSpacing = if (compactLayout) 8.dp else 10.dp
     val context = LocalContext.current
     var gameTimerMode by remember(slot.id) {
         mutableStateOf(GameTimerModeStore.modeForSlot(context, slot.id))
@@ -107,7 +108,7 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    GameTimerModeFanSelector(
+                    GameTimerModeSwitch(
                         mode = gameTimerMode,
                         enabled = !modeChangePending,
                         onSelect = { nextMode ->
@@ -130,7 +131,6 @@ pub fn render(path: &str, base: &str) -> Result<String, String> {
                             }
                         }
                     )
-                    SlotBadge(id = slot.id)
                 }"####,
             )?;
             replace(
@@ -921,70 +921,38 @@ private fun Modifier.timerControlTag(id: String, accessibleName: String? = null)
     }.testTag(id)
 
 @Composable
-private fun GameTimerModeFanSelector(
+private fun GameTimerModeSwitch(
     mode: GameTimerMode,
     enabled: Boolean = true,
     onSelect: (GameTimerMode) -> Unit
 ) {
     val workSelected = mode == GameTimerMode.WORK
-    val workColor by animateColorAsState(
-        targetValue = if (workSelected) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
-        },
-        animationSpec = tween(180),
-        label = "work-mode-fan"
-    )
-    val gameColor by animateColorAsState(
-        targetValue = if (!workSelected) {
-            MaterialTheme.colorScheme.secondary.copy(alpha = 0.20f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f)
-        },
-        animationSpec = tween(180),
-        label = "game-mode-fan"
-    )
+    val palette = MaterialTheme.colorScheme
+    val switchFace = palette.surfaceContainerLow
+    val switchTrack = palette.surfaceContainerHigh
     val workDescription = com.ofairyo.gridtimer.i18n.localizedUiText(
         if (workSelected) "工作模式，当前已选中" else "选择工作模式"
     )
     val gameDescription = com.ofairyo.gridtimer.i18n.localizedUiText(
         if (!workSelected) "游戏模式，当前已选中" else "选择游戏模式"
     )
-    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
-    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
-    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.25f)
-    Box(modifier = Modifier.size(width = 112.dp * fontScale, height = 48.dp * fontScale)
-        .selectableGroup()) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            // Keep both fans, including their outlines, inside their own hit regions.
-            val mid = size.width / 2f
-            val inset = 1.dp.toPx()
-            val height = size.height
-            val stroke = Stroke(width = 1.dp.toPx())
-            fun fan(left: Boolean): androidx.compose.ui.graphics.Path {
-                val outer = if (left) inset else size.width - inset
-                val inner = if (left) mid - inset else mid + inset
-                return androidx.compose.ui.graphics.Path().apply {
-                    moveTo(inner, inset)
-                    cubicTo(inner, inset, outer, inset, outer, height * 0.34f)
-                    lineTo(outer, height * 0.70f)
-                    cubicTo(outer, height * 0.83f, inner, height - inset, inner, height - inset)
-                    close()
-                }
-            }
-            val workPath = fan(!rtl)
-            val gamePath = fan(rtl)
-            drawPath(workPath, workColor)
-            drawPath(gamePath, gameColor)
-            drawPath(workPath, outlineColor, style = stroke)
-            drawPath(gamePath, outlineColor, style = stroke)
-        }
+    val scale = LocalDensity.current.fontScale.coerceIn(1f, 1.45f)
+    val cap = RoundedCornerShape(10.dp)
+    Box(modifier = Modifier.size(width = 114.dp * scale, height = 54.dp * scale)
+        .selectableGroup()
+        .clip(RoundedCornerShape(12.dp))
+        .background(switchTrack)
+        .insetFace()
+        .padding(3.dp)) {
+        val seat = Modifier.clip(cap).background(switchFace)
+            .border(1.dp, palette.outlineVariant, cap)
+            .machinedFace()
         Row(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .then(if (workSelected) seat else Modifier)
                     .timerControlTag("game_timer_mode_work", workDescription)
                     .selectable(selected = workSelected, enabled = enabled, role = Role.RadioButton) { onSelect(GameTimerMode.WORK) },
                 contentAlignment = Alignment.Center
@@ -1002,6 +970,7 @@ private fun GameTimerModeFanSelector(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .then(if (!workSelected) seat else Modifier)
                     .timerControlTag("game_timer_mode_game", gameDescription)
                     .selectable(selected = !workSelected, enabled = enabled, role = Role.RadioButton) { onSelect(GameTimerMode.GAME) },
                 contentAlignment = Alignment.Center

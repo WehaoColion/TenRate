@@ -1,3 +1,5 @@
+[Android 3.0.3.153 全局界面更新](android/release_notes_v3.0.3.153.md)。
+
 [Android 3.0.3.152 知识首页与目录改版](android/release_notes_v3.0.3.152.md)。
 
 [Android 3.0.3.151 后台整理与进度通知](android/release_notes_v3.0.3.151.md)。

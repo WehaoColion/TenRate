@@ -1,3 +1,4 @@
+// 3.0.3.153 - 风险核对报告改用带分隔线的纸张。
 // Android finance review UI. Generated Kotlin is derived from this Rust source.
 pub const PATH: &str = "com/ofairyo/gridtimer/ui/FinanceRiskV2Panel.kt";
 
@@ -11,7 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -391,12 +393,15 @@ fun FinanceRiskV2Panel(
 
 @Composable
 private fun FinanceRiskV2Section(title: String, content: @Composable () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    SmartisanCardSurface(modifier = Modifier.fillMaxWidth(), accent = MaterialTheme.colorScheme.secondary,
+        containerColor = MaterialTheme.colorScheme.surface) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.fillMaxWidth().perforatedRule(MaterialTheme.colorScheme.outlineVariant)
+                    .padding(bottom = 9.dp))
             content()
         }
     }

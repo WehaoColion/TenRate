@@ -1,3 +1,4 @@
+// 3.0.3.153 - 记录五个主页面及常用操作的改版。
 // 3.0.3.152 - 记录知识首页和目录变化。
 // 3.0.3.151 - 手动整理的前台通知与续做。
 // 3.0.3.150 - 显示历史整理与回收变化。
@@ -223,6 +224,25 @@ internal fun AndroidUpdateEntry.toClipboardText(): String = buildString {
 }
 
 internal val androidUpdateHistory: List<AndroidUpdateEntry> = listOf(
+    AndroidUpdateEntry(
+        version = "3.0.3.153",
+        updatedAt = "",
+        summary = "工作台、便签、知识、风控与我的统一改版",
+        sections = listOf(
+            AndroidUpdateSection("计时与历史", listOf(
+                "顶部表盘显示当前任务的用时。工作与游戏用双位开关切换。",
+                "拖动计时格后，详情、快捷操作和历史筛选显示相同的格子编号。"
+            )),
+            AndroidUpdateSection("便签与知识", listOf(
+                "点折角便签继续写。待办、会议、复盘和搜索放在一起，加密便签隐藏预览。",
+                "知识页可以看清保存到了哪一步。画布选中卡片时，纸面和边框一起变化。"
+            )),
+            AndroidUpdateSection("风控与我的", listOf(
+                "日账分列收入、支出和净现金流。点击日期可以修改查看范围，快捷记账仍记入今天。",
+                "外观设置可直接预览主题配色，账户和同步结果分开显示。"
+            ))
+        )
+    ),
     AndroidUpdateEntry(
         version = "3.0.3.152",
         updatedAt = "",

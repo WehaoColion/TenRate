@@ -1,3 +1,4 @@
+// 3.0.3.153 - 底栏文字由按键按字号排版，去掉重复的字符串替换。
 // 3.0.3.152 - 补齐知识入口与目录状态的英文文案。
 // v3.0.2.48 - Localize final UI emission and core navigation in every supported locale.
 // v2.22.49.10 - Localize Android interface text from bundled language catalogs.
@@ -462,32 +463,9 @@ pub fn render(path: &str, source: &str) -> String {
                 "text = \"${localizedUiText(\"格子\")} ${displayIndex.toString().padStart(2, '0')}\"",
             )
             .replace(
-                "text = \"格子 ${slot.id.toString().padStart(2, '0')} 快捷操作\"",
-                "text = \"${localizedUiText(\"格子\")} ${slot.id.toString().padStart(2, '0')} ${localizedUiText(\"快捷操作\")}\"",
+                "text = \"格子 ${displayIndex.toString().padStart(2, '0')} 快捷操作\"",
+                "text = \"${localizedUiText(\"格子\")} ${displayIndex.toString().padStart(2, '0')} ${localizedUiText(\"快捷操作\")}\"",
             );
-        let start = localized.find("private fun DockNavigationButton(");
-        let end = localized.find("private fun HeaderBlock(");
-        if let (Some(start), Some(end)) = (start, end) {
-            let mut button = localized[start..end].to_owned();
-            button = button.replacen(".size(28.dp)", ".size(24.dp)", 1);
-            button = button.replacen("size = 25.dp", "size = 23.dp", 1);
-            button = button.replacen(
-                "Spacer(modifier = Modifier.height(2.dp))",
-                "Spacer(modifier = Modifier.height(1.dp))",
-                1,
-            );
-            button = button.replacen(
-                "maxLines = 1,\n                softWrap = false,",
-                "maxLines = 2,\n                softWrap = true,",
-                1,
-            );
-            button = button.replacen(
-                "style = MaterialTheme.typography.labelMedium.copy(\n                    color = contentColor,\n                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,\n                    lineHeight = 14.sp",
-                "style = MaterialTheme.typography.labelSmall.copy(\n                    color = contentColor,\n                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,\n                    fontSize = when {\n                        label.length > 10 -> 10.sp\n                        label.length > 6 -> 11.sp\n                        else -> 12.sp\n                    },\n                    lineHeight = 12.sp",
-                1,
-            );
-            return format!("{}{}{}", &localized[..start], button, &localized[end..]);
-        }
         return localized;
     }
     localized

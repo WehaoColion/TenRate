@@ -1,3 +1,4 @@
+// 3.0.3.153 - 合并重复新建入口，增加单独清除搜索的按钮。
 // v2.23.2.22 - Put compact sticky search beside presets and preserve active queries.
 // v2.23.2.21 - Make empty sticky folder views recoverable and test filter resets.
 // v2.23.2 - Recover complete knowledge lists when native grouping is incomplete.
@@ -73,6 +74,8 @@ const STICKY_PRESET_CALL: &str = r####"                StickyNotePresetRow(
 const STICKY_PRESET_CALL_WITH_SEARCH: &str = r####"                StickyNotePresetRow(
                     query = query,
                     onQueryChange = onQueryChange,
+                    setupExpanded = setupExpanded,
+                    onToggleSetup = { setupExpanded = !setupExpanded },
                     onCreatePreset = onCreateNote
                 )"####;
 
@@ -143,6 +146,8 @@ const STICKY_PRESET_ROW_WITH_SEARCH: &str = r####"@OptIn(ExperimentalLayoutApi::
 private fun StickyNotePresetRow(
     query: String,
     onQueryChange: (String) -> Unit,
+    setupExpanded: Boolean,
+    onToggleSetup: () -> Unit,
     onCreatePreset: (NoteDraftPreset) -> Unit
 ) {
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
@@ -153,12 +158,6 @@ private fun StickyNotePresetRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ChoicePill(
-                text = "闪念",
-                selected = false,
-                accent = notesAccentColor,
-                onClick = { onCreatePreset(NoteDraftPreset.BLANK) }
-            )
             ChoicePill(
                 text = "待办",
                 selected = false,
@@ -176,6 +175,12 @@ private fun StickyNotePresetRow(
                 selected = false,
                 accent = accentFor("red"),
                 onClick = { onCreatePreset(NoteDraftPreset.REVIEW) }
+            )
+            ChoicePill(
+                text = if (setupExpanded) "收起" else "筛选",
+                selected = setupExpanded,
+                accent = notesAccentColor,
+                onClick = onToggleSetup
             )
             ChoicePill(
                 text = "搜索",
@@ -199,14 +204,14 @@ private fun StickyNotePresetRow(
                     )
                 },
                 trailingIcon = {
-                    Text(
-                        text = "${query.length}/64",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (query.isNotEmpty()) {
+                        androidx.compose.material3.IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = localizedUiText("清空搜索"))
+                        }
+                    }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(18.dp)
+                shape = RoundedCornerShape(10.dp)
             )
         }
     }

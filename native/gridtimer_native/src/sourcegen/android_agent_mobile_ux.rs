@@ -1,3 +1,4 @@
+// 3.0.3.153 - 问答输入、发送与历史操作接入统一控件。
 // v3.0.2.40 - Ensure compact AI composer focus extension is imported by the Rust generator.
 // v3.0.2.39 - Compact AI conversation layout, independent history and real emulator gate.
 // Android Agent mobile UX: task-first flow and honest foreground-only execution.
@@ -206,11 +207,11 @@ fn compact_chat_surface(source: &mut String) -> Result<(), String> {
     replace_once(source, "Box(modifier = Modifier.fillMaxSize().padding(8.dp).imePadding().navigationBarsPadding()",
         "Box(modifier = Modifier.fillMaxSize().imePadding().navigationBarsPadding()")?;
     replace_once(source, "shape = RoundedCornerShape(24.dp), color = flowusPanelBackground(), border = BorderStroke(1.dp, flowusBorderColor()))",
-        "shape = RoundedCornerShape(if (agentMode) 24.dp else 0.dp), color = flowusPanelBackground(), border = BorderStroke(if (agentMode) 1.dp else 0.dp, flowusBorderColor()))")?;
+        "shape = RoundedCornerShape(if (agentMode) 16.dp else 0.dp), color = MaterialTheme.colorScheme.surface, border = if (agentMode) BorderStroke(1.dp, flowusBorderColor()) else null)")?;
     replace_once(source, "Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp))",
         "Column(modifier = Modifier.fillMaxSize().padding(horizontal = if (agentMode) 16.dp else 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp))")?;
     replace_once(source, r####"Text(if (agentMode) "任务助手" else "AI 问答", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)"####,
-        r####"Text(if (agentMode) "任务助手" else "AI 问答", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)"####)?;
+        r####"DeskHeading(DeskMark.LAMP, if (agentMode) "任务助手" else "AI 问答", Modifier.weight(1f))"####)?;
     replace_once(source, r####"onClick = { showChatHistory = !showChatHistory }) { Text("历史") }"####,
         r####"onClick = { showChatHistory = !showChatHistory; showChatOptions = false }) { Text(if (showChatHistory) "返回对话" else "历史") }"####)?;
     replace_once(source, r####"CapsuleAction(text = "关闭", icon = Icons.Rounded.Close, onClick = { requestAgentExit() })"####,
@@ -295,6 +296,8 @@ fn compact_chat_surface(source: &mut String) -> Result<(), String> {
                         compact = true,
                         trailingAction = {
                             androidx.compose.material3.Button(
+                                shape = RoundedCornerShape(11.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 enabled = historyReady && historyError.isBlank() && pendingTurn == null &&
                                     !savingConversation && !busy && !agentBusy && configuration.testable && !imageModelUnsupported && question.isNotBlank() &&
                                     (queryMode == KnowledgeAiMode.DIRECT || sourceCandidates.isNotEmpty()),
@@ -320,7 +323,11 @@ fn compact_chat_surface(source: &mut String) -> Result<(), String> {
             onValueChange = { if (it.length <= 1000) onQuestionChange(it) },
             placeholder = { Text(hint) },
             minLines = 1, maxLines = 3,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant),
             interactionSource = interactions,
             modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                 .bringIntoViewRequester(bringIntoView)

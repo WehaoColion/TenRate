@@ -1,3 +1,4 @@
+// 3.0.3.153 - 风控核对进度与账目字段分层，金额完整换行。
 //! Task-oriented finance UI. Preserve native results and all explicit review writes.
 //! Applied after the legal workflow, to the actual generated Android entry points.
 
@@ -120,10 +121,11 @@ const LEGAL_HERO: &str = r####"                Surface(shape = RoundedCornerShap
                 }"####;
 
 const COMPACT_LEGAL_HERO: &str = r####"                Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().bookBinding(MaterialTheme.colorScheme.primary, 5.dp)
+                        .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("法律风险分析", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                DeskHeading(DeskMark.FILE, "法律风险分析")
                                 Text(if (syncSession.aiApiKey.isBlank()) "可先在本机整理资料" else "${syncSession.aiModel} · 确认后才发送",
                                     style = MaterialTheme.typography.bodySmall, maxLines = 1,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -132,7 +134,8 @@ const COMPACT_LEGAL_HERO: &str = r####"                Surface(shape = RoundedCo
                         }
                         androidx.compose.material3.Button(
                             onClick = { showLegalRisk = true },
-                            modifier = Modifier.fillMaxWidth().testTag("legal_open_analysis")
+                            shape = RoundedCornerShape(11.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("legal_open_analysis")
                         ) { Text("开始 AI 分析") }
                     }
                 }"####;
@@ -234,7 +237,8 @@ const WORKSPACE: &str = r####"        var savedRoute by remember(workspaceKey, m
         val hasAnomaly = financeOptionalLong(risk, "anomalyAmount") != null
         val hasRecordedDay = risk.optLong("recordedDays") > 0L
         val baselineCount = (risk.optJSONArray("baselineMonths") ?: JSONArray()).length()
-        androidx.compose.material3.TabRow(selectedTabIndex = route.page.ordinal) {
+        androidx.compose.material3.TabRow(selectedTabIndex = route.page.ordinal,
+            containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.secondary) {
             FinanceWorkspacePage.values().forEach { page ->
                 androidx.compose.material3.Tab(selected = route.page == page,
                     onClick = { savedRoute = route.select(page) },
@@ -249,7 +253,8 @@ const WORKSPACE: &str = r####"        var savedRoute by remember(workspaceKey, m
                     Text(financeWorkspaceRiskLabel(state), style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (state == "CRITICAL" || state == "TIGHT") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-                    Text(financeWorkspaceRiskReason(risk.optString("reasonCode")), style = MaterialTheme.typography.bodyMedium)
+                    Text(financeWorkspaceRiskReason(risk.optString("reasonCode")),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val safe = financeOptionalLong(risk, "safeToSpend")
                     val safeDisplay = when {
                         safe == null -> "待核对"
@@ -264,6 +269,13 @@ const WORKSPACE: &str = r####"        var savedRoute by remember(workspaceKey, m
                         FinanceWorkspaceMetric("已录净现金流", if (hasRecordedDay) financeYuan(risk.optLong("recordedNetCashflow")) else "未记录", Modifier.weight(1f))
                         FinanceWorkspaceMetric("30 天预计余额", financeKnownYuan(risk, "projectedBalance30Days"), Modifier.weight(1f))
                     }
+                    Row(Modifier.fillMaxWidth().padding(top = 7.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        repeat(4) { index ->
+                            Spacer(Modifier.weight(1f).height(5.dp)
+                                .background(if (index < 4 - remainingReviews) MaterialTheme.colorScheme.secondary
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(3.dp)))
+                        }
+                    }
                     Text("所选月已核对 ${4 - remainingReviews}/4 项 · 基线已核对 $baselineCount 个完整月", style = MaterialTheme.typography.bodySmall)
                     Button(onClick = { savedRoute = route.select(FinanceWorkspacePage.REVIEW).copy(detail = FinanceWorkspaceDetail.VERIFY) },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("risk_review_now")) {
@@ -276,7 +288,6 @@ const WORKSPACE: &str = r####"        var savedRoute by remember(workspaceKey, m
                         for (index in 0 until financeWorkspacePreviewCount(duplicateItems.length())) {
                             val item = duplicateItems.optJSONObject(index) ?: continue
                             Text("${item.optString("dayKey")} · ${item.optString("name")} · ${financeYuan(item.optLong("amount"))}",
-                                maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodySmall)
                         }
                         if (hasAnomaly) Text("${risk.optString("anomalyDayKey")} 的非固定支出高于已核对基线，请检查记录")
@@ -286,7 +297,7 @@ const WORKSPACE: &str = r####"        var savedRoute by remember(workspaceKey, m
                 }
             }
             FinanceWorkspacePage.REVIEW -> {
-                FinanceWorkspaceEntry("所选月核对", if (remainingReviews == 0) "4 项已核对；修改原记录后需重新核对" else "还有 $remainingReviews 项待核对，不会自动把空白确认为 0",
+                FinanceWorkspaceEntry("所选月核对", if (remainingReviews == 0) "4 项已核对，原记录变化后需重新核对" else "还有 $remainingReviews 项待核对，不会自动把空白确认为 0",
                     "risk_detail_verify", { savedRoute = route.copy(detail = FinanceWorkspaceDetail.VERIFY) })
                 FinanceWorkspaceEntry("已录事实", "${risk.optLong("recordedDays")} 天有记录 · 收支、现金、资产与负债",
                     "risk_detail_facts", { savedRoute = route.copy(detail = FinanceWorkspaceDetail.FACTS) })
@@ -297,10 +308,10 @@ const WORKSPACE: &str = r####"        var savedRoute by remember(workspaceKey, m
             }
             FinanceWorkspacePage.FORECAST -> {
                 FinanceRiskV2Section("现金预测") {
-                    Text(if (risk.optBoolean("forecastAvailable")) "依据已核对基线推算，不是确定收益或余额。" else "资料未核对齐全时不补造预测结果。")
+                    Text(if (risk.optBoolean("forecastAvailable")) "根据已核对的月份估算，实际余额可能不同。" else "资料尚未核对齐全，暂无预测。")
                     FinanceRiskV2Value("30 天余额", financeKnownYuan(risk, "projectedBalance30Days"))
                     FinanceRiskV2Value("90 天余额", financeKnownYuan(risk, "projectedBalance90Days"))
-                    Text("基线已核对 $baselineCount 个完整月；至少需要 3 个。", style = MaterialTheme.typography.bodySmall)
+                    Text("已核对 $baselineCount 个完整月，至少需要 3 个。", style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick = { savedRoute = route.copy(detail = FinanceWorkspaceDetail.FORECAST) },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("risk_detail_forecast")) { Text("查看完整判断与预测依据") }
                     if (!risk.optBoolean("forecastAvailable")) Button(
@@ -316,18 +327,22 @@ const COMPONENTS: &str = r####"
 @Composable
 private fun FinanceWorkspaceMetric(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier = modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.bodySmall)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // Do not truncate monetary values, including negatives and large balances.
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(value, style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 private fun FinanceWorkspaceEntry(title: String, summary: String, tag: String, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).testTag(tag)) {
+    OutlinedButton(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).testTag(tag),
+        shape = RoundedCornerShape(12.dp),
+        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+            containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface)) {
         Column(modifier = Modifier.weight(1f).padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(summary, style = MaterialTheme.typography.bodySmall)
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text("›", style = MaterialTheme.typography.titleLarge)
     }
@@ -342,7 +357,7 @@ private fun FinanceWorkspaceDetailDialog(title: String, onDismiss: () -> Unit, c
         androidx.compose.material3.Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    DeskHeading(DeskMark.CHART, title, Modifier.weight(1f))
                     androidx.compose.material3.TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("返回") }
                 }
                 // A separate, bounded detail viewport. Closing it does not move the home list.

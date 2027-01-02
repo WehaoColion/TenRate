@@ -1,3 +1,4 @@
+// 3.0.3.153 - 报告、范围与资料按卷宗布局。
 // v2.23.2.31 - Scan current note content and visible current attachments only.
 // v2.23.1.1 - Explain account report sync and retain evidence excerpts across devices.
 // v2.23 - Generate the Android legal-clue review page from Rust-owned source.
@@ -578,10 +579,11 @@ fun LegalRiskScreen(
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("法律风险线索", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            DeskHeading(DeskMark.FILE, "法律风险线索", Modifier.weight(1f))
             TextButton(onClick = {
                 if (running) cancelCurrentScan()
                 onDismiss()
@@ -589,7 +591,7 @@ fun LegalRiskScreen(
         }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
@@ -602,7 +604,6 @@ fun LegalRiskScreen(
                         if (running) cancelCurrentScan()
                         onOpenAiSettings()
                     }, enabled = !running && !preparing) { Text(if (aiConfiguration.testable) "查看 AI 设置" else "配置 DeepSeek / 其他 AI") }
-                    Text("使用步骤：准备扫描 → 查看资料与覆盖范围 → 发送并分析 → 查看线索和证据。")
                     if (syncSession.loggedIn) {
                         Text("已登录账户的最终报告会同步到配对设备。同步服务及其备份会保存可由服务读取的报告内容；扫描原文和临时解锁的笔记不会作为报告同步。")
                         if (pendingSyncCount > 0) Text("$pendingSyncCount 项报告或删除记录待同步。")
@@ -685,7 +686,7 @@ fun LegalRiskScreen(
                 }
             }
             if (reports.isNotEmpty()) {
-                item { Text("法律风险线索报告", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+                item { DeskHeading(DeskMark.BOOK, "法律风险线索报告") }
                 items(reports, key = { it.id }) { report ->
                     LegalSection {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -848,12 +849,12 @@ fun LegalRiskScreen(
 private fun LegalSection(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 2.dp
+        color = MaterialTheme.colorScheme.surface
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.paperEdge(MaterialTheme.colorScheme.primary).padding(15.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             content = content
         )
@@ -863,7 +864,7 @@ private fun LegalSection(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun LegalManifestView(manifest: JSONObject) {
     LegalSection {
-        Text("覆盖范围", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        DeskHeading(DeskMark.FILE, "覆盖范围")
         val coverage = manifest.optJSONObject("coverage") ?: JSONObject()
         val names = mutableListOf<String>()
         val keys = coverage.keys()

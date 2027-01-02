@@ -1,3 +1,4 @@
+// 3.0.3.153 - 诊断收集和数据导出分组呈现。
 // v2.22.39 - Recognize current and legacy backup names in missing-attachment warnings.
 // v2.22.33 - Keep attachment completeness visible throughout export, save and share.
 
@@ -357,10 +358,10 @@ internal fun ReliableDiagnosticsPanel(
     val collection by DiagnosticRecordingSessionStore.session.collectAsState()
     val enabled = state.busy == null && !state.pickerPending
     val accent = MaterialTheme.colorScheme.secondary
-    Surface(shape = RoundedCornerShape(24.dp), tonalElevation = 2.dp,
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth().testTag("diagnostics_panel")) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("诊断与导出", style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.paperEdge(accent).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            DeskHeading(DeskMark.TOOLBOX, "诊断与导出")
             Text(collectionStatus(collection), style = MaterialTheme.typography.bodyMedium,
                 color = if (collection.isActive) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("diagnostics_collection_status"))
@@ -393,7 +394,7 @@ internal fun ReliableDiagnosticsPanel(
                 modifier = Modifier.fillMaxWidth().testTag("diagnostics_export_log"),
                 onClick = { model.exportLog(context, appData) })
             HorizontalDivider()
-            Text("数据备份", style = MaterialTheme.typography.titleSmall)
+            DeskHeading(DeskMark.FILE, "数据备份", Modifier.padding(top = 6.dp))
             PhysicalButton(label = "导出数据", icon = Icons.Rounded.Unarchive, accent = accent,
                 filled = false, enabled = enabled,
                 modifier = Modifier.fillMaxWidth().testTag("diagnostics_export_data"),

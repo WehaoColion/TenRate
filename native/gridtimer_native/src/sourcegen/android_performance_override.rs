@@ -1,3 +1,4 @@
+// 3.0.3.153 - 保留底栏缓存与计时状态隔离，物件直接由导航键绘制。
 // v3.0.2.57 - Remove knowledge dock elevation from the static render profile.
 // v3.0.2.15 - Bound knowledge-screen background and dock compositing cost.
 // v2.22.30 - Remove UI-thread data work and preserve unchanged UI domains.
@@ -103,16 +104,16 @@ fn render_screen(base: &str) -> Result<String, String> {
     )?;
     replace_once(
         &mut rendered,
-        "                            shadowElevation = indicatorLift,\n                            border = BorderStroke(1.dp, selectedAccent.copy(alpha = 0.20f))",
-        "                            shadowElevation = if (selectedDestination == HomeNavigationDestination.NOTEBOOK || selectedDestination == HomeNavigationDestination.BOARD) 0.dp else indicatorLift,\n                            border = BorderStroke(1.dp, selectedAccent.copy(alpha = 0.20f))",
+        "                        shadowElevation = indicatorLift,\n                        border = BorderStroke(1.dp, selectedAccent.copy(alpha = 0.20f))",
+        "                        shadowElevation = if (selectedDestination == HomeNavigationDestination.NOTEBOOK || selectedDestination == HomeNavigationDestination.BOARD) 0.dp else indicatorLift,\n                        border = BorderStroke(1.dp, selectedAccent.copy(alpha = 0.20f))",
         "knowledge dock indicator shadow footprint",
     )?;
     // A running timer remains visibly identified by its icon and count, but
     // should not continuously invalidate the knowledge screen's render tree.
     replace_once(
         &mut rendered,
-        "                                livePulse = runningPulse,\n                                testTag = \"home_nav_board\",",
-        "                                livePulse = if (selectedDestination == HomeNavigationDestination.NOTEBOOK) null else runningPulse,\n                                testTag = \"home_nav_board\",",
+        "                            livePulse = runningPulse,\n                            testTag = \"home_nav_board\",",
+        "                            livePulse = if (selectedDestination == HomeNavigationDestination.NOTEBOOK) null else runningPulse,\n                            testTag = \"home_nav_board\",",
         "knowledge dock pulse isolation",
     )?;
 
@@ -210,36 +211,6 @@ private fun AmbientBackdrop(hasRunningSlots: Boolean) {
         "    val runningPulse = rememberRunningEmphasis(enabled = activeCount > 0)\n    val dockSurfaceColor = MaterialTheme.colorScheme.panel\n    val selectedIndicatorColor = selectedAccent.mixOverDock(dockSurfaceColor, 0.16f + runningPulse * 0.04f)",
         "    val runningPulse = rememberRunningEmphasis(enabled = activeCount > 0 && selectedDestination != HomeNavigationDestination.NOTEBOOK)\n    val dockSurfaceColor = MaterialTheme.colorScheme.panel\n    val selectedIndicatorColor = selectedAccent.mixOverDock(dockSurfaceColor, 0.16f)",
         "static dock indicator color",
-    )?;
-
-    replace_once(
-        &mut rendered,
-        "    livePulse: Float = 0f,",
-        "    livePulse: State<Float>? = null,",
-        "stable dock pulse state",
-    )?;
-
-    replace_section(
-        &mut rendered,
-        "                modifier = Modifier.size(28.dp),\n                contentAlignment = Alignment.Center\n            ) {\n                if (livePulse > 0f && testTag == \"home_nav_board\") {",
-        "                BalancedIcon(\n                    imageVector = icon,\n                    tint = iconColor,",
-        r####"                modifier = Modifier
-                    .size(28.dp)
-                    .drawBehind {
-                        val pulse = livePulse?.value ?: 0f
-                        if (pulse > 0f && testTag == "home_nav_board") {
-                            drawCircle(
-                                color = accent.copy(
-                                    alpha = if (selected) 0.24f else 0.16f + pulse * 0.10f
-                                ),
-                                radius = (12.5f + pulse * 5f).dp.toPx() / 2f
-                            )
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-"####,
-        "draw-phase dock pulse",
     )?;
 
     replace_section(

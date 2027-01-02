@@ -1,8 +1,8 @@
-# 3.0.3.152 - Compile and sign only. No device or publishing jobs.
-name: Android build only 3.0.3.152
+# 3.0.3.153 - Compile and sign only. No device or publishing jobs.
+name: Android build only 3.0.3.153
 on:
   push:
-    branches: ['fix/android-3.0.3.152']
+    branches: ['fix/android-3.0.3.153']
 
 permissions:
   contents: read
@@ -212,6 +212,8 @@ jobs:
           }
           git diff --exit-code -- $codec $cases
           if ($LASTEXITCODE -ne 0) { throw 'Release sources changed during history checks' }
+          cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib theme_core::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Android theme palette or native field contract failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib product_identity::tests
           if ($LASTEXITCODE -ne 0) { throw 'Product identity tests failed' }
           cargo test --locked --offline --manifest-path native/gridtimer_native/Cargo.toml --lib sync_current_tie_ | Tee-Object -Variable tieTests

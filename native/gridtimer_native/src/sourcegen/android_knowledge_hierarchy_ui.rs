@@ -1,3 +1,4 @@
+// 3.0.3.153 - 纯黑模式保留封面书脊与纸面层次。
 // 3.0.3.152 - 统一知识目录与文档子项的纸页、文件夹和触控区域。
 // 3.0.3.149 - 文件夹改名时保留超限插入位置之后的原文。
 // v3.0.3.31 - Preserve Push/Pop direction for nested knowledge-page transitions.
@@ -295,7 +296,8 @@ private fun DocumentPropertyStrip(
     onOpenProperties: () -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth().perforatedRule(MaterialTheme.colorScheme.outlineVariant)
+            .horizontalScroll(rememberScrollState()).padding(bottom = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -305,12 +307,14 @@ private fun DocumentPropertyStrip(
             androidx.compose.material3.FilterChip(selected = !showingPreview, enabled = enabled,
                 onClick = onEdit, modifier = Modifier.heightIn(min = 48.dp),
                 colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = accent.copy(alpha = 0.12f), selectedLabelColor = accent),
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary),
                 label = { Text("编辑原文", maxLines = 1, softWrap = false) })
             androidx.compose.material3.FilterChip(selected = showingPreview, enabled = enabled,
                 onClick = onPreview, modifier = Modifier.heightIn(min = 48.dp),
                 colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = accent.copy(alpha = 0.12f), selectedLabelColor = accent),
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary),
                 label = { Text("公式预览", maxLines = 1, softWrap = false) })
         }
         if (pinned) Text("已置顶", modifier = Modifier.padding(horizontal = 6.dp),
@@ -785,9 +789,17 @@ private val nightArchive = KnowledgeArchivePalette(
     action = Color(0xFFA9D6C6), actionInk = Color(0xFF143E35), ribbon = Color(0xFFFF9975)
 )
 
+private val oledArchive = nightArchive.copy(
+    desk = Color.Black, paper = Color(0xFF101413), edge = Color(0xFF343C39),
+    cover = Color(0xFF163C36), binding = Color(0xFF081C18)
+)
+
 @Composable
-internal fun knowledgeArchivePalette(): KnowledgeArchivePalette =
-    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) nightArchive else dayArchive
+internal fun knowledgeArchivePalette(): KnowledgeArchivePalette = when {
+    LocalOledTheme.current -> oledArchive
+    MaterialTheme.colorScheme.background.luminance() < 0.5f -> nightArchive
+    else -> dayArchive
+}
 
 // One bevel and a recessed hinge on the cover. The page stack stays still
 // while the directory's independently retained identity moves over it.

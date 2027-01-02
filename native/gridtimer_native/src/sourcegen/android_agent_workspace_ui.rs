@@ -1,3 +1,4 @@
+// 3.0.3.153 - 任务助手分步显示任务、资料、授权和成果。
 // Runs after the existing request/verification transformations. The task workspace
 // owns presentation only; native authorization, cancellation and save guards stay authoritative.
 fn replace(source: &mut String, before: &str, after: &str) -> Result<(), String> {
@@ -179,9 +180,16 @@ const WORKSPACE: &str = r####"            if (agentMode) {
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("写任务", "选资料", "核对", "结果").forEachIndexed { index, title ->
-                        Text("${index + 1} $title", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                            color = if (index == agentWorkspaceStep) notesAccentColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                            fontWeight = if (index == agentWorkspaceStep) FontWeight.Bold else FontWeight.Normal)
+                        val currentStep = index == agentWorkspaceStep
+                        val palette = MaterialTheme.colorScheme
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${index + 1} " + localizedUiText(title),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (currentStep) notesAccentColor else palette.onSurfaceVariant,
+                                fontWeight = if (currentStep) FontWeight.Bold else FontWeight.Medium)
+                            Spacer(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                                .background(if (currentStep) notesAccentColor else palette.outlineVariant))
+                        }
                     }
                 }
                 LazyColumn(state = agentWorkspaceList, modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {

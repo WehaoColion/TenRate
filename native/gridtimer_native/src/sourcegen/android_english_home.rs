@@ -1,3 +1,4 @@
+// 3.0.3.153 - 首页累计时间只保留一个常驻读数。
 // Keep runtime-generated home summaries localized without translating user-authored data.
 // This is intentionally scoped to the timer dashboard, not a global text replacement.
 pub const PATH: &str = "com/ofairyo/gridtimer/ui/GridTimerScreen.kt";
@@ -68,10 +69,10 @@ private fun englishHomeRhythm(
 
 private fun englishFocusGuidance(
     suggestion: HomeFocusSuggestion,
-    slot: TimerSlot,
+    displayIndex: Int,
     elapsed: Long
 ): String {
-    val slotLabel = "Slot " + slot.id.toString().padStart(2, '0')
+    val slotLabel = "Slot " + displayIndex.toString().padStart(2, '0')
     return when (suggestion.kind) {
         HomeFocusKind.RUNNING -> slotLabel + " has logged " + englishTimerDuration(elapsed) + "."
         HomeFocusKind.RESUME -> if (elapsed > 0L) {
@@ -166,12 +167,11 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
     val shownRhythm = if (englishUi) {
         englishHomeRhythm(
             activeCount, todaySessionCount, todayTotal, latestSession, peakSession,
-            focusSuggestion, focusSlot, busiestTodaySlot, busiestTodayDuration, now
+            focusSuggestion, shownFocus, shownBusiest, busiestTodayDuration, now
         )
     } else rhythmNarrative
     val heroDescription = if (englishUi) {
-        if (compactLayout) shownRhythm
-        else "Choose one slot and make your next step clear."
+        shownRhythm
     } else if (compactLayout) shownRhythm else description"####,
         1,
     )?;
@@ -193,13 +193,6 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
     )?;
     replace_exact(
         &mut output,
-        r####"label = "今日 ${formatCompactDuration(todayTotal)}","####,
-        r####"label = if (englishUi) "Today " + englishTimerDuration(todayTotal)
-                    else "今日 ${formatCompactDuration(todayTotal)}","####,
-        1,
-    )?;
-    replace_exact(
-        &mut output,
         r####"label = "归档 ${archivedTaskCount.toString().padStart(2, '0')}", "####.trim_end(),
         r####"label = if (englishUi) "Archived " + archivedTaskCount.toString().padStart(2, '0')
                     else "归档 ${archivedTaskCount.toString().padStart(2, '0')}", "####.trim_end(),
@@ -214,10 +207,10 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
     replace_exact(
         &mut output,
         "text = guidance,\n                maxLines = if (compactLayout) 3",
-        "text = if (englishUi) englishFocusGuidance(suggestion, slot, elapsed) else guidance,\n                maxLines = if (compactLayout) 3",
+        "text = if (englishUi) englishFocusGuidance(suggestion, displayIndex, elapsed) else guidance,\n                maxLines = if (compactLayout) 3",
         1,
     )?;
-    replace_exact(&mut output, "text = TimerRepository.slotDisplayTitle(slot),", "text = localizedHomeSlotTitle(slot),", 3)?;
+    replace_exact(&mut output, "text = TimerRepository.slotDisplayTitle(slot),", "text = localizedHomeSlotTitle(slot, displayIndex),", 3)?;
     replace_exact(
         &mut output,
         "val timerDialTitle = TimerRepository.slotDisplayTitle(slot.copy(id = displayIndex))",
@@ -263,8 +256,8 @@ mod tests {
             .expect("GridTimerScreen source");
         let actual = render(PATH, source.contents).expect("strict anchors match");
         for expected in [
-            "englishHomeRhythm(", "localizedTileTodayStats(", "localizedHomeSlotTitle(slot)",
-            "localizedHomeMetricText(note)", "englishFocusGuidance(suggestion, slot, elapsed)",
+            "englishHomeRhythm(", "localizedTileTodayStats(", "localizedHomeSlotTitle(slot, displayIndex)",
+            "localizedHomeMetricText(note)", "englishFocusGuidance(suggestion, displayIndex, elapsed)",
             "Archived ", "No sessions today."
         ] {
             assert!(actual.contains(expected), "missing {expected}");
@@ -276,7 +269,7 @@ mod tests {
         assert!(title.contains("if (displayId == slot.id) slot else slot.copy(id = displayId)"));
         assert!(title.contains("if (english && shown.title.isBlank()) englishHomeTitle(shown)"));
         assert!(title.contains("else TimerRepository.slotDisplayTitle(shown)"));
-        assert_eq!(actual.matches("val timerDialTitle = localizedHomeSlotTitle(slot, displayIndex)").count(), 1);
+        assert_eq!(actual.matches("localizedHomeSlotTitle(slot, displayIndex)").count(), 4);
         assert!(!actual.contains("localizedHomeSlotTitle(slot.copy("));
         assert!(actual.contains("text = footerLabel,"), "user-authored note content must remain untouched");
         assert!(actual.contains("note = slot.note"), "do not translate private note data");

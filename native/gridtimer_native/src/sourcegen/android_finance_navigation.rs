@@ -1,3 +1,4 @@
+// 3.0.3.153 - 快捷记今天与所选日期分开，收支按位对齐，未记录独立呈现。
 //! Keep everyday bookkeeping in front of analysis. Run after the finance workspace.
 const GRID: &str = "com/ofairyo/gridtimer/ui/GridTimerScreen.kt";
 const LEDGER: &str = "com/ofairyo/gridtimer/ui/FinanceLedgerSection.kt";
@@ -197,16 +198,20 @@ const HOME: &str = r####"    val financeContent: @Composable () -> Unit = {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("风控", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text("快捷记入今天", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            DeskObject(DeskMark.WALLET)
+                            Column(Modifier.weight(1f)) {
+                                Text("风控", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("快捷记入今天", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         TextButton(onClick = { showFinanceRisk = true }, modifier = Modifier.testTag("finance_open_risk")) { Text("风险分析") }
                         TextButton(onClick = { showFinanceTools = true }, modifier = Modifier.testTag("finance_open_tools")) { Text("更多") }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PhysicalButton(label = "记支出", icon = Icons.Rounded.Remove, accent = financeAccent,
+                        PhysicalButton(label = "记支出", icon = Icons.Rounded.Remove, accent = MaterialTheme.colorScheme.tertiary,
                             filled = true, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finance_quick_expense"),
                             onClick = { openQuickEntry(true) })
                         PhysicalButton(label = "记收入", icon = Icons.Rounded.Add, accent = financeAccent,
@@ -218,7 +223,7 @@ const HOME: &str = r####"    val financeContent: @Composable () -> Unit = {
             LazyColumn(state = financeListState, modifier = Modifier.weight(1f).fillMaxWidth().testTag("finance_sheet"),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp,
                     bottom = if (asPage) bottomContentPadding else 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item(key = "finance_period") {
 __PERIOD__
                 }
@@ -227,18 +232,18 @@ __LEDGER__
                 }
             }
         }
-        if (showFinanceRisk) FinanceNavigationDialog("风险分析", onDismiss = { showFinanceRisk = false }) {
+        if (showFinanceRisk) FinanceNavigationDialog("风险分析", onDismiss = { showFinanceRisk = false }, mark = DeskMark.CHART) {
 __RISK__
 __LEGAL__
         }
-        if (showFinanceTools) FinanceNavigationDialog("更多", onDismiss = { showFinanceTools = false }) {
+        if (showFinanceTools) FinanceNavigationDialog("更多", onDismiss = { showFinanceTools = false }, mark = DeskMark.TOOLBOX) {
 __BACKUP__
 __PLAN__
         }
         quickEntryExpense?.let { expense ->
             androidx.compose.runtime.key(workspaceKey, quickEntryDay, expense) {
                 FinanceQuickEntryEditor(profile = workingProfile, dateKey = quickEntryDay,
-                    expense = expense, accent = financeAccent,
+                    expense = expense, accent = if (expense) MaterialTheme.colorScheme.tertiary else financeAccent,
                     onProfileChange = { updated -> commitProfileChange(updated) },
                     onDismiss = { quickEntryExpense = null })
             }
@@ -247,10 +252,18 @@ __PLAN__
 "####;
 
 const DAILY_SUMMARY: &str = r####"        var statisticsExpanded by remember(selectedDayKey) { mutableStateOf(false) }
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("收入 ${formatFinanceCurrency(aggregate.incomeTotal)} · 支出 ${formatFinanceCurrency(aggregate.expenseTotal)}",
-                style = MaterialTheme.typography.titleSmall)
-            TextButton(onClick = { statisticsExpanded = !statisticsExpanded }) {
+        val dayRecorded = aggregate.daysWithEntries > 0
+        val colors = MaterialTheme.colorScheme
+        Column(Modifier.fillMaxWidth().perforatedRule(colors.outlineVariant)) {
+            if (dayRecorded) {
+                FinanceRuling("当日收入", formatFinanceCurrency(aggregate.incomeTotal), colors.secondary)
+                FinanceRuling("当日支出", formatFinanceCurrency(aggregate.expenseTotal), colors.tertiary)
+                FinanceRuling("净现金流", formatFinanceSignedCurrency(aggregate.netCashflow), colors.onSurface, true)
+            } else {
+                Text("未记录", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(vertical = 6.dp))
+            }
+            TextButton(onClick = { statisticsExpanded = !statisticsExpanded }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (statisticsExpanded) "收起当日统计" else "查看当日统计与预算")
             }
         }"####;
@@ -264,14 +277,33 @@ private fun Modifier.financeIncomeField(id: String): Modifier =
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FinanceNavigationDialog(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+private fun FinanceRuling(label: String, amount: String, ink: Color, emphasized: Boolean = false) {
+    val palette = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth()
+            .then(if (emphasized) Modifier else Modifier.perforatedRule(palette.outlineVariant))
+            .padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = palette.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(0.38f).padding(end = 8.dp))
+        Text(amount, color = ink, modifier = Modifier.weight(0.62f),
+            style = (if (emphasized) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
+                .copy(fontFeatureSettings = "tnum"),
+            textAlign = androidx.compose.ui.text.style.TextAlign.End, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FinanceNavigationDialog(title: String, onDismiss: () -> Unit, mark: DeskMark = DeskMark.WALLET, content: @Composable () -> Unit) {
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false,
             securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing).imePadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    DeskHeading(mark, title, Modifier.weight(1f))
                     TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("返回") }
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -300,11 +332,10 @@ internal fun FinanceQuickEntryEditor(profile: FinanceProfile, dateKey: String, e
     var discardRequested by remember { mutableStateOf(false) }
     FinanceNavigationDialog(if (expense) "记支出" else "记收入", onDismiss = { discardRequested = true }) {
         Text("记入 $dateKey", style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("finance_quick_date"))
-        Text("其他日期可返回日账选择，保存后自动汇总。", style = MaterialTheme.typography.bodySmall)
         if (expense) FinanceExpenseRow(entry = expenseEntry, accent = accent, settings = profile.settings, isNew = true,
-            onSave = { onProfileChange(financeQuickExpense(profile, dateKey, it)); onDismiss() }, onDelete = onDismiss)
+            onSave = { onProfileChange(financeQuickExpense(profile, dateKey, it)); onDismiss() }, onDelete = { discardRequested = true })
         else FinanceIncomeRow(entry = incomeEntry, accent = accent, isNew = true,
-            onSave = { onProfileChange(financeQuickIncome(profile, dateKey, it)); onDismiss() }, onDelete = onDismiss)
+            onSave = { onProfileChange(financeQuickIncome(profile, dateKey, it)); onDismiss() }, onDelete = { discardRequested = true })
     }
     if (discardRequested) AlertDialog(onDismissRequest = { discardRequested = false },
         title = { Text("放弃这笔记录？") }, text = { Text("尚未保存的内容将被清除。") },

@@ -1,3 +1,4 @@
+// 3.0.3.153 - 从原生主题生成回退色表并输出通用绘制组件。
 // 3.0.3.147 - 同时核对大快照写入、迁移、还原边界及引用释放
 // v3.0.2.119 - Check the live draft contract on the complete generated editor.
 // v3.0.2.38 - Compose component-local hook and production source-generation regression.
@@ -22,6 +23,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[path = "../sourcegen/android_instruments.rs"]
+mod android_instruments;
 #[path = "../sourcegen/android_cold_start.rs"]
 mod android_cold_start;
 #[path = "../sourcegen/android_local_read_efficiency.rs"]
@@ -404,6 +407,7 @@ fn run() -> io::Result<()> {
         )?;
     }
 
+    write_source(&output_root, android_instruments::PATH, android_instruments::CONTENTS)?;
     write_source(
         &output_root,
         android_game_mode::PATH,
@@ -823,6 +827,9 @@ fn render_source(
             io::ErrorKind::InvalidData,
             "unresolved sync discovery source placeholder",
         ));
+    }
+    if rendered.contains("__TENFOLD_ANDROID_THEME_TABLES__") {
+        return Ok(rendered.replace("__TENFOLD_ANDROID_THEME_TABLES__", &android_instruments::theme_tables()));
     }
     Ok(rendered)
 }

@@ -1,3 +1,4 @@
+// 3.0.3.153 - 表圈与刻度加强明暗层次，沿用缓存表盘和独立秒针。
 // v3.0.3.70 - Allocate a timer tile transform RenderNode only while it is transformed.
 // v3.0.3.69 - Keep timer readouts and moving hands on their parent grid RenderNodes.
 // v2.22.30 - Stop perpetual decorative frames and isolate the dial's static face.
@@ -285,7 +286,7 @@ private object TimerDialTickPaths {
             val angle = tick / 60f * 2f * PI.toFloat() - PI.toFloat() / 2f
             val tier = when { tick % 15 == 0 -> 0; tick % 5 == 0 -> 1; tick % 2 == 0 -> 2; else -> 3 }
             val outside = when (tier) { 0 -> 0.76f; 1 -> 0.75f; else -> 0.735f }
-            val inside = when (tier) { 0 -> 0.42f; 1 -> 0.52f; else -> 0.61f }
+            val inside = when (tier) { 0 -> 0.51f; 1 -> 0.57f; else -> 0.655f }
             val dx = cos(angle)
             val dy = sin(angle)
             paths[tier].moveTo(center.x + dx * radius * inside, center.y + dy * radius * inside)
@@ -365,11 +366,11 @@ private fun TimerDial(
 @Composable
 private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier): Modifier {
     val colors = MaterialTheme.colorScheme
-    val outer = if (isRunning) accent.copy(alpha = 0.18f) else colors.outline.copy(alpha = 0.10f)
+    val outer = if (isRunning) accent.copy(alpha = 0.24f) else colors.outline.copy(alpha = 0.18f)
     val tickColor = colors.onSurface.copy(alpha = if (isRunning) 0.36f else 0.24f)
     val surface = colors.surface.copy(alpha = 0.97f)
     val bright = colors.surfaceBright
-    val inner = colors.surfaceContainerHigh
+    val inner = colors.surfaceContainerLow
     val highlight = colors.topHighlight
     val chrome = colors.chrome
     val shadow = colors.depthShadow.copy(alpha = if (isRunning) 0.16f else 0.10f)
@@ -377,16 +378,17 @@ private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier)
         val radius = size.minDimension / 2f
         val center = Offset(size.width / 2f, size.height / 2f)
         val bezel = Brush.radialGradient(
-            listOf(bright, surface, chrome.copy(alpha = 0.98f), shadow.copy(alpha = 0.78f)),
-            Offset(center.x - radius * 0.18f, center.y - radius * 0.22f),
-            radius.coerceAtLeast(1f)
+            0f to bright, 0.48f to surface, 0.77f to surface,
+            0.82f to chrome, 0.87f to bright, 0.95f to chrome, 1f to shadow.copy(alpha = 0.58f),
+            center = Offset(center.x - radius * 0.027f, center.y - radius * 0.032f),
+            radius = radius.coerceAtLeast(1f)
         )
         val tickGeometry = TimerDialTickPaths.forSize(size)
-        val strokes = listOf(0.034f, 0.023f, 0.010f, 0.010f).map { Stroke(radius * it, cap = StrokeCap.Round) }
+        val strokes = listOf(0.046f, 0.031f, 0.018f, 0.014f).map { Stroke(radius * it, cap = StrokeCap.Round) }
         val tickColors = listOf(
-            if (isRunning) accent.copy(alpha = 0.46f) else tickColor.copy(alpha = 0.34f),
-            tickColor.copy(alpha = if (isRunning) 0.34f else 0.25f),
-            tickColor.copy(alpha = 0.16f), tickColor.copy(alpha = 0.11f)
+            if (isRunning) accent.copy(alpha = 0.94f) else tickColor.copy(alpha = 0.78f),
+            tickColor.copy(alpha = if (isRunning) 0.65f else 0.56f),
+            tickColor.copy(alpha = 0.36f), tickColor.copy(alpha = 0.30f)
         )
         val bezelRimStroke = Stroke(radius * 0.02f)
         val outerRingStroke = Stroke(radius * 0.11f)

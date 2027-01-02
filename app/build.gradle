@@ -1,3 +1,4 @@
+// 3.0.3.153 - 工作台、便签、知识、风控与我的统一改版。
 // 3.0.3.152 - 知识首页、目录与文档子项统一改版。
 // 3.0.3.151 - 手动整理支持后台处理及暂停。
 // 3.0.3.150 - 相同历史内容只保存一次，分批整理旧数据库。
@@ -295,8 +296,8 @@ android {
         applicationId 'com.ofairyo.gridtimer'
         minSdk 26
         targetSdk 36
-        versionCode 30285
-        versionName '3.0.3.152'
+        versionCode 30286
+        versionName '3.0.3.153'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         manifestPlaceholders.xiaomiAppId = ''
         manifestPlaceholders.xiaomiBuildTypeDebug = 'true'

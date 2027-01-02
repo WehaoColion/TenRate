@@ -1,3 +1,4 @@
+// 3.0.3.153 - 突出今日时长，历史和主题操作固定在右侧。
 // v2.13.5.3 - Keep the home summary badge about today's time, including zero and English.
 // v2.23.4.10 - Refine balanced groups and compact squircle actions.
 // v2.23.4.9 - Keep the timer home header controls on one row on phones.
@@ -15,7 +16,7 @@ const ROW_END: &str =
     "    Column(verticalArrangement = Arrangement.spacedBy(if (compactLayout) 12.dp else 16.dp)) {";
 
 const HEADER_ROW: &str = r####"    // Prefer content-sized labels, a quiet gap and a paired action cluster.
-    // The version label is the only shrinkable item, so both actions stay visible.
+    // Today stays next to the two controls; the version is also in Account.
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val compactHeader = maxWidth < 430.dp
         val tightHeader = maxWidth < 300.dp
@@ -29,17 +30,17 @@ const HEADER_ROW: &str = r####"    // Prefer content-sized labels, a quiet gap a
                 horizontalArrangement = Arrangement.spacedBy(if (tightHeader) 4.dp else 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                HomeHeaderMetaBadge(
-                    label = if (compactHeader) "v${BuildConfig.VERSION_NAME}" else buildVersionBadgeLabel(),
-                    accent = MaterialTheme.colorScheme.primary,
-                    prominent = true,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
+                if (!tightHeader) DeskObject(DeskMark.WATCH, Modifier.size(30.dp))
                 HomeHeaderMetaBadge(
                     label = if (englishUi) "Today " + englishTimerDuration(todayTotal)
                         else if (todayTotal > 0L) "今日 ${formatCompactDuration(todayTotal)}"
                         else thirdBadgeLabel,
-                    accent = neutralAccent
+                    accent = MaterialTheme.colorScheme.onSurface,
+                    prominent = true,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (!compactHeader) HomeHeaderMetaBadge(
+                    label = buildVersionBadgeLabel(), accent = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Row(
@@ -49,7 +50,7 @@ const HEADER_ROW: &str = r####"    // Prefer content-sized labels, a quiet gap a
                 MiniChromeIconBadge(
                     icon = Icons.Rounded.History,
                     accent = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(48.dp),
                     shape = RoundedCornerShape(14.dp),
                     testTag = "home_header_history",
                     onClick = onOpenHistory
@@ -57,7 +58,7 @@ const HEADER_ROW: &str = r####"    // Prefer content-sized labels, a quiet gap a
                 HeaderThemeMenu(
                     themeMode = themeMode,
                     onThemeModeSelected = onThemeModeSelected,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 )
             }
         }
@@ -72,24 +73,16 @@ private fun HomeHeaderMetaBadge(
     modifier: Modifier = Modifier,
     prominent: Boolean = false
 ) {
-    Surface(
+    Text(
+        text = label,
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = accent.copy(alpha = if (prominent) 0.09f else 0.055f),
-        border = BorderStroke(1.dp, accent.copy(alpha = if (prominent) 0.17f else 0.11f))
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelMedium.copy(
-                color = accent,
-                fontWeight = if (prominent) FontWeight.SemiBold else FontWeight.Medium
-            )
+        maxLines = if (prominent) 2 else 1,
+        overflow = TextOverflow.Ellipsis,
+        style = (if (prominent) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium).copy(
+            color = accent, fontWeight = if (prominent) FontWeight.Bold else FontWeight.Medium,
+            fontFeatureSettings = "tnum"
         )
-    }
+    )
 }
 
 "####;
@@ -242,7 +235,7 @@ mod tests {
         assert!(header.contains("else thirdBadgeLabel,"));
         assert!(!header.contains("if (todayTotal > 0L && englishUi)"));
         assert!(!header.contains("\"归档\""));
-        assert!(rendered.contains("maxLines = 1,\n            softWrap = false,\n            overflow = TextOverflow.Ellipsis"));
+        assert!(header.contains("label = buildVersionBadgeLabel()"));
         assert!(rendered.contains("testTag = \"home_header_theme\""));
         assert_eq!(rendered.matches("private fun HomeHeaderMetaBadge(").count(), 1);
         assert!(rendered.contains("shape: RoundedCornerShape = RoundedCornerShape(999.dp)"));

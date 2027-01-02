@@ -1,3 +1,4 @@
+// 3.0.3.153 - 统一暖白、深色和纯黑的纸面、字色、操作色与警示色。
 //! Rust-owned semantic color decisions for the Android theme.
 //!
 //! Compose owns rendering and system appearance observation. This module is
@@ -134,42 +135,42 @@ fn light_tokens() -> ThemeTokens {
         is_dark: false,
         is_oled: false,
 
-        background: color(0xFFFAF9FC),
-        on_background: color(0xFF1A1C20),
-        surface: color(0xFFF7F7FA),
-        on_surface: color(0xFF1A1C20),
-        surface_variant: color(0xFFE0E3E8),
-        on_surface_variant: color(0xFF44474F),
-        surface_dim: color(0xFFDAD9DD),
-        surface_bright: color(0xFFFAF9FC),
-        surface_container_lowest: color(0xFFFFFFFF),
-        surface_container_low: color(0xFFF7F7FA),
-        surface_container: color(0xFFF3F4F7),
-        surface_container_high: color(0xFFEAECF1),
-        surface_container_highest: color(0xFFE0E3E8),
+        background: color(0xFFF2F0E9),
+        on_background: color(0xFF242C2A),
+        surface: color(0xFFFFFEF9),
+        on_surface: color(0xFF242C2A),
+        surface_variant: color(0xFFE8E7DF),
+        on_surface_variant: color(0xFF59635E),
+        surface_dim: color(0xFFD9D8CE),
+        surface_bright: color(0xFFFFFFFC),
+        surface_container_lowest: color(0xFFFFFFFD),
+        surface_container_low: color(0xFFFFFEF9),
+        surface_container: color(0xFFFBF9F2),
+        surface_container_high: color(0xFFEBE9E0),
+        surface_container_highest: color(0xFFE1E0D6),
 
-        primary: color(0xFF3F608F),
+        primary: color(0xFF285675),
         on_primary: color(0xFFFFFFFF),
-        primary_container: color(0xFFD6E3FF),
-        on_primary_container: color(0xFF244875),
-        secondary: color(0xFF526072),
+        primary_container: color(0xFFDDEBF4),
+        on_primary_container: color(0xFF143C58),
+        secondary: color(0xFF20574D),
         on_secondary: color(0xFFFFFFFF),
-        secondary_container: color(0xFFD6E4F7),
-        on_secondary_container: color(0xFF3B4859),
-        tertiary: color(0xFF8A4B08),
+        secondary_container: color(0xFFD7EBE3),
+        on_secondary_container: color(0xFF103F35),
+        tertiary: color(0xFF854914),
         on_tertiary: color(0xFFFFFFFF),
-        tertiary_container: color(0xFFFFDDBF),
-        on_tertiary_container: color(0xFF2D1600),
+        tertiary_container: color(0xFFFAE3BE),
+        on_tertiary_container: color(0xFF542F0B),
 
-        outline: color(0xFF74777F),
-        outline_variant: color(0xFFC4C6D0),
-        error: color(0xFFBA1A1A),
+        outline: color(0xFF707973),
+        outline_variant: color(0xFFD5D2C5),
+        error: color(0xFFAC3726),
         on_error: color(0xFFFFFFFF),
-        error_container: color(0xFFFFDAD6),
-        on_error_container: color(0xFF410002),
-        inverse_surface: color(0xFF2F3035),
-        inverse_on_surface: color(0xFFF1F0F4),
-        inverse_primary: color(0xFFAFC6FF),
+        error_container: color(0xFFFBE1D9),
+        on_error_container: color(0xFF621F14),
+        inverse_surface: color(0xFF26302F),
+        inverse_on_surface: color(0xFFF5F2E9),
+        inverse_primary: color(0xFFB3D9EF),
         scrim: color(0x99000000),
     }
 }
@@ -179,42 +180,42 @@ fn dark_tokens() -> ThemeTokens {
         is_dark: true,
         is_oled: false,
 
-        background: color(0xFF101114),
-        on_background: color(0xFFE7E9ED),
-        surface: color(0xFF13151A),
-        on_surface: color(0xFFE7E9ED),
-        surface_variant: color(0xFF3A404B),
-        on_surface_variant: color(0xFFADB3BD),
-        surface_dim: color(0xFF101114),
-        surface_bright: color(0xFF353B46),
-        surface_container_lowest: color(0xFF0B0C0F),
-        surface_container_low: color(0xFF13151A),
-        surface_container: color(0xFF171A20),
-        surface_container_high: color(0xFF252A33),
-        surface_container_highest: color(0xFF2D333D),
+        background: color(0xFF171D1C),
+        on_background: color(0xFFF3F1E8),
+        surface: color(0xFF202625),
+        on_surface: color(0xFFF3F1E8),
+        surface_variant: color(0xFF3F4845),
+        on_surface_variant: color(0xFFB8C2BC),
+        surface_dim: color(0xFF151B1A),
+        surface_bright: color(0xFF38403D),
+        surface_container_lowest: color(0xFF101514),
+        surface_container_low: color(0xFF222A28),
+        surface_container: color(0xFF262E2C),
+        surface_container_high: color(0xFF303937),
+        surface_container_highest: color(0xFF3C4542),
 
-        primary: color(0xFFAFC6FF),
-        on_primary: color(0xFF0B2E5A),
-        primary_container: color(0xFF244A78),
-        on_primary_container: color(0xFFD7E3FF),
-        secondary: color(0xFFA7D5C2),
-        on_secondary: color(0xFF10372A),
-        secondary_container: color(0xFF274E40),
-        on_secondary_container: color(0xFFC2F1DD),
-        tertiary: color(0xFFFFB77D),
-        on_tertiary: color(0xFF4B2500),
-        tertiary_container: color(0xFF6A3A08),
-        on_tertiary_container: color(0xFFFFDDBF),
+        primary: color(0xFFADD5ED),
+        on_primary: color(0xFF10344C),
+        primary_container: color(0xFF23475F),
+        on_primary_container: color(0xFFDBEEFB),
+        secondary: color(0xFFA9D6C6),
+        on_secondary: color(0xFF103C32),
+        secondary_container: color(0xFF214E44),
+        on_secondary_container: color(0xFFD5F1E7),
+        tertiary: color(0xFFF4C180),
+        on_tertiary: color(0xFF4E2C0C),
+        tertiary_container: color(0xFF583813),
+        on_tertiary_container: color(0xFFFFE3BC),
 
-        outline: color(0xFF747B87),
-        outline_variant: color(0xFF3A404B),
-        error: color(0xFFFFB4AB),
-        on_error: color(0xFF690005),
-        error_container: color(0xFF93000A),
-        on_error_container: color(0xFFFFDAD6),
-        inverse_surface: color(0xFFE7E9ED),
-        inverse_on_surface: color(0xFF2D333D),
-        inverse_primary: color(0xFF3F608F),
+        outline: color(0xFF929E98),
+        outline_variant: color(0xFF414B47),
+        error: color(0xFFFFAC98),
+        on_error: color(0xFF59190E),
+        error_container: color(0xFF68271D),
+        on_error_container: color(0xFFFFE1D9),
+        inverse_surface: color(0xFFF3F1E8),
+        inverse_on_surface: color(0xFF26302F),
+        inverse_primary: color(0xFF285675),
         scrim: color(0xB3000000),
     }
 }
@@ -229,11 +230,11 @@ fn oled_tokens() -> ThemeTokens {
     tokens.surface = color(0xFF000000);
     tokens.surface_dim = color(0xFF000000);
     tokens.surface_container_lowest = color(0xFF000000);
-    tokens.surface_container_low = color(0xFF08090B);
-    tokens.surface_container = color(0xFF0D0F12);
-    tokens.surface_container_high = color(0xFF111419);
-    tokens.surface_container_highest = color(0xFF1B1F25);
-    tokens.surface_bright = color(0xFF242A32);
+    tokens.surface_container_low = color(0xFF090C0B);
+    tokens.surface_container = color(0xFF101413);
+    tokens.surface_container_high = color(0xFF161B1A);
+    tokens.surface_container_highest = color(0xFF222827);
+    tokens.surface_bright = color(0xFF2D3431);
     tokens
 }
 
@@ -344,19 +345,20 @@ mod tests {
 
     #[test]
     fn jni_contract_has_stable_width_and_field_order() {
-        let values = light_tokens().to_jni_values();
+        let tokens = light_tokens();
+        let values = tokens.to_jni_values();
         assert_eq!(THEME_TOKEN_JNI_FIELD_COUNT, values.len());
         assert_eq!(0, values[0]);
         assert_eq!(0, values[1]);
-        assert_eq!(color(0xFFFAF9FC), values[2], "background");
-        assert_eq!(color(0xFF1A1C20), values[5], "on_surface");
-        assert_eq!(color(0xFFEAECF1), values[13], "surface_container_high");
-        assert_eq!(color(0xFF3F608F), values[15], "primary");
-        assert_eq!(color(0xFF526072), values[19], "secondary");
-        assert_eq!(color(0xFF8A4B08), values[23], "tertiary");
-        assert_eq!(color(0xFF74777F), values[27], "outline");
-        assert_eq!(color(0xFFBA1A1A), values[29], "error");
-        assert_eq!(color(0xFF2F3035), values[33], "inverse_surface");
-        assert_eq!(color(0x99000000), values[36], "scrim");
+        assert_eq!(tokens.background, values[2], "background");
+        assert_eq!(tokens.on_surface, values[5], "on_surface");
+        assert_eq!(tokens.surface_container_high, values[13], "surface_container_high");
+        assert_eq!(tokens.primary, values[15], "primary");
+        assert_eq!(tokens.secondary, values[19], "secondary");
+        assert_eq!(tokens.tertiary, values[23], "tertiary");
+        assert_eq!(tokens.outline, values[27], "outline");
+        assert_eq!(tokens.error, values[29], "error");
+        assert_eq!(tokens.inverse_surface, values[33], "inverse_surface");
+        assert_eq!(tokens.scrim, values[36], "scrim");
     }
 }
