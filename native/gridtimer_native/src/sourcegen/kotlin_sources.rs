@@ -61548,14 +61548,14 @@ mod tests {
             .expect("timer grid helpers after timer tile");
         let tile = &screen[tile_start..tile_end];
 
-        assert!(tile.contains(".heightIn(min = 300.dp)"));
+        // The dragged replica and its grid cell both need the measured content height.
         assert!(!tile.contains(".aspectRatio(1f)"));
-        assert!(!tile.contains("maxLines = 3"));
         assert!(screen.contains(".wrapContentHeight(align = Alignment.Top, unbounded = true)"));
-        assert!(tile.contains("limits.maxWidth.toDp() < 156.dp || fontScale > 1.15f"));
+        assert!(tile.contains("layout(width, height.coerceIn(limits.minHeight, limits.maxHeight))"));
+        assert!(tile.contains("body.height + gap + dial.height"));
+        assert!(tile.contains("maxOf(body.height, dial.height)"));
         assert!(tile.contains("private fun TimerTileBodyText("));
         assert!(!tile.contains("val tileBodyTextContent: @Composable ColumnScope.() -> Unit"));
-        assert!(tile.contains("verticalArrangement = Arrangement.spacedBy(14.dp)"));
         assert!(tile.contains("verticalAlignment = Alignment.CenterVertically"));
     }
 
@@ -63749,7 +63749,11 @@ mod tests {
         assert!(layout.contains(
             "defaultMinSize(minHeight = if (compactFormattingToolbar) 180.dp else 480.dp)"
         ));
-        assert!(layout.contains("drawLine("));
+        let (version_view, tools) = layout.split_once("if (showingLatestVersion) Box(")
+            .expect("historical notes have no editing toolbar");
+        assert!(version_view.contains("HistoricalNoteVersionCard("));
+        assert!(!version_view.contains("NoteEditorKeyboardToolbar("));
+        assert!(tools.contains("NoteEditorKeyboardToolbar("));
         assert!(!layout.contains("SectionCard(title = \"下笔更快\")"));
         assert!(!layout.contains("SectionCard(title = \"整理与纸张\")"));
         assert!(!layout.contains("SmartisanNoteEditingControls("));

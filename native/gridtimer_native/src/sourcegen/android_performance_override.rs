@@ -213,10 +213,9 @@ private fun AmbientBackdrop(hasRunningSlots: Boolean) {
         "static dock indicator color",
     )?;
 
-    replace_section(
+    replace_once(
         &mut rendered,
         "                if (isRunning) {\n                    Box(\n                        modifier = Modifier\n                            .fillMaxWidth()\n                            .height(3.dp)\n                            .background(\n                                Brush.horizontalGradient(\n                                    colors = listOf(\n                                        Color.Transparent,\n                                        categoryAccent.copy(alpha = 0.16f + runningHighlight * 0.24f),\n                                        Color.Transparent\n                                    )\n                                )\n                            )\n                    )\n                }",
-        "\n                Column(\n                    modifier = Modifier\n                        .fillMaxWidth()\n                        .padding(16.dp),\n                    verticalArrangement = Arrangement.spacedBy(14.dp)\n                ) {",
         r####"                if (isRunning) {
                     Box(
                         modifier = Modifier
@@ -234,8 +233,7 @@ private fun AmbientBackdrop(hasRunningSlots: Boolean) {
                                 onDrawBehind { drawRect(brush = stripBrush) }
                             }
                     )
-                }
-"####,
+                }"####,
         "draw-phase tile pulse",
     )?;
 
