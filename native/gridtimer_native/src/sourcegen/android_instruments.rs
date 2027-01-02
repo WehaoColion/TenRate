@@ -323,7 +323,7 @@ internal fun <T> DeskSegments(
     val tap = rememberHapticPerformer()
     Row(Modifier.fillMaxWidth().selectableGroup()
         .clip(RoundedCornerShape(12.dp)).background(palette.surfaceContainerHighest)
-        .insetFace().padding(3.dp).height(IntrinsicSize.Min),
+        .insetFace().padding(3.dp).heightIn(min = 44.dp).height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         options.forEach { option ->
             val active = option == selected

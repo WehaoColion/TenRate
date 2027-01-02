@@ -1,3 +1,4 @@
+// 3.0.3.153 - 由历史统计栏统一显示筛选口径。
 // v2.22.39 - Reconcile deleted attachments without replacing unsaved text or composition.
 // v2.22.38 - Bind edit receipts to field revisions and workspaces; repair report findings offline.
 
@@ -218,12 +219,6 @@ fn timer_screen(base: &str) -> Result<String, String> {
             )
         },
     )?;
-    replace(&mut source,
-        "                            note = timerDetailSummaryNote(HISTORY_SUMMARY_TODAY),",
-        "                            note = if (trimmedSearchQuery.isNotEmpty() || filterCategoryId != null || filterSlotId != null)\n                                \"当前筛选内今日完成的时长\" else \"所有格子今日完成的时长\",")?;
-    replace(&mut source,
-        "                            note = historyWeekSummaryNote(filteredArchivedTasks.size),",
-        "                            note = if (trimmedSearchQuery.isNotEmpty() || filterCategoryId != null || filterSlotId != null)\n                                \"当前筛选内近7天完成的时长\" else \"所有格子近7天完成的时长\",")?;
     replace(&mut source, "                    TimerDetailScreen(\n                        slot = slot,",
         "                    TimerDetailScreen(\n                        workspaceKey = activeWorkspaceKey,\n                        slot = slot,")?;
     replace(

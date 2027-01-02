@@ -132,7 +132,7 @@ private fun localizedTileStatus(
         isRunning && isOnBreak -> "Short break: " + formatCountdownDuration(phaseRemainingMillis) + " remaining"
         isRunning -> "Started at " + runningSinceLabel.ifBlank { "--" }
         isBlankSlate -> ""
-        todayDuration > 0L -> "Focused today: " + englishTimerDuration(todayDuration)
+        todayDuration > 0L -> if (latestFinishLabel.isBlank()) "Paused" else "Paused at " + latestFinishLabel
         latestFinishLabel.isNotBlank() -> "Last ended at " + latestFinishLabel
         else -> ""
     }
@@ -225,8 +225,8 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
     )?;
     replace_exact(
         &mut output,
-        "text = status,\n            minLines = 2, maxLines = 2,",
-        "text = localizedTileStatus(isRunning, isOnBreak, phaseRemainingMillis, runningSinceLabel, isBlankSlate, todayDuration, latestFinishLabel, status),\n            minLines = 2, maxLines = 2,",
+        "text = status,\n            maxLines = 2,",
+        "text = localizedTileStatus(isRunning, isOnBreak, phaseRemainingMillis, runningSinceLabel, isBlankSlate, todayDuration, latestFinishLabel, status),\n            maxLines = 2,",
         1,
     )?;
     replace_exact(

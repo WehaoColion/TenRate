@@ -35,7 +35,6 @@ const CARD: &str = r###"private fun StickyNoteSummaryCard(
     accent: Color,
     latestNote: NoteEntry?,
     onOpenNote: (NoteEntry) -> Unit,
-    now: Long,
     trashMode: Boolean,
     onCreateNote: () -> Unit,
     onToggleTrash: () -> Unit,
@@ -43,7 +42,17 @@ const CARD: &str = r###"private fun StickyNoteSummaryCard(
 ) {
     val palette = MaterialTheme.colorScheme
     val preview = if (trashMode) null else latestNote
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            DeskHeading(DeskMark.PAD, if (trashMode) "便签回收站" else "便签",
+                Modifier.weight(1f).padding(vertical = 6.dp))
+            if (preview != null) {
+                val tap = rememberHapticPerformer()
+                androidx.compose.material3.TextButton(onClick = { tap(); onOpenNote(preview) }) {
+                    Text("最近便签", color = palette.tertiary)
+                }
+            }
+        }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -66,49 +75,6 @@ const CARD: &str = r###"private fun StickyNoteSummaryCard(
                 accent = if (trashMode) accent else palette.onSurfaceVariant,
                 onClick = onToggleTrash
             )
-        }
-        if (preview != null) {
-            val concealed = preview.encryption != null
-            val title = if (concealed) localizedUiText("已加密便签") else preview.displayTitle()
-            val body = if (concealed) "" else preview.previewBody()
-            val tap = rememberHapticPerformer()
-            Spacer(Modifier.height(12.dp))
-            Surface(
-                shape = RoundedCornerShape(9.dp),
-                color = palette.tertiaryContainer,
-                contentColor = palette.onSurface
-            ) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clickable(onClickLabel = localizedUiText("打开最近便签"),
-                            role = androidx.compose.ui.semantics.Role.Button) { tap(); onOpenNote(preview) }
-                        .paperEdge(accent)
-                        .memoCorner(accent.copy(0.30f), palette.background, 18.dp)
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().perforatedRule(accent.copy(0.32f))
-                            .padding(horizontal = 15.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("最近便签", modifier = Modifier.weight(1f),
-                            color = accent, style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(noteUpdatedLabel(preview, now), color = palette.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelSmall, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                    }
-                    Column(Modifier.padding(start = 15.dp, top = 10.dp, end = 23.dp, bottom = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        DocumentText(title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            color = palette.onSurface, fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.titleMedium)
-                        if (body.isNotBlank() && body != title) {
-                            DocumentText(body, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                color = palette.onSurface.copy(0.78f), style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            }
         }
     }
 }

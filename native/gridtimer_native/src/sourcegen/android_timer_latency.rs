@@ -1,3 +1,4 @@
+// 3.0.3.153 - 按工作区与当前格子顺序隔离历史索引，记录仍按原编号关联。
 // v3.0.2.127 - Retry a busy SQLite writer once before admitting a snapshot transaction.
 // v3.0.2.25 - Trace database transaction ownership and wait stages.
 // v2.22.49.2 - Keep history rows visible during same-workspace filter refreshes.
@@ -361,7 +362,7 @@ fn screen(base: &str) -> Result<String, String> {
         "private fun TimerHomeScreen(\n    appData: AppData,\n    uiIndex: AppDataUiIndex,\n    tickEnabled: Boolean,")?;
     let old = section(
         &source,
-        "    val archivedSearchIndex = remember(appData.archivedTasks, appData.categories)",
+        "    val archivedSearchIndex = remember(appData.archivedTasks, appData.categories, slotDisplayNumbers)",
         "    val filteredSessions = filteredSessionHistory.sessions",
     )?
     .to_owned();
@@ -379,15 +380,15 @@ fn screen(base: &str) -> Result<String, String> {
     Ok(source)
 }
 
-const HISTORY_SEARCH: &str = r####"    val historyWorkspaceScope = remember(workspaceKey) { Any() }
+const HISTORY_SEARCH: &str = r####"    val historyWorkspaceScope = remember(workspaceKey, slotDisplayNumbers) { Any() }
     val historyFilterScope = remember(historyWorkspaceScope, filterCategoryId, filterSlotId, trimmedSearchQuery) { Any() }
-    val archivedIndexRequest = remember(TimerReferenceKey(appData.archivedTasks), TimerReferenceKey(appData.categories), TimerReferenceKey(uiIndex)) { Any() }
-    val sessionIndexRequest = remember(TimerReferenceKey(appData.sessions), TimerReferenceKey(appData.categories), TimerReferenceKey(uiIndex)) { Any() }
+    val archivedIndexRequest = remember(historyWorkspaceScope, TimerReferenceKey(appData.archivedTasks), TimerReferenceKey(appData.categories), TimerReferenceKey(uiIndex)) { Any() }
+    val sessionIndexRequest = remember(historyWorkspaceScope, TimerReferenceKey(appData.sessions), TimerReferenceKey(appData.categories), TimerReferenceKey(uiIndex)) { Any() }
     val archivedSearchIndex = rememberTimerComputation(archivedIndexRequest, EmptyArchivedSearchIndex, retentionScope = historyWorkspaceScope) {
-        buildArchivedHistorySearchIndex(appData.archivedTasks, uiIndex)
+        buildArchivedHistorySearchIndex(appData.archivedTasks, uiIndex, slotDisplayNumbers)
     }
     val sessionSearchIndex = rememberTimerComputation(sessionIndexRequest, EmptySessionSearchIndex, retentionScope = historyWorkspaceScope) {
-        buildSessionHistorySearchIndex(appData.sessions, uiIndex)
+        buildSessionHistorySearchIndex(appData.sessions, uiIndex, slotDisplayNumbers)
     }
     val archivedFilterRequest = remember(TimerReferenceKey(archivedSearchIndex), filterCategoryId, filterSlotId, trimmedSearchQuery) { Any() }
     val sessionFilterRequest = remember(TimerReferenceKey(sessionSearchIndex), filterCategoryId, filterSlotId, trimmedSearchQuery, summaryNow) { Any() }

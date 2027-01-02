@@ -936,7 +936,7 @@ private class ArchiveDrawing(private val mark: ArchiveMark, private val dark: Bo
 
 @Composable
 internal fun KnowledgeObjectGlyph(mark: ArchiveMark, modifier: Modifier = Modifier) {
-    val dark = knowledgeArchivePalette() === nightArchive
+    val dark = knowledgeArchivePalette() !== dayArchive
     val drawing = remember(mark, dark) { ArchiveDrawing(mark, dark) }
     Canvas(modifier.size(32.dp)) {
         drawIntoCanvas { drawing.draw(it.nativeCanvas, size.minDimension, (size.height - size.minDimension) / 2f) }

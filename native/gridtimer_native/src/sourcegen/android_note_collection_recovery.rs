@@ -154,42 +154,49 @@ private fun StickyNotePresetRow(
     val searchVisible = com.ofairyo.gridtimer.core.StickyNoteSearchPolicy.visible(searchExpanded, query)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ChoicePill(
-                text = "待办",
-                selected = false,
-                accent = accentFor("green"),
-                onClick = { onCreatePreset(NoteDraftPreset.CHECKLIST) }
-            )
-            ChoicePill(
-                text = "会议",
-                selected = false,
-                accent = accentFor("blue"),
-                onClick = { onCreatePreset(NoteDraftPreset.MEETING) }
-            )
-            ChoicePill(
-                text = "复盘",
-                selected = false,
-                accent = accentFor("red"),
-                onClick = { onCreatePreset(NoteDraftPreset.REVIEW) }
-            )
-            ChoicePill(
-                text = if (setupExpanded) "收起" else "筛选",
-                selected = setupExpanded,
-                accent = notesAccentColor,
-                onClick = onToggleSetup
-            )
-            ChoicePill(
-                text = "搜索",
-                selected = searchVisible,
-                accent = notesAccentColor,
-                onClick = {
-                    searchExpanded = com.ofairyo.gridtimer.core.StickyNoteSearchPolicy.toggleExpanded(searchExpanded, query)
-                }
-            )
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChoicePill(
+                    action = true,
+                    text = "待办",
+                    selected = false,
+                    accent = accentFor("green"),
+                    onClick = { onCreatePreset(NoteDraftPreset.CHECKLIST) }
+                )
+                ChoicePill(
+                    action = true,
+                    text = "会议",
+                    selected = false,
+                    accent = accentFor("blue"),
+                    onClick = { onCreatePreset(NoteDraftPreset.MEETING) }
+                )
+                ChoicePill(
+                    action = true,
+                    text = "复盘",
+                    selected = false,
+                    accent = accentFor("red"),
+                    onClick = { onCreatePreset(NoteDraftPreset.REVIEW) }
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChoicePill(
+                    action = true,
+                    text = if (setupExpanded) "收起" else "筛选",
+                    selected = setupExpanded,
+                    accent = notesAccentColor,
+                    onClick = onToggleSetup
+                )
+                ChoicePill(
+                    action = true,
+                    text = "搜索",
+                    selected = searchVisible,
+                    accent = notesAccentColor,
+                    onClick = {
+                        searchExpanded = com.ofairyo.gridtimer.core.StickyNoteSearchPolicy.toggleExpanded(searchExpanded, query)
+                    }
+                )
+            }
         }
 
         if (searchVisible) {

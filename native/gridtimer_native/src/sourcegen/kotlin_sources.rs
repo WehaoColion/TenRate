@@ -30404,6 +30404,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.Text as LedgerText
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30670,7 +30671,7 @@ internal fun FinanceDetailLedgerSection(
 private data class FinanceMetricItem(
     val title: String,
     val value: String,
-    val caption: String
+    val caption: String = ""
 )
 
 private data class FinanceCommandCenterState(
@@ -31005,40 +31006,43 @@ private fun FinanceDailyLedgerPane(
             return@Column
         }
 
-        FinanceInsightBanner(title = "\u4eca\u65e5\u7ed3\u8bba", body = hint, accent = accent)
-
-        FinanceMetricFlow(
-            accent = accent,
-            items = listOf(
-                FinanceMetricItem("\u5f53\u65e5\u6536\u5165", formatFinanceCurrency(aggregate.incomeTotal), "\u6d41\u8fdb\u6765\u7684\u94b1"),
-                FinanceMetricItem("\u5f53\u65e5\u652f\u51fa", formatFinanceCurrency(aggregate.expenseTotal), "\u6d41\u51fa\u53bb\u7684\u94b1"),
-                FinanceMetricItem("\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(aggregate.netCashflow), "\u6536\u5165\u51cf\u652f\u51fa"),
-                FinanceMetricItem("\u7ed3\u6784", structureHeadline(aggregate), "\u8d8a\u514b\u5236\u8d8a\u597d")
-            )
-        )
+        FinanceInsightBanner(title = "收支分析", body = hint, accent = accent)
 
         FinanceBucketBreakdown(aggregate = aggregate, settings = profile.settings, accent = accent)
 
         FinanceBudgetTrackBoard(aggregate = aggregate, settings = profile.settings, accent = accent)
 
-        FinanceEditorSectionCard(title = "\u5f53\u65e5\u6536\u5165", accent = accent) {
-            FinanceTemplateChips(
-                title = if (recentIncomeTemplates.isNotEmpty()) "常用收入" else "建议收入模板",
-                accent = accent,
-                labels = incomeTemplateRows.map { "${incomeKindUiLabel(it.kind)} · ${it.name}" },
-                onClick = { index ->
-                    incomeDraft = incomeTemplateRows[index].copy(
-                        id = "",
-                        updatedAtEpochMillis = 0L,
-                        deletedAtEpochMillis = 0L
+        FinanceEditorSectionCard(title = "\u5f53\u65e5\u6536\u5165", accent = accent, count = visibleIncomes.size) {
+            if (incomeDraft == null) {
+                FinanceEntryPicker(
+                    label = "新增收入",
+                    accent = accent,
+                    onAdd = { if (incomeDraft == null) incomeDraft = FinanceIncomeEntry() }
+                ) {
+                    FinanceTemplateChips(
+                        title = if (recentIncomeTemplates.isNotEmpty()) "常用收入" else "建议收入模板",
+                        accent = accent,
+                        labels = incomeTemplateRows.map { "${incomeKindUiLabel(it.kind)} · ${it.name}" },
+                        onClick = { index ->
+                            incomeDraft = incomeTemplateRows[index].copy(
+                                id = "",
+                                updatedAtEpochMillis = 0L,
+                                deletedAtEpochMillis = 0L
+                            )
+                        }
                     )
                 }
-            )
-            if (visibleIncomes.isEmpty() && incomeDraft == null) {
-                FinanceEmptyState(
-                    title = "暂无收入记录",
-                    body = "点新增收入，或直接套用上面的模板。这里只保留你真正填写过的记录。",
-                    accent = accent
+            }
+            incomeDraft?.let { draft ->
+                FinanceIncomeRow(
+                    entry = draft,
+                    accent = accent,
+                    isNew = true,
+                    onSave = { saved ->
+                        updateLedger { current -> current.copy(incomes = current.incomes.appendIncomeRow(saved)) }
+                        incomeDraft = null
+                    },
+                    onDelete = { incomeDraft = null }
                 )
             }
             visibleIncomes.forEach { (index, entry) ->
@@ -31058,43 +31062,42 @@ private fun FinanceDailyLedgerPane(
                     }
                 )
             }
-            incomeDraft?.let { draft ->
-                FinanceIncomeRow(
-                    entry = draft,
-                    accent = accent,
-                    isNew = true,
-                    onSave = { saved ->
-                        updateLedger { current -> current.copy(incomes = current.incomes.appendIncomeRow(saved)) }
-                        incomeDraft = null
-                    },
-                    onDelete = { incomeDraft = null }
-                )
-            }
-            FinanceSectionAction(label = "\u65b0\u589e\u6536\u5165", accent = accent) {
-                if (incomeDraft == null) incomeDraft = FinanceIncomeEntry()
-            }
         }
 
-        FinanceEditorSectionCard(title = "\u5f53\u65e5\u652f\u51fa", accent = MaterialTheme.colorScheme.tertiary) {
-            FinanceTemplateChips(
-                title = if (recentExpenseTemplates.isNotEmpty()) "常用支出" else "建议支出模板",
-                accent = accent,
-                labels = expenseTemplateRows.map {
-                    "${bucketUiLabel(it.bucket, profile.settings)} · ${it.name}"
-                },
-                onClick = { index ->
-                    expenseDraft = expenseTemplateRows[index].copy(
-                        id = "",
-                        updatedAtEpochMillis = 0L,
-                        deletedAtEpochMillis = 0L
+        FinanceEditorSectionCard(title = "\u5f53\u65e5\u652f\u51fa", accent = MaterialTheme.colorScheme.tertiary, count = visibleExpenses.size) {
+            if (expenseDraft == null) {
+                FinanceEntryPicker(
+                    label = "新增支出",
+                    accent = MaterialTheme.colorScheme.tertiary,
+                    onAdd = { if (expenseDraft == null) expenseDraft = FinanceExpenseEntry() }
+                ) {
+                    FinanceTemplateChips(
+                        title = if (recentExpenseTemplates.isNotEmpty()) "常用支出" else "建议支出模板",
+                        accent = MaterialTheme.colorScheme.tertiary,
+                        labels = expenseTemplateRows.map {
+                            "${bucketUiLabel(it.bucket, profile.settings)} · ${it.name}"
+                        },
+                        onClick = { index ->
+                            expenseDraft = expenseTemplateRows[index].copy(
+                                id = "",
+                                updatedAtEpochMillis = 0L,
+                                deletedAtEpochMillis = 0L
+                            )
+                        }
                     )
                 }
-            )
-            if (visibleExpenses.isEmpty() && expenseDraft == null) {
-                FinanceEmptyState(
-                    title = "暂无支出记录",
-                    body = "没有支出就让它空着。要补账时，新增一行或套用常用支出模板。",
-                    accent = accent
+            }
+            expenseDraft?.let { draft ->
+                FinanceExpenseRow(
+                    entry = draft,
+                    accent = accent,
+                    settings = profile.settings,
+                    isNew = true,
+                    onSave = { saved ->
+                        updateLedger { current -> current.copy(expenses = current.expenses.appendExpenseRow(saved)) }
+                        expenseDraft = null
+                    },
+                    onDelete = { expenseDraft = null }
                 )
             }
             visibleExpenses.forEach { (index, entry) ->
@@ -31115,29 +31118,13 @@ private fun FinanceDailyLedgerPane(
                     }
                 )
             }
-            expenseDraft?.let { draft ->
-                FinanceExpenseRow(
-                    entry = draft,
-                    accent = accent,
-                    settings = profile.settings,
-                    isNew = true,
-                    onSave = { saved ->
-                        updateLedger { current -> current.copy(expenses = current.expenses.appendExpenseRow(saved)) }
-                        expenseDraft = null
-                    },
-                    onDelete = { expenseDraft = null }
-                )
-            }
-            FinanceSectionAction(label = "\u65b0\u589e\u652f\u51fa", accent = accent) {
-                if (expenseDraft == null) expenseDraft = FinanceExpenseEntry()
-            }
         }
 
         SmartisanTextField(
             value = noteDraft,
             onValueChange = { updated -> noteDraft = updated },
-            label = "\u4eca\u65e5\u5907\u6ce8",
-            hint = "\u8bb0\u4e0b\u4eca\u5929\u7684\u5224\u65ad\u548c\u60c5\u7eea",
+            label = "当日备注",
+            hint = "补充用途或核对信息",
             maxLength = 180,
             minLines = 3,
             maxLines = 5,
@@ -31161,9 +31148,9 @@ private fun FinanceDailyLedgerPane(
             FinanceInsightBanner(
                 title = if (ledger.confirmedAtEpochMillis > 0L) "零流水已核对" else "零流水待核对",
                 body = if (ledger.confirmedAtEpochMillis > 0L) {
-                    "这一天已明确核对为没有收支，会计入记录完整度；普通备注不会代替核对。"
+                    "当天没有收支，已计入核对天数。"
                 } else {
-                    "如果当天确实没有收支，可在核对后确认。未确认的空白日不会被当成完整记录。"
+                    "确认当天没有收支后，才计入核对天数。"
                 },
                 accent = if (ledger.confirmedAtEpochMillis > 0L) accent else detailFinanceWarningColor
             )
@@ -31294,9 +31281,9 @@ private fun FinanceMonthlyLedgerPane(
         FinanceMetricFlow(
             accent = accent,
             items = listOf(
-                FinanceMetricItem("\u6708\u6536\u5165", formatFinanceCurrency(aggregate.incomeTotal), "\u65e5\u8d26\u6c47\u603b"),
-                FinanceMetricItem("\u6708\u652f\u51fa", formatFinanceCurrency(aggregate.expenseTotal), "\u65e5\u8d26\u6c47\u603b"),
-                FinanceMetricItem("\u6708\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(aggregate.netCashflow), "\u6709\u6ca1\u6709\u7559\u4e0b\u6765"),
+                FinanceMetricItem("\u6708\u6536\u5165", formatFinanceCurrency(aggregate.incomeTotal)),
+                FinanceMetricItem("\u6708\u652f\u51fa", formatFinanceCurrency(aggregate.expenseTotal)),
+                FinanceMetricItem("\u6708\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(aggregate.netCashflow)),
                 FinanceMetricItem(
                     "\u8bb0\u5f55\u5929\u6570 / \u65e5\u5747",
                     "${aggregate.daysWithEntries} \u5929",
@@ -31343,38 +31330,26 @@ private fun FinanceMonthlyLedgerPane(
 
         FinanceBudgetTrackBoard(aggregate = aggregate, settings = profile.settings, accent = accent)
 
-        FinanceMetricFlow(
-            accent = accent,
-            items = listOf(
-                FinanceMetricItem(
-                    "\u8d44\u4ea7",
-                    if (hasBalanceSnapshot) formatFinanceCurrency(summary.assetTotal) else "--",
-                    if (hasBalanceSnapshot) "\u6708\u5ea6\u5feb\u7167" else "\u6682\u65e0\u5feb\u7167"
-                ),
-                FinanceMetricItem(
-                    "\u8d1f\u503a",
-                    if (hasBalanceSnapshot) formatFinanceCurrency(summary.liabilityTotal) else "--",
-                    if (hasBalanceSnapshot) "\u5f85\u507f\u4ed8\u4f59\u989d" else "\u6682\u65e0\u5feb\u7167"
-                ),
-                FinanceMetricItem(
-                    "\u51c0\u8d44\u4ea7",
-                    if (hasBalanceSnapshot) formatFinanceSignedCurrency(summary.netWorth) else "--",
-                    if (hasBalanceSnapshot) "\u8d44\u4ea7\u51cf\u8d1f\u503a" else "\u6682\u65e0\u5feb\u7167"
-                ),
-                FinanceMetricItem(
-                    "\u8d44\u8d1f\u6bd4",
-                    if (hasBalanceSnapshot) formatAssetLiabilityRatio(summary) else "--",
-                    when {
-                        !hasBalanceSnapshot -> "\u6682\u65e0\u5feb\u7167"
-                        summary.assetTotal == 0L && summary.liabilityTotal == 0L -> "\u96f6\u4f59\u989d\u5df2\u6838\u5bf9"
-                        else -> "\u8d8a\u7a33\u8d8a\u597d"
-                    }
+        if (hasBalanceSnapshot) {
+            FinanceMetricFlow(
+                accent = accent,
+                items = listOf(
+                    FinanceMetricItem("资产", formatFinanceCurrency(summary.assetTotal)),
+                    FinanceMetricItem("负债", formatFinanceCurrency(summary.liabilityTotal)),
+                    FinanceMetricItem("净资产", formatFinanceSignedCurrency(summary.netWorth)),
+                    FinanceMetricItem(
+                        "资负比", formatAssetLiabilityRatio(summary),
+                        if (summary.assetTotal == 0L && summary.liabilityTotal == 0L) "零余额已核对" else ""
+                    )
                 )
             )
-        )
+        } else {
+            Text("暂无快照", style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
 
         FinanceEditorSectionCard(title = "\u8d44\u4ea7\u5feb\u7167", accent = accent) {
-            if (monthlyUiState.assetRowsEmpty) {
+            if (monthlyUiState.assetRowsEmpty && assetDraft == null) {
                 FinanceEmptyState(
                     title = if (snapshot.confirmedAtEpochMillis > 0L) "本月资产为 0" else "暂无资产快照",
                     body = if (snapshot.confirmedAtEpochMillis > 0L) {
@@ -31440,7 +31415,7 @@ private fun FinanceMonthlyLedgerPane(
         }
 
         FinanceEditorSectionCard(title = "\u8d1f\u503a\u5feb\u7167", accent = accent) {
-            if (monthlyUiState.liabilityRowsEmpty) {
+            if (monthlyUiState.liabilityRowsEmpty && liabilityDraft == null) {
                 FinanceEmptyState(
                     title = if (snapshot.confirmedAtEpochMillis > 0L) "本月负债为 0" else "暂无负债快照",
                     body = if (snapshot.confirmedAtEpochMillis > 0L) {
@@ -31565,10 +31540,10 @@ private fun FinanceQuarterlyLedgerPane(
         FinanceMetricFlow(
             accent = accent,
             items = listOf(
-                FinanceMetricItem("\u5b63\u6536\u5165", formatFinanceCurrency(aggregate.incomeTotal), "$elapsedMonthDivisor \u4e2a\u6708\u7d2f\u8ba1"),
-                FinanceMetricItem("\u5b63\u652f\u51fa", formatFinanceCurrency(aggregate.expenseTotal), "$elapsedMonthDivisor \u4e2a\u6708\u7d2f\u8ba1"),
-                FinanceMetricItem("\u5b63\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(aggregate.netCashflow), "\u5b63\u5ea6\u7ed3\u679c"),
-                FinanceMetricItem("\u6708\u5747\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(avgMonthCashflow), "\u62c9\u5e73\u5230\u5355\u6708")
+                FinanceMetricItem("\u5b63\u6536\u5165", formatFinanceCurrency(aggregate.incomeTotal)),
+                FinanceMetricItem("\u5b63\u652f\u51fa", formatFinanceCurrency(aggregate.expenseTotal)),
+                FinanceMetricItem("\u5b63\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(aggregate.netCashflow)),
+                FinanceMetricItem("\u6708\u5747\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(avgMonthCashflow), "按 $elapsedMonthDivisor 个月计算")
             )
         )
 
@@ -31624,10 +31599,10 @@ private fun FinanceYearlyLedgerPane(
         FinanceMetricFlow(
             accent = accent,
             items = listOf(
-                FinanceMetricItem("\u5e74\u5ea6\u6536\u5165", formatFinanceCurrency(aggregate.incomeTotal), "$elapsedMonthDivisor \u4e2a\u6708\u65e5\u8d26\u6c47\u603b"),
-                FinanceMetricItem("\u5e74\u5ea6\u652f\u51fa", formatFinanceCurrency(aggregate.expenseTotal), "$elapsedMonthDivisor \u4e2a\u6708\u65e5\u8d26\u6c47\u603b"),
-                FinanceMetricItem("\u5e74\u5ea6\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(aggregate.netCashflow), "\u622a\u81f3\u9009\u5b9a\u65e5\u671f"),
-                FinanceMetricItem("\u6708\u5747\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(avgMonthCashflow), "$elapsedMonthDivisor \u4e2a\u6708\u62c9\u5e73")
+                FinanceMetricItem("\u5e74\u5ea6\u6536\u5165", formatFinanceCurrency(aggregate.incomeTotal)),
+                FinanceMetricItem("\u5e74\u5ea6\u652f\u51fa", formatFinanceCurrency(aggregate.expenseTotal)),
+                FinanceMetricItem("\u5e74\u5ea6\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(aggregate.netCashflow)),
+                FinanceMetricItem("\u6708\u5747\u51c0\u73b0\u91d1\u6d41", formatFinanceSignedCurrency(avgMonthCashflow), "按 $elapsedMonthDivisor 个月计算")
             )
         )
 
@@ -31870,6 +31845,7 @@ private fun FinanceYearControl(
 private fun FinanceEditorSectionCard(
     title: String,
     accent: Color,
+    count: Int? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     SmartisanCardSurface(
@@ -31885,10 +31861,12 @@ private fun FinanceEditorSectionCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(text = title, modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                if (count != null) Text(count.toString() + " " + com.ofairyo.gridtimer.i18n.localizedUiText("笔"),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             content()
         }
     }
@@ -32065,6 +32043,24 @@ private fun FinanceEmptyState(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun FinanceEntryPicker(
+    label: String,
+    accent: Color,
+    onAdd: () -> Unit,
+    templates: @Composable () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FinanceSectionAction(label = label, accent = accent, onClick = onAdd)
+        FinanceTextAction(label = if (expanded) "收起模板" else "套用模板",
+            accent = MaterialTheme.colorScheme.onSurfaceVariant, onClick = { expanded = !expanded })
+    }
+    if (expanded) templates()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun FinanceTemplateChips(
     title: String,
     accent: Color,
@@ -32103,6 +32099,8 @@ private fun FinanceIncomeRow(
     var draft by remember(entry) { mutableStateOf(entry) }
     var amountDraft by remember(entry) { mutableStateOf(entry.preciseAmount().toDisplayAmount()) }
     FinanceRowShell(
+        record = entry, name = entry.name, kind = incomeKindUiLabel(entry.kind),
+        amount = entry.preciseAmount(),
         accent = accent,
         isNew = isNew,
         canSave = draft.hasDraftContent() && amountDraft.toFinanceAmountOrNull() != null,
@@ -32196,6 +32194,8 @@ private fun FinanceExpenseRow(
     var draft by remember(entry) { mutableStateOf(entry) }
     var amountDraft by remember(entry) { mutableStateOf(entry.preciseAmount().toDisplayAmount()) }
     FinanceRowShell(
+        record = entry, name = entry.name, kind = bucketUiLabel(entry.bucket, settings),
+        amount = entry.preciseAmount(),
         accent = accent,
         isNew = isNew,
         canSave = draft.hasDraftContent() && amountDraft.toFinanceAmountOrNull() != null,
@@ -32289,6 +32289,8 @@ private fun FinanceNamedAmountRow(
     var draft by remember(entry) { mutableStateOf(entry) }
     var amountDraft by remember(entry) { mutableStateOf(entry.preciseAmount().toDisplayAmount()) }
     FinanceRowShell(
+        record = entry, name = entry.name, kind = namedAmountKindUiLabel(entry.kind),
+        amount = entry.preciseAmount(),
         accent = accent,
         isNew = isNew,
         canSave = draft.hasDraftContent() && amountDraft.toFinanceAmountOrNull() != null,
@@ -32361,6 +32363,10 @@ private fun FinanceNamedAmountRow(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FinanceRowShell(
+    record: Any,
+    name: String,
+    kind: String,
+    amount: Long,
     accent: Color,
     isNew: Boolean = false,
     canSave: Boolean = false,
@@ -32369,7 +32375,34 @@ private fun FinanceRowShell(
     onDelete: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    var deleteConfirmationVisible by remember { mutableStateOf(false) }
+    // A committed row gets a new revision. Never collapse it on save until the
+    // owner actually supplies that updated row. Discard is an explicit action.
+    var editing by remember(record, isNew) { mutableStateOf(false) }
+    var deleteConfirmationVisible by remember(record) { mutableStateOf(false) }
+    if (!isNew && !editing) {
+        val colors = MaterialTheme.colorScheme
+        val tap = rememberHapticPerformer()
+        Row(Modifier.fillMaxWidth()
+            .clickable(onClickLabel = com.ofairyo.gridtimer.i18n.localizedUiText("编辑记录"),
+                role = androidx.compose.ui.semantics.Role.Button) { tap(); editing = true }
+            .perforatedRule(colors.outlineVariant).heightIn(min = 56.dp).padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val type = com.ofairyo.gridtimer.i18n.localizedUiText(kind)
+            Column(Modifier.weight(1f)) {
+                LedgerText(name.ifBlank { type }, style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                if (name.isNotBlank() && name != type) LedgerText(type,
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            }
+            Text(formatFinanceCurrency(amount), modifier = Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End, color = colors.onSurface,
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold)
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null,
+                tint = colors.onSurfaceVariant, modifier = Modifier.size(17.dp))
+        }
+        return
+    }
     SmartisanCardSurface(
         accent = accent,
         shape = RoundedCornerShape(10.dp),
@@ -32395,7 +32428,7 @@ private fun FinanceRowShell(
                         onClick = { deleteConfirmationVisible = true })
                 }
                 onCancel?.let { cancel ->
-                    FinanceTextAction(label = "取消", accent = MaterialTheme.colorScheme.onSurface, onClick = cancel)
+                    FinanceTextAction(label = "取消", accent = MaterialTheme.colorScheme.onSurface, onClick = { cancel(); editing = false })
                 }
                 onSave?.let { save ->
                     androidx.compose.material3.Button(onClick = save, enabled = canSave,
@@ -35563,7 +35596,8 @@ private fun TimerHomeScreen(
     val history = uiIndex.history
     val configuration = LocalConfiguration.current
     val tileMinWidth = when {
-        LocalDensity.current.fontScale > 1.45f -> 216.dp
+        LocalDensity.current.fontScale > 1.45f -> 230.dp
+        LocalDensity.current.fontScale > 1.2f -> 168.dp
         configuration.screenWidthDp < 420 -> 142.dp
         configuration.screenWidthDp < 840 -> 168.dp
         else -> 184.dp
@@ -36663,6 +36697,7 @@ private fun HeaderThemeMenu(
         MiniChromeIconBadge(
             icon = themeIcon(themeMode),
             accent = themeAccent(themeMode),
+            actionLabel = localizedUiText("切换主题") + " · " + themeLabel(themeMode, strings),
             testTag = "home_header_theme",
             onClick = { expanded = true }
         )
@@ -36872,7 +36907,7 @@ private fun FocusElapsedBadge(elapsed: State<Long>, running: Boolean) {
         )
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             TimerReadout(
-                elapsed, compact = false,
+                elapsed,
                 style = MaterialTheme.typography.displaySmall.copy(
                     fontWeight = FontWeight.SemiBold, fontSize = 35.sp, lineHeight = 41.sp, color = type
                 )
@@ -37758,13 +37793,15 @@ private fun TimerTile(
         } else 0L
         val runningSinceLabel = slot.runningSinceEpochMillis?.let { formatMomentLabel(it, summaryNow) }.orEmpty()
         val latestFinishLabel = latestSession?.let { formatMomentLabel(it.endedAtEpochMillis, summaryNow) }.orEmpty()
-        val status = timerSlotStatusLabel(
+        val status = if (!isRunning && !isBlankSlate && todayDuration > 0L) {
+            if (latestFinishLabel.isBlank()) localizedUiText("已暂停") else localizedUiText("已暂停") + "  ·  " + latestFinishLabel
+        } else timerSlotStatusLabel(
             isRunning, isOnBreak, phaseRemainingMillis, runningSinceLabel,
             isBlankSlate, todayDuration, latestFinishLabel
         )
-        Text(
+        if (status.isNotEmpty()) Text(
             text = status,
-            minLines = 2, maxLines = 2,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodySmall.copy(
                 color = if (isRunning) signalAccent else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -37950,8 +37987,15 @@ private fun TimerTile(
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             maxLines = 1
                         )
+                        Text(
+                            text = category?.name ?: "未分类",
+                            modifier = Modifier.weight(1f).padding(start = 6.dp, end = 2.dp),
+                            color = if (isRunning) categoryAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (isRunning) {
@@ -37960,6 +38004,8 @@ private fun TimerTile(
                             ChromeIconButton(
                                 icon = Icons.Rounded.MoreHoriz,
                                 accent = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f),
+                                actionLabel = localizedUiText("格子") + " " + displayIndex.toString().padStart(2, '0') +
+                                    " " + localizedUiText("快捷操作"),
                                 testTag = "slot_quick_actions_${slot.id}",
                                 onClick = onOpenQuickActions
                             )
@@ -37975,9 +38021,6 @@ private fun TimerTile(
                                 TimerTileBodyText(
                                     textMeasurer = textMeasurer,
                                     title = timerDialTitle,
-                                    categoryLabel = category?.name ?: "未分类",
-                                    categoryAccent = if (isRunning) categoryAccent
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
                                     elapsedMillis = elapsedMillis
                                 )
                             }
@@ -37991,7 +38034,7 @@ private fun TimerTile(
                     ) { children, limits ->
                         val loose = limits.copy(minWidth = 0, minHeight = 0)
                         val dial = children[1].measure(loose)
-                        val stacked = !limits.hasBoundedWidth || limits.maxWidth.toDp() < 170.dp || fontScale > 1.2f
+                        val stacked = !limits.hasBoundedWidth || limits.maxWidth.toDp() < 184.dp || fontScale > 1.2f
                         val gap = if (stacked) 4.dp.roundToPx() else 8.dp.roundToPx()
                         val available = if (stacked) limits.maxWidth
                             else (limits.maxWidth - dial.width - gap).coerceAtLeast(0)
@@ -38027,12 +38070,10 @@ private fun TimerTile(
                         })
                         Text(
                             text = todayStatsLabel,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                color = signalAccent.copy(
-                                    alpha = if (todayDuration > 0L || todayTotalDuration > 0L) 0.92f else 0.72f
-                                ),
+                                color = signalAccent,
                                 fontWeight = FontWeight.Medium
                             )
                         )
@@ -38081,19 +38122,11 @@ private fun Modifier.timerTilePill(fill: Color, edge: Color): Modifier = drawWit
 private fun TimerTileBodyText(
     textMeasurer: androidx.compose.ui.text.TextMeasurer,
     title: String,
-    categoryLabel: String,
-    categoryAccent: Color,
     elapsedMillis: State<Long>
 ) {
     Text(
-        text = categoryLabel,
-        maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.timerTilePill(categoryAccent.copy(alpha = 0.08f), categoryAccent.copy(alpha = 0.15f)),
-        style = MaterialTheme.typography.labelMedium.copy(color = categoryAccent, fontWeight = FontWeight.Medium)
-    )
-    Text(
         text = title,
-        minLines = 1, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.titleMedium.copy(
             fontWeight = FontWeight.SemiBold,
             lineBreak = LineBreak.Heading,
@@ -38101,7 +38134,7 @@ private fun TimerTileBodyText(
         )
     )
     TimerReadout(
-        elapsedMillis, compact = true,
+        elapsedMillis,
         measurer = textMeasurer,
         style = MaterialTheme.typography.titleLarge.copy(
             fontWeight = FontWeight.Bold,
@@ -38482,6 +38515,7 @@ private fun ChromeIconButton(
     icon: ImageVector,
     accent: Color,
     modifier: Modifier = Modifier,
+    actionLabel: String? = null,
     testTag: String? = null,
     onClick: () -> Unit
 ) {
@@ -38504,7 +38538,9 @@ private fun ChromeIconButton(
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .size(44.dp)
             .graphicsLayer { translationY = lift }
+            .then(if (actionLabel == null) Modifier else Modifier.semantics { contentDescription = actionLabel })
             .clickable(
+                role = Role.Button,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
@@ -38595,6 +38631,7 @@ internal fun MiniChromeIconBadge(
     icon: ImageVector,
     accent: Color,
     modifier: Modifier = Modifier,
+    actionLabel: String? = null,
     testTag: String? = null,
     onClick: () -> Unit
 ) {
@@ -38612,7 +38649,9 @@ internal fun MiniChromeIconBadge(
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .defaultMinSize(minWidth = 40.dp, minHeight = 36.dp)
             .graphicsLayer { translationY = lift }
+            .then(if (actionLabel == null) Modifier else Modifier.semantics { contentDescription = actionLabel })
             .clickable(
+                role = Role.Button,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
@@ -39158,7 +39197,7 @@ private fun DetailHeroCard(
                         modifier = Modifier.size(132.dp)
                     )
                     TimerReadout(
-                        elapsedMillis, compact = true,
+                        elapsedMillis,
                         style = MaterialTheme.typography.displaySmall.copy(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.sp,
@@ -39191,7 +39230,7 @@ private fun DetailHeroCard(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         TimerReadout(
-                            elapsedMillis, compact = false,
+                            elapsedMillis,
                             style = MaterialTheme.typography.displaySmall.copy(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 1.sp
@@ -39571,7 +39610,7 @@ private fun SlotCommandSheet(
                     }
 
                     TimerReadout(
-                        elapsedMillis, compact = false,
+                        elapsedMillis,
                         style = MaterialTheme.typography.displaySmall.copy(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.sp
@@ -40264,6 +40303,7 @@ private fun NoteWallCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 MiniChromeIconBadge(
                     icon = Icons.Rounded.PushPin,
+                    actionLabel = com.ofairyo.gridtimer.i18n.localizedUiText(if (note.pinned) "取消置顶" else "置顶"),
                     accent = if (note.pinned) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.52f),
                     onClick = onTogglePinned
                 )
@@ -42610,6 +42650,15 @@ private fun FinanceDefinitionRow(
     }
 }
 
+@Composable
+private fun HistoryDurationReading(label: String, millis: Long, accent: Color, modifier: Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+        Text(remember(millis) { formatCompactDuration(millis) }, style = MaterialTheme.typography.titleLarge.copy(
+            fontFeatureSettings = "tnum"), color = accent, fontWeight = FontWeight.Bold)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HistorySheet(
@@ -42633,16 +42682,18 @@ private fun HistorySheet(
     var filterSlotId by rememberSaveable(initialSlotFilterId) { mutableStateOf(initialSlotFilterId) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val trimmedSearchQuery = remember(searchQuery) { searchQuery.trim() }
-    val archivedSearchIndex = remember(appData.archivedTasks, appData.categories) {
+    val archivedSearchIndex = remember(appData.archivedTasks, appData.categories, slotDisplayNumbers) {
         buildArchivedHistorySearchIndex(
             archivedTasks = appData.archivedTasks,
-            uiIndex = uiIndex
+            uiIndex = uiIndex,
+            displayNumbers = slotDisplayNumbers
         )
     }
-    val sessionSearchIndex = remember(appData.sessions, appData.categories) {
+    val sessionSearchIndex = remember(appData.sessions, appData.categories, slotDisplayNumbers) {
         buildSessionHistorySearchIndex(
             sessions = appData.sessions,
-            uiIndex = uiIndex
+            uiIndex = uiIndex,
+            displayNumbers = slotDisplayNumbers
         )
     }
     val filteredArchivedTasks = remember(
@@ -42702,24 +42753,20 @@ private fun HistorySheet(
             }
             item {
                 StaggeredReveal(index = 1, verticalOffset = 16.dp) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        SummaryCard(
-                            modifier = Modifier.weight(1f),
-                            eyebrow = "今日累计",
-                            value = formatCompactDuration(todayTotal),
-                            note = timerDetailSummaryNote(HISTORY_SUMMARY_TODAY),
-                            accent = MaterialTheme.colorScheme.primary
-                        )
-                        SummaryCard(
-                            modifier = Modifier.weight(1f),
-                            eyebrow = "近 7 天",
-                            value = formatCompactDuration(weekTotal),
-                            note = historyWeekSummaryNote(filteredArchivedTasks.size),
-                            accent = MaterialTheme.colorScheme.secondary
-                        )
+                    val narrowed = trimmedSearchQuery.isNotEmpty() || filterCategoryId != null || filterSlotId != null
+                    val colors = MaterialTheme.colorScheme
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                        color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant)) {
+                        Column(Modifier.fillMaxWidth().paperEdge(colors.secondary)) {
+                            Text(if (narrowed) "当前筛选 · 已完成计时" else "全部格子 · 已完成计时",
+                                modifier = Modifier.fillMaxWidth().perforatedRule(colors.outlineVariant)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+                            Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                HistoryDurationReading("今日累计", todayTotal, colors.primary, Modifier.weight(1f))
+                                HistoryDurationReading("近 7 天", weekTotal, colors.secondary, Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }
@@ -42749,6 +42796,7 @@ private fun HistorySheet(
                             ChromeIconButton(
                                 icon = Icons.Rounded.Close,
                                 accent = MaterialTheme.colorScheme.secondary,
+                                actionLabel = localizedUiText("清空搜索"),
                                 testTag = "history_search_clear",
                                 onClick = { searchQuery = "" }
                             )
@@ -42857,10 +42905,13 @@ private fun HistorySheet(
             }
             item {
                 StaggeredReveal(index = 6, verticalOffset = 14.dp) {
-                    Text(
-                        text = "计时记录",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                    )
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("计时记录", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold)
+                        if (filteredSessions.isNotEmpty()) Text(filteredSessions.size.toString(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
             if (filteredSessions.isEmpty()) {
@@ -43664,6 +43715,7 @@ internal fun ChoicePill(
     text: String,
     selected: Boolean,
     accent: Color,
+    action: Boolean = false,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -43673,19 +43725,22 @@ internal fun ChoicePill(
     val palette = MaterialTheme.colorScheme
     val bevel = RoundedCornerShape(10.dp)
     val label = if (selected) bestContrastingContentColor(accent) else palette.onSurfaceVariant
+    val press = { tapHaptic(); onClick() }
+    val input = if (action) Modifier.clickable(
+        interactionSource = interactionSource, indication = null, role = Role.Button, onClick = press
+    ) else Modifier.selectable(
+        selected = selected, interactionSource = interactionSource, indication = null, role = Role.Tab, onClick = press
+    )
     Box(
-        Modifier.heightIn(min = 44.dp)
+        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(bevel)
-            .selectable(selected = selected, interactionSource = interactionSource, indication = null, role = Role.Tab) {
-                tapHaptic()
-                onClick()
-            }
+            .then(input)
             .padding(vertical = 3.dp)
             .clip(bevel)
             .background(if (selected) accent else palette.surfaceContainerLow)
             .border(1.dp, if (selected) accent else palette.outlineVariant, bevel)
             .then(if (pressed || selected) Modifier.insetFace() else Modifier.paperEdge(accent))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = if (action) 8.dp else 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(text = text, style = MaterialTheme.typography.labelLarge.copy(
@@ -44192,7 +44247,8 @@ internal fun historyWeekSummaryNote(archivedTaskCount: Int): String {
 
 private fun buildArchivedHistorySearchIndex(
     archivedTasks: List<ArchivedTask>,
-    uiIndex: AppDataUiIndex
+    uiIndex: AppDataUiIndex,
+    displayNumbers: Map<Int, Int>
 ): HistoryArchivedSearchIndex {
     val categoryIds = Array(archivedTasks.size) { "" }
     val originalSlotIds = IntArray(archivedTasks.size)
@@ -44203,6 +44259,7 @@ private fun buildArchivedHistorySearchIndex(
         originalSlotIds[index] = archivedTask.originalSlotId
         haystacks[index] = buildArchivedTaskSearchHaystack(
             archivedTask = archivedTask,
+            displayNumber = displayNumbers[archivedTask.originalSlotId] ?: archivedTask.originalSlotId,
             categoryName = uiIndex.categoryFor(archivedTask.categoryId)?.name
         )
     }
@@ -44217,7 +44274,8 @@ private fun buildArchivedHistorySearchIndex(
 
 private fun buildSessionHistorySearchIndex(
     sessions: List<TimerSession>,
-    uiIndex: AppDataUiIndex
+    uiIndex: AppDataUiIndex,
+    displayNumbers: Map<Int, Int>
 ): HistorySessionSearchIndex {
     val categoryIds = Array(sessions.size) { "" }
     val slotIds = IntArray(sessions.size)
@@ -44232,6 +44290,7 @@ private fun buildSessionHistorySearchIndex(
         durationMillis[index] = session.durationMillis
         haystacks[index] = buildSessionSearchHaystack(
             session = session,
+            displayNumber = displayNumbers[session.slotId] ?: session.slotId,
             categoryName = uiIndex.categoryFor(session.categoryId)?.name
         )
     }
@@ -44328,14 +44387,15 @@ internal fun matchesArchivedTaskHistorySearch(
 
 private fun buildArchivedTaskSearchHaystack(
     archivedTask: ArchivedTask,
-    categoryName: String?
+    categoryName: String?,
+    displayNumber: Int = archivedTask.originalSlotId
 ): String {
     return buildHistorySearchHaystack(
         archivedTask.displayTitle(),
         archivedTask.note,
         categoryName ?: "未分类",
-        slotLabel(archivedTask.originalSlotId),
-        slotReferenceText(archivedTask.originalSlotId),
+        slotLabel(displayNumber),
+        slotReferenceText(displayNumber),
         safeFormat(headerFormatter, archivedTask.archivedAtEpochMillis, ""),
         safeFormat(dateTimeFormatter, archivedTask.archivedAtEpochMillis, ""),
         formatCompactDuration(archivedTask.accumulatedMillis)
@@ -44358,17 +44418,18 @@ internal fun matchesSessionHistorySearch(
 
 private fun buildSessionSearchHaystack(
     session: TimerSession,
-    categoryName: String?
+    categoryName: String?,
+    displayNumber: Int = session.slotId
 ): String {
     return buildHistorySearchHaystack(
         session.slotTitle,
         categoryName ?: "未分类",
-        slotLabel(session.slotId),
-        slotReferenceText(session.slotId),
+        slotLabel(displayNumber),
+        slotReferenceText(displayNumber),
         safeFormat(headerFormatter, session.startedAtEpochMillis, ""),
         safeFormat(dateTimeFormatter, session.startedAtEpochMillis, ""),
         safeFormat(timeFormatter, session.startedAtEpochMillis, ""),
-        safeFormat(timeFormatter, session.endedAtEpochMillis, ""),
+        safeFormat(dateTimeFormatter, session.endedAtEpochMillis, ""),
         formatCompactDuration(session.durationMillis)
     )
 }
@@ -52836,27 +52897,15 @@ private fun StickyNoteCollectionContent(
             }
         }
 
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DeskHeading(DeskMark.PAD, if (trashMode) "便签回收站" else "便签",
-                    Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                if (trashMode) {
-                    Text(
-                        text = "误删内容会在这里。",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                        )
-                    )
-                }
-            }
-        }
-
+        // The newest note is a real row, with the same pin and attachment controls.
+        // Keep a compact shortcut if pinning or sorting moved it out of first place.
         item {
             StickyNoteSummaryCard(
                 onOpenNote = onOpenNote,
                 accent = accent,
-                latestNote = latestActiveNote,
-                now = now,
+                latestNote = latestActiveNote?.takeIf {
+                    !trashMode && query.isBlank() && it.id != activeSections.firstOrNull()?.notes?.firstOrNull()?.id
+                },
                 trashMode = trashMode,
                 onCreateNote = { onCreateNote(NoteDraftPreset.BLANK) },
                 onToggleTrash = onToggleTrash,
@@ -52864,6 +52913,12 @@ private fun StickyNoteCollectionContent(
             )
         }
 
+        if (trashMode) {
+            item {
+                Text("回收站内容保留 100 天，到期自动清除。", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+        }
         if (!trashMode) {
             item {
                 StickyNotePresetRow(
@@ -52971,18 +53026,19 @@ private fun StickyNoteCollectionContent(
                             text = section.label,
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         )
                         MiniChromeBadge(
                             label = "${section.notes.size} 张",
-                            accent = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.46f)
+                            accent = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
                 items(section.notes, key = NoteEntry::id) { note ->
                     NoteOverviewCard(
                         note = note,
+                        recent = query.isBlank() && note.id == latestActiveNote?.id,
                         folder = appData.findNoteFolder(note.folderId),
                         now = now,
                         onOpen = { onOpenNote(note) },
@@ -53735,6 +53791,7 @@ private fun NoteBoardMiniCard(
                 Spacer(modifier = Modifier.width(6.dp))
                 MiniChromeIconBadge(
                     icon = Icons.Rounded.PushPin,
+                    actionLabel = com.ofairyo.gridtimer.i18n.localizedUiText(if (note.pinned) "取消置顶" else "置顶"),
                     accent = if (note.pinned) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                     onClick = onTogglePinned
                 )
@@ -54027,6 +54084,7 @@ private fun ArchivePageCard(
 @Composable
 private fun NoteOverviewCard(
     note: NoteEntry,
+    recent: Boolean,
     folder: NoteFolder?,
     now: Long,
     onOpen: () -> Unit,
@@ -54043,20 +54101,36 @@ private fun NoteOverviewCard(
     val stats = if (concealed) null else remember(note) { note.checklistStats() }
     val images = if (concealed) 0 else note.attachmentCount(NoteAttachmentKind.IMAGE)
     val corners = RoundedCornerShape(10.dp)
+    val base = if (recent) palette.tertiaryContainer else palette.surface
+    val tone = if (recent) palette.onTertiaryContainer else palette.onSurface
+    val muted = if (recent) tone.copy(alpha = 0.82f) else palette.onSurfaceVariant
+    val page = if (pressed) androidx.compose.ui.graphics.lerp(base, tone, 0.065f) else base
+    val date = noteUpdatedLabel(note, now)
     Surface(
         modifier = Modifier.fillMaxWidth().clip(corners)
             .clickable(interactionSource = interactionSource, indication = null,
                 role = androidx.compose.ui.semantics.Role.Button) { tapHaptic(); onOpen() },
         shape = corners,
-        color = if (pressed) palette.surfaceContainerHigh else palette.surface,
-        contentColor = palette.onSurface
+        color = page, contentColor = tone
     ) {
         Column(
             Modifier.fillMaxWidth().paperEdge(accent)
-                .bookBinding(accent.copy(alpha = if (note.pinned) 0.9f else 0.42f), 4.dp)
-                .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 12.dp)
+                .then(if (recent) Modifier.memoCorner(tone.copy(alpha = 0.21f), palette.background, 18.dp)
+                    else Modifier.bookBinding(accent.copy(alpha = if (note.pinned) 0.9f else 0.42f), 4.dp))
+                .padding(bottom = if (recent) 16.dp else 12.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (recent) {
+                Row(Modifier.fillMaxWidth().perforatedRule(tone.copy(alpha = 0.24f))
+                    .padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("最近便签", modifier = Modifier.weight(1f), color = tone,
+                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    DocumentText(date, color = muted, style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically) {
                 DocumentText(title, modifier = Modifier.weight(1f).padding(vertical = 8.dp),
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -54064,19 +54138,20 @@ private fun NoteOverviewCard(
                     Icon(Icons.Rounded.PushPin,
                         contentDescription = localizedUiText(if (note.pinned) "取消置顶" else "置顶"),
                         modifier = Modifier.size(19.dp).graphicsLayer { rotationZ = if (note.pinned) 0f else 36f },
-                        tint = if (note.pinned) accent else palette.onSurfaceVariant)
+                        tint = if (note.pinned) (if (recent) tone else accent) else muted)
                 }
             }
-            Column(Modifier.fillMaxWidth().padding(end = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = if (recent) 24.dp else 15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (preview.isNotBlank() && preview != title) {
                     DocumentText(preview, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                        color = palette.onSurface.copy(0.82f), style = MaterialTheme.typography.bodyMedium)
+                        color = tone.copy(0.84f), style = MaterialTheme.typography.bodyMedium)
                 }
                 if (images > 0) NoteThumbnailStrip(attachments = note.documentImageAttachments(3))
                 val todo = if (stats == null) null else localizedUiText("待办") + " " + stats.completed + "/" + stats.total
                 val photo = if (images > 0) localizedUiText("图片") + " " + images else null
-                DocumentText(listOfNotNull(noteUpdatedLabel(note, now), todo, photo, folder?.name).joinToString("  ·  "),
-                    color = palette.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
+                val info = listOfNotNull(if (recent) null else date, todo, photo, if (concealed) null else folder?.name)
+                if (info.isNotEmpty()) DocumentText(info.joinToString("  ·  "),
+                    color = muted, style = MaterialTheme.typography.labelMedium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -57603,7 +57678,8 @@ internal fun SmartisanNoteEditorContent(
                                         ) {
                                             MiniChromeIconBadge(
                                                 icon = Icons.Rounded.DeleteForever,
-                                                accent = MaterialTheme.colorScheme.primary,
+                                                actionLabel = com.ofairyo.gridtimer.i18n.localizedUiText("删除附件"),
+                                                accent = MaterialTheme.colorScheme.error,
                                                 onClick = {
                                                     if (attachment.id !in hiddenAttachmentIds) {
                                                         hiddenAttachmentIds += attachment.id
@@ -58075,6 +58151,7 @@ private fun SmartisanNoteCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 MiniChromeIconBadge(
                     icon = Icons.Rounded.PushPin,
+                    actionLabel = com.ofairyo.gridtimer.i18n.localizedUiText(if (note.pinned) "取消置顶" else "置顶"),
                     accent = if (note.pinned) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
                     onClick = onTogglePinned
                 )
@@ -61834,8 +61911,10 @@ mod tests {
         assert!(ledger.contains("if (aggregate.incomeTotal <= 0L && aggregate.expenseTotal <= 0L)"));
         assert!(ledger.contains("targetShare.takeIf { aggregate.incomeTotal > 0L }"));
         assert!(ledger.contains("FinanceExpenseBucket.values()"));
-        assert!(ledger
-            .contains("if (hasBalanceSnapshot) formatAssetLiabilityRatio(summary) else \"--\""));
+        let balance = ledger.split_once("if (hasBalanceSnapshot) {").unwrap().1
+            .split_once("} else {").unwrap().0;
+        assert!(balance.contains("formatAssetLiabilityRatio(summary)"));
+        assert!(balance.contains("formatFinanceSignedCurrency(summary.netWorth)"));
         assert!(
             ledger.contains("visibleAssets.filter { (_, entry) -> entry.preciseAmount() > 0L }")
         );

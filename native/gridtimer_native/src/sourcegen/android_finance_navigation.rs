@@ -115,7 +115,7 @@ pub fn render(path: &str, source: &str) -> Result<String, String> {
         output.replace_range(start..end, "            Text(\"收支与快照\", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)\n\n");
         let start = index(
             &output,
-            "        FinanceInsightBanner(title = \"\\u4eca\\u65e5\\u7ed3\\u8bba\"",
+            "        FinanceInsightBanner(title = \"收支分析\"",
         )?;
         let end = output[start..]
             .find("        FinanceEditorSectionCard(")
@@ -256,6 +256,9 @@ const DAILY_SUMMARY: &str = r####"        var statisticsExpanded by remember(sel
         val colors = MaterialTheme.colorScheme
         Column(Modifier.fillMaxWidth().perforatedRule(colors.outlineVariant)) {
             if (dayRecorded) {
+                if (ledger.confirmedAtEpochMillis > 0L && aggregate.incomeTotal == 0L && aggregate.expenseTotal == 0L) {
+                    Text("零流水已核对", color = colors.secondary, style = MaterialTheme.typography.labelLarge)
+                }
                 FinanceRuling("当日收入", formatFinanceCurrency(aggregate.incomeTotal), colors.secondary)
                 FinanceRuling("当日支出", formatFinanceCurrency(aggregate.expenseTotal), colors.tertiary)
                 FinanceRuling("净现金流", formatFinanceSignedCurrency(aggregate.netCashflow), colors.onSurface, true)

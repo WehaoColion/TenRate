@@ -49,6 +49,7 @@ const HEADER_ROW: &str = r####"    // Prefer content-sized labels, a quiet gap a
             ) {
                 MiniChromeIconBadge(
                     icon = Icons.Rounded.History,
+                    actionLabel = localizedUiText("计时历史"),
                     accent = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.size(48.dp),
                     shape = RoundedCornerShape(14.dp),

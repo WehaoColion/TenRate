@@ -122,14 +122,13 @@ private fun rememberElapsed(slot: TimerSlot, clock: State<Long>, visible: Boolea
 @Composable
 private fun TimerReadout(
     elapsedMillis: State<Long>,
-    compact: Boolean,
     style: TextStyle,
     modifier: Modifier = Modifier,
     measurer: androidx.compose.ui.text.TextMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
 ) {
-    val reading = remember(elapsedMillis, compact) {
+    val reading = remember(elapsedMillis) {
         androidx.compose.runtime.derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
-            if (compact) formatCompactTimerDuration(elapsedMillis.value) else formatLongDuration(elapsedMillis.value)
+            formatLongDuration(elapsedMillis.value)
         }
     }
     // Only a format change (e.g. crossing 100 hours) can resize a monospaced readout.
