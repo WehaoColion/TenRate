@@ -51313,6 +51313,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
+import androidx.compose.foundation.verticalScroll as scrollNoteDialog
+import androidx.compose.foundation.layout.sizeIn as limitTrashPreview
 import java.time.ZoneId
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -51513,7 +51515,7 @@ internal fun NoteStudioSheet(
                     onDeleteTrashedNote = { note -> deleteTarget = DeleteTarget.PermanentNote(note) },
                     onEmptyTrash = {
                         if (filteredTrashedNotes.isNotEmpty()) {
-                            deleteTarget = DeleteTarget.EmptyTrash(filteredTrashedNotes)
+                            deleteTarget = DeleteTarget.EmptyTrash(filteredTrashedNotes, fromSearch = query.isNotBlank())
                         }
                     },
                     bottomContentPadding = collectionBottomPadding,
@@ -51639,6 +51641,7 @@ internal fun NoteStudioSheet(
     deleteTarget?.let { target ->
         NoteDeleteDialog(
             target = target,
+            visibleTrash = filteredTrashedNotes,
             onDismiss = { deleteTarget = null },
             onConfirm = {
                 when (target) {
@@ -51881,7 +51884,7 @@ internal fun StickyNoteStudioSheet(
                     onDeleteTrashedNote = { note -> deleteTarget = DeleteTarget.PermanentNote(note) },
                     onEmptyTrash = {
                         if (filteredTrashedNotes.isNotEmpty()) {
-                            deleteTarget = DeleteTarget.EmptyTrash(filteredTrashedNotes)
+                            deleteTarget = DeleteTarget.EmptyTrash(filteredTrashedNotes, fromSearch = query.isNotBlank())
                         }
                     },
                     bottomContentPadding = collectionBottomPadding,
@@ -51973,6 +51976,7 @@ internal fun StickyNoteStudioSheet(
     deleteTarget?.let { target ->
         NoteDeleteDialog(
             target = target,
+            visibleTrash = filteredTrashedNotes,
             onDismiss = { deleteTarget = null },
             onConfirm = {
                 when (target) {
@@ -52033,7 +52037,7 @@ private data class AttachmentPreviewState(
 private sealed interface DeleteTarget {
     data class TrashNote(val note: NoteEntry) : DeleteTarget
     data class PermanentNote(val note: NoteEntry) : DeleteTarget
-    data class EmptyTrash(val notes: List<NoteEntry>) : DeleteTarget
+    data class EmptyTrash(val notes: List<NoteEntry>, val fromSearch: Boolean) : DeleteTarget
 }
 
 private data class SortOption(
@@ -52200,12 +52204,14 @@ private fun NoteCollectionContent(
                 )
             }
         } else {
-            item {
-                TrashedSummaryCard(
-                    count = filteredTrashedNotes.size,
-                    accent = accent,
-                    onEmptyTrash = onEmptyTrash
-                )
+            if (filteredTrashedNotes.isNotEmpty()) {
+                item {
+                    TrashedSummaryCard(
+                        count = filteredTrashedNotes.size,
+                        searching = query.isNotBlank(),
+                        onEmptyTrash = onEmptyTrash
+                    )
+                }
             }
         }
 
@@ -52985,9 +52991,9 @@ private fun StickyNoteCollectionContent(
         } else {
             if (filteredTrashedNotes.isNotEmpty()) {
                 item {
-                    StickyTrashedSummaryCard(
+                    TrashedSummaryCard(
                         count = filteredTrashedNotes.size,
-                        accent = MaterialTheme.colorScheme.error,
+                        searching = query.isNotBlank(),
                         onEmptyTrash = onEmptyTrash
                     )
                 }
@@ -53293,44 +53299,6 @@ private fun StickyNoteCollectionControls(
                     onClick = { onSelectSortMode(option.mode) }
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun StickyTrashedSummaryCard(
-    count: Int,
-    accent: Color,
-    onEmptyTrash: () -> Unit
-) {
-    FlowusPanel(
-        accent = accent,
-        shape = RoundedCornerShape(14.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "$count 张便签",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-            )
-            Text(
-                text = "回收站里的便签和图片会一起清空，无法恢复。",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f)
-                )
-            )
-            PhysicalButton(
-                label = "清空回收站",
-                icon = Icons.Rounded.DeleteForever,
-                accent = accent,
-                filled = false,
-                enabled = count > 0,
-                onClick = onEmptyTrash
-            )
         }
     }
 }
@@ -53798,7 +53766,7 @@ private fun NoteBoardMiniCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Text(
-                    text = note.displayTitle(),
+                    text = if (note.encryption == null) note.displayTitle() else localizedUiText("已加密笔记"),
                     modifier = Modifier.weight(1f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -53813,7 +53781,7 @@ private fun NoteBoardMiniCard(
                 )
             }
             Text(
-                text = note.previewBody(),
+                text = if (note.encryption == null) note.previewBody() else localizedUiText("点按后输入密码解锁"),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall.copy(
@@ -53937,13 +53905,13 @@ private fun NoteFolderLibraryCard(
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
-                            text = note.displayTitle(),
+                            text = if (note.encryption == null) note.displayTitle() else localizedUiText("已加密笔记"),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Text(
-                            text = note.previewBody(),
+                            text = if (note.encryption == null) note.previewBody() else localizedUiText("点按后输入密码解锁"),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall.copy(
@@ -53962,41 +53930,30 @@ private fun NoteFolderLibraryCard(
 @Composable
 private fun TrashedSummaryCard(
     count: Int,
-    accent: Color,
+    searching: Boolean,
     onEmptyTrash: () -> Unit
 ) {
-    SmartisanCardSurface(
-        accent = accent,
-        shape = RoundedCornerShape(28.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
-        shadowElevation = 6.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = if (count == 0) "回收站空空如也" else "这里有 $count 篇笔记等待处理",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-            )
-            Text(
-                text = "恢复后的笔记会回到原来的文件夹，彻底删除会连图片附件一起清走。",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
-                )
-            )
-            PhysicalButton(
-                label = "清空回收站",
-                icon = Icons.Rounded.DeleteForever,
-                accent = MaterialTheme.colorScheme.primary,
-                filled = false,
-                enabled = count > 0,
-                onClick = onEmptyTrash
-            )
+    val colors = MaterialTheme.colorScheme
+    val scope = localizedUiText(if (searching) "搜索结果" else "已删除")
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("$scope  ·  $count", modifier = Modifier.weight(1f), color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge)
+        androidx.compose.material3.TextButton(enabled = count > 0, onClick = onEmptyTrash) {
+            Text(if (searching) "删除匹配项" else "清空回收站", color = colors.error)
         }
     }
+}
+
+@Composable
+private fun trashRowTitle(note: NoteEntry): String =
+    if (note.encryption == null) note.displayTitle()
+    else localizedUiText(if (note.kind == NoteEntryKind.DOCUMENT) "已加密笔记" else "已加密便签")
+
+@Composable
+private fun trashRowDate(note: NoteEntry): String? {
+    val instant = note.deletedAtEpochMillis ?: return null
+    return localizedUiText("删除于") + " " + safeFormat(dateTimeFormatter, instant)
 }
 
 @Composable
@@ -54089,7 +54046,7 @@ private fun ArchivePageCard(
             val time = noteUpdatedLabel(note, now)
             val todo = if (stats != null) localizedUiText("待办") + " " + stats.completed + "/" + stats.total else null
             val photo = if (images > 0) localizedUiText("图片") + " " + images else null
-            DocumentText(listOfNotNull(time, todo, photo, folder?.name).joinToString("  ·  "),
+            DocumentText(listOfNotNull(time, todo, photo, if (concealed) null else folder?.name).joinToString("  ·  "),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, color = archive.muted,
                 style = MaterialTheme.typography.labelSmall)
         }
@@ -54185,6 +54142,7 @@ private fun TrashedNoteCard(
 ) {
     val accent = accentFor(note.accentSeed)
     val concealed = note.encryption != null
+    val preview = if (concealed) "" else note.previewBody()
     FlowusPanel(
         accent = accent,
         shape = RoundedCornerShape(14.dp)
@@ -54196,29 +54154,28 @@ private fun TrashedNoteCard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             DocumentText(
-                text = if (concealed) localizedUiText("已加密便签") else note.displayTitle(),
+                text = trashRowTitle(note),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
             )
-            if (!concealed) DocumentText(
-                text = note.previewBody(),
+            if (preview.isNotBlank()) DocumentText(
+                text = preview,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                folder?.let {
+                if (!concealed) folder?.let {
                     FlowusPropertyBadge(label = it.name, accent = MaterialTheme.colorScheme.secondary)
                 }
                 FlowusPropertyBadge(
-                    label = note.deletedAtEpochMillis?.let { "删除于 ${safeFormat(timeFormatter, it)}" }
-                        ?: noteUpdatedLabel(note, now),
+                    label = trashRowDate(note) ?: noteUpdatedLabel(note, now),
                     accent = MaterialTheme.colorScheme.primary
                 )
             }
@@ -54237,7 +54194,7 @@ private fun TrashedNoteCard(
                 PhysicalButton(
                     label = "彻底删除",
                     icon = Icons.Rounded.DeleteForever,
-                    accent = MaterialTheme.colorScheme.primary,
+                    accent = MaterialTheme.colorScheme.error,
                     filled = false,
                     modifier = Modifier.weight(1f),
                     onClick = onDeletePermanently
@@ -55127,60 +55084,62 @@ private fun NoteFolderManagerDialog(
 @Composable
 private fun NoteDeleteDialog(
     target: DeleteTarget,
+    visibleTrash: List<NoteEntry>,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
+    val entries = when (target) {
+        is DeleteTarget.TrashNote -> listOf(target.note)
+        is DeleteTarget.PermanentNote -> listOf(target.note)
+        is DeleteTarget.EmptyTrash -> target.notes
+    }
+    val permanent = target !is DeleteTarget.TrashNote
+    val current = !permanent || trashSelectionIsCurrent(entries, visibleTrash, target is DeleteTarget.EmptyTrash)
+    val matching = target is DeleteTarget.EmptyTrash && target.fromSearch
+    val sticky = entries.firstOrNull()?.kind == NoteEntryKind.STICKY
+    val colors = MaterialTheme.colorScheme
+    val action = if (permanent) "彻底删除" else "移入回收站"
+    val source = localizedUiText(if (sticky) "便签" else "知识")
+    val scope = if (matching) "  ·  " + localizedUiText("搜索结果") else ""
     Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.background
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-            Text(
-                text = when (target) {
-                    is DeleteTarget.TrashNote -> "移入回收站"
-                    is DeleteTarget.PermanentNote -> "彻底删除"
-                    is DeleteTarget.EmptyTrash -> "清空回收站"
-                },
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
-            )
-            Text(
-                text = when (target) {
-                    is DeleteTarget.TrashNote -> "这篇笔记会先进入回收站，你之后还能恢复。"
-                    is DeleteTarget.PermanentNote -> "这篇笔记和它的本地图片会被立即删除，无法撤回。"
-                    is DeleteTarget.EmptyTrash -> "回收站里的文档和图片会一起清空，便签回收站不会被动到。"
-                },
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.66f)
-                )
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                PhysicalButton(
-                    label = "取消",
-                    icon = Icons.Rounded.Close,
-                    accent = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                    filled = false,
-                    modifier = Modifier.weight(1f),
-                    onClick = onDismiss
-                )
-                PhysicalButton(
-                    label = "确认",
-                    icon = Icons.Rounded.DeleteForever,
-                    accent = MaterialTheme.colorScheme.primary,
-                    filled = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = onConfirm
-                )
-            }
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
+            color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant)) {
+            // Keep the action reachable in landscape. A long selection scrolls
+            // inside a bounded list so every title can be inspected first.
+            Column(Modifier.fillMaxWidth().scrollNoteDialog(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 17.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (current) {
+                    DeskHeading(if (sticky) DeskMark.PAD else DeskMark.BOOK,
+                        "$source$scope  ·  ${entries.size}", Modifier.fillMaxWidth())
+                    LazyColumn(Modifier.fillMaxWidth().limitTrashPreview(maxHeight = 184.dp)
+                        .clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainerLow)) {
+                        items(entries) { note ->
+                            Column(Modifier.fillMaxWidth().perforatedRule(colors.outlineVariant).padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                DocumentText(trashRowTitle(note), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    color = colors.onSurface, style = MaterialTheme.typography.titleSmall)
+                                val deleted = trashRowDate(note)
+                                if (deleted != null) Text(deleted, color = colors.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+                Text(when {
+                    !current -> "回收站已更新，请重新选择。"
+                    permanent -> "彻底删除后无法恢复。"
+                    else -> "移入回收站后，100 天内可以恢复。"
+                }, color = if (permanent) colors.error else colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PhysicalButton("取消", Icons.Rounded.Close, colors.onSurfaceVariant, false,
+                        modifier = Modifier.weight(1f), onClick = onDismiss)
+                    PhysicalButton(action, if (permanent) Icons.Rounded.DeleteForever else Icons.Rounded.FolderDelete,
+                        if (permanent) colors.error else colors.tertiary, true,
+                        modifier = Modifier.weight(1f), enabled = current,
+                        onClick = { if (current) onConfirm() })
+                }
             }
         }
     }

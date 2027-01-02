@@ -326,6 +326,12 @@ const EN_UI_GAP_TRANSLATIONS: &[(&str, &str)] = &[
     ("进行中", "Running"),
     ("已暂停", "Paused"),
     ("微休息", "Short break"),
+    ("已删除", "Deleted"),
+    ("删除于", "Deleted on"),
+    ("删除匹配项", "Delete matches"),
+    ("回收站已更新，请重新选择。", "Trash has changed. Select the items again."),
+    ("彻底删除后无法恢复。", "Permanently deleted items cannot be restored."),
+    ("移入回收站后，100 天内可以恢复。", "Items in Trash can be restored for 100 days."),
 ];
 
 const CORE_ADDITIONS: &str = include_str!("ui_locales/core_navigation.tsv");

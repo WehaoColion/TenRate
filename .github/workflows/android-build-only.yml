@@ -383,6 +383,7 @@ jobs:
           $studio = [IO.File]::ReadAllText($studioFile)
           $recentPackage = 'com.ofairyo.gridtimer.ui.KnowledgeFilterStateTest'
           $recentCase = 'recentDocumentUsesLatestLivePageOnlyOutsideTrash'
+          $trashCase = 'permanentDeletionRequiresTheSameTrashedRowsAtConfirmation'
           $recentResult = "app/build/test-results/testReleaseUnitTest/TEST-$recentPackage.xml"
           $variants = @(
             @{old='长按拖动排序'; new='拖动调整顺序'; accepted=$true},
@@ -437,12 +438,17 @@ jobs:
               $screen = $studio.Replace('.testTag("knowledge_header_recent")', '.testTag("knowledge_header_recent").padding(end = 1.dp)')
               $policy = $filters.Replace('if (trashMode) null else data.activeNotebookDocuments()', 'data.activeNotebookDocuments()')
               if ($screen -ceq $studio -or $policy -ceq $filters) { throw 'Missing recent page mutation anchor' }
+              $cosmetic = $screen.Replace('padding(horizontal = 18.dp, vertical = 17.dp)', 'padding(horizontal = 18.dp, vertical = 16.dp)')
+              $weakened = $policy.Replace('if (batch) requested == visible else', 'if (batch) requested.size == visible.size else')
+              if ($cosmetic -ceq $screen -or $weakened -ceq $policy) { throw 'Missing trash selection variant' }
+              $screen = $cosmetic
+              $policy = $weakened
               [IO.File]::WriteAllText($studioFile, $(if ($variant.accepted) { $screen } else { $studio }))
               [IO.File]::WriteAllText($filterFile, $(if ($variant.accepted) { $filters } else { $policy }))
               $unchecked = $receipt.Replace('current == saved && (draft == submitted', '(draft == submitted')
               if ($unchecked -ceq $receipt) { throw 'Missing document receipt guard' }
               [IO.File]::WriteAllText($receiptFile, $(if ($variant.accepted) { $receipt } else { $unchecked }))
-              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" --tests "$recentPackage.$recentCase" --tests "$limitSuite.$limitCase" --tests "$exitSuite.$exitCase" @editArgs -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
+              gradle --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' :app:testReleaseUnitTest --tests "$package.$case" --tests "$recentPackage.$recentCase" --tests "$recentPackage.$trashCase" --tests "$limitSuite.$limitCase" --tests "$exitSuite.$exitCase" @editArgs -x :app:generateAndroidSourcesFromRust -x :app:buildRustNative
               $code = $LASTEXITCODE
               [xml]$editXml = [IO.File]::ReadAllText($editReport)
               foreach ($editCase in $editCases) {
@@ -477,6 +483,16 @@ jobs:
               if ($variant.accepted) {
                 if ($recentTests[0].failure) { throw 'Style changed recent page selection' }
               } elseif ($recentTests[0].failure.type -ne 'java.lang.AssertionError') { throw 'Missing trash guard went undetected' }
+              $trashTests = @($recentReport.testsuite.testcase | Where-Object name -eq $trashCase)
+              if ($trashTests.Count -ne 1 -or $trashTests[0].skipped) { throw 'Missing trash selection check' }
+              if ($variant.accepted) {
+                if ($trashTests[0].failure) { throw 'Dialog padding changed trash selection' }
+                'Dialog padding accepted without changing the trash selection'
+              } elseif ($trashTests[0].failure.type -ne 'java.lang.AssertionError') {
+                throw 'Replacing a selected row with another went undetected'
+              } else {
+                'Count-only trash selection rejected by domain assertion'
+              }
               [xml]$report = [IO.File]::ReadAllText($result)
               $tests = @($report.testsuite.testcase | Where-Object name -eq $case)
               if ($tests.Count -ne 1 -or $tests[0].skipped) { throw 'Directory test did not run' }

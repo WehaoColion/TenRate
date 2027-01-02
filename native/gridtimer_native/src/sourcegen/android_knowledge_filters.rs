@@ -1,3 +1,4 @@
+// 3.0.3.153 - 永久删除前核对当前回收站范围与每个已选条目。
 // 3.0.3.152 - 筛选条件按需展开，结果与清除操作始终可见。
 // v2.23.2 - Keep knowledge filters local, recover the full list, and show explicit scopes.
 // UI, state, and JVM tests are authored in Rust and emitted by sourcegen.
@@ -217,6 +218,18 @@ private class KnowledgeFilterQueryPass(
         }
         return matchedByReference.getOrPut(note) { matchesQuery(query, note, folderId?.let(firstFolders::get)) }
     }
+}
+
+// A confirmation belongs to the exact rows that were presented. A refresh
+// may replace a result without changing the count, or restore a note in place.
+internal fun trashSelectionIsCurrent(
+    requested: List<NoteEntry>,
+    visible: List<NoteEntry>,
+    batch: Boolean
+): Boolean {
+    val kind = requested.firstOrNull()?.kind ?: return false
+    if (requested.any { it.kind != kind || it.deletedAtEpochMillis == null }) return false
+    return if (batch) requested == visible else requested.size == 1 && requested[0] in visible
 }
 
 // View state never writes or removes documents. The workspace is part of the
@@ -488,6 +501,24 @@ class KnowledgeFilterStateTest {
         NoteEntry(id = "removed", title = "Removed", kind = NoteEntryKind.DOCUMENT, deletedAtEpochMillis = 1L),
         NoteEntry(id = "sticky", title = "Sticky", kind = NoteEntryKind.STICKY)
     )
+
+    @Test fun permanentDeletionRequiresTheSameTrashedRowsAtConfirmation() {
+        val page = notes[2]
+        val other = page.copy(id = "other")
+        val sticky = notes[3].copy(deletedAtEpochMillis = 4L)
+        val restored = page.copy(deletedAtEpochMillis = null)
+        val batch = listOf(page, other)
+        assertTrue(trashSelectionIsCurrent(batch, batch, batch = true))
+        assertTrue(trashSelectionIsCurrent(listOf(sticky), listOf(sticky), batch = true))
+        assertTrue(trashSelectionIsCurrent(listOf(other), batch, batch = false))
+        assertFalse(trashSelectionIsCurrent(emptyList(), emptyList(), batch = true))
+        assertFalse(trashSelectionIsCurrent(listOf(restored), listOf(restored), batch = false))
+        assertFalse(trashSelectionIsCurrent(listOf(page), listOf(restored), batch = false))
+        assertFalse(trashSelectionIsCurrent(listOf(page, sticky), listOf(page, sticky), batch = true))
+        assertFalse(trashSelectionIsCurrent(batch, listOf(page), batch = true))
+        assertFalse(trashSelectionIsCurrent(batch, listOf(page, other.copy(id = "replacement")), batch = true))
+        assertFalse(trashSelectionIsCurrent(batch, listOf(page, other.copy(deletedAtEpochMillis = 8L)), batch = true))
+    }
 
     @Test fun recentDocumentUsesLatestLivePageOnlyOutsideTrash() {
         val state = KnowledgeFilterState("account-a", query = "Alpha", folderId = "work")
