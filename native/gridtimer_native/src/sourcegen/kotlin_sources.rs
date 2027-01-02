@@ -31046,21 +31046,23 @@ private fun FinanceDailyLedgerPane(
                 )
             }
             visibleIncomes.forEach { (index, entry) ->
-                FinanceIncomeRow(
-                    entry = entry,
-                    accent = accent,
-                    isNew = false,
-                    onSave = { updated ->
-                        updateLedger { current ->
-                            current.copy(incomes = current.incomes.replaceIncomeAt(index, updated))
+                androidx.compose.runtime.key(selectedDayKey, entry.id, index) {
+                    FinanceIncomeRow(
+                        entry = entry,
+                        accent = accent,
+                        isNew = false,
+                        onSave = { updated ->
+                            updateLedger { current ->
+                                current.copy(incomes = current.incomes.replaceIncomeAt(index, updated))
+                            }
+                        },
+                        onDelete = {
+                            updateLedger { current ->
+                                current.copy(incomes = current.incomes.softDeleteIncomeAt(index))
+                            }
                         }
-                    },
-                    onDelete = {
-                        updateLedger { current ->
-                            current.copy(incomes = current.incomes.softDeleteIncomeAt(index))
-                        }
-                    }
-                )
+                    )
+                }
             }
         }
 
@@ -31101,22 +31103,24 @@ private fun FinanceDailyLedgerPane(
                 )
             }
             visibleExpenses.forEach { (index, entry) ->
-                FinanceExpenseRow(
-                    entry = entry,
-                    accent = accent,
-                    settings = profile.settings,
-                    isNew = false,
-                    onSave = { updated ->
-                        updateLedger { current ->
-                            current.copy(expenses = current.expenses.replaceExpenseAt(index, updated))
+                androidx.compose.runtime.key(selectedDayKey, entry.id, index) {
+                    FinanceExpenseRow(
+                        entry = entry,
+                        accent = accent,
+                        settings = profile.settings,
+                        isNew = false,
+                        onSave = { updated ->
+                            updateLedger { current ->
+                                current.copy(expenses = current.expenses.replaceExpenseAt(index, updated))
+                            }
+                        },
+                        onDelete = {
+                            updateLedger { current ->
+                                current.copy(expenses = current.expenses.softDeleteExpenseAt(index))
+                            }
                         }
-                    },
-                    onDelete = {
-                        updateLedger { current ->
-                            current.copy(expenses = current.expenses.softDeleteExpenseAt(index))
-                        }
-                    }
-                )
+                    )
+                }
             }
         }
 
@@ -31375,23 +31379,25 @@ private fun FinanceMonthlyLedgerPane(
                 )
             }
             recordedAssets.forEach { (index, entry) ->
-                FinanceNamedAmountRow(
-                    entry = entry,
-                    accent = accent,
-                    nameLabel = "\u8d44\u4ea7\u9879\u76ee",
-                    kindOptions = financeAssetKinds(),
-                    isNew = false,
-                    onSave = { updated ->
-                        updateSnapshot { current ->
-                            current.copy(assets = current.assets.replaceNamedAmountAt(index, updated))
+                androidx.compose.runtime.key(selectedMonthKey, entry.id, index) {
+                    FinanceNamedAmountRow(
+                        entry = entry,
+                        accent = accent,
+                        nameLabel = "\u8d44\u4ea7\u9879\u76ee",
+                        kindOptions = financeAssetKinds(),
+                        isNew = false,
+                        onSave = { updated ->
+                            updateSnapshot { current ->
+                                current.copy(assets = current.assets.replaceNamedAmountAt(index, updated))
+                            }
+                        },
+                        onDelete = {
+                            updateSnapshot { current ->
+                                current.copy(assets = current.assets.softDeleteNamedAmountAt(index))
+                            }
                         }
-                    },
-                    onDelete = {
-                        updateSnapshot { current ->
-                            current.copy(assets = current.assets.softDeleteNamedAmountAt(index))
-                        }
-                    }
-                )
+                    )
+                }
             }
             assetDraft?.let { draft ->
                 FinanceNamedAmountRow(
@@ -31441,23 +31447,25 @@ private fun FinanceMonthlyLedgerPane(
                 )
             }
             recordedLiabilities.forEach { (index, entry) ->
-                FinanceNamedAmountRow(
-                    entry = entry,
-                    accent = accent,
-                    nameLabel = "\u8d1f\u503a\u9879\u76ee",
-                    kindOptions = financeLiabilityKinds(),
-                    isNew = false,
-                    onSave = { updated ->
-                        updateSnapshot { current ->
-                            current.copy(liabilities = current.liabilities.replaceNamedAmountAt(index, updated))
+                androidx.compose.runtime.key(selectedMonthKey, entry.id, index) {
+                    FinanceNamedAmountRow(
+                        entry = entry,
+                        accent = accent,
+                        nameLabel = "\u8d1f\u503a\u9879\u76ee",
+                        kindOptions = financeLiabilityKinds(),
+                        isNew = false,
+                        onSave = { updated ->
+                            updateSnapshot { current ->
+                                current.copy(liabilities = current.liabilities.replaceNamedAmountAt(index, updated))
+                            }
+                        },
+                        onDelete = {
+                            updateSnapshot { current ->
+                                current.copy(liabilities = current.liabilities.softDeleteNamedAmountAt(index))
+                            }
                         }
-                    },
-                    onDelete = {
-                        updateSnapshot { current ->
-                            current.copy(liabilities = current.liabilities.softDeleteNamedAmountAt(index))
-                        }
-                    }
-                )
+                    )
+                }
             }
             liabilityDraft?.let { draft ->
                 FinanceNamedAmountRow(
@@ -36771,9 +36779,9 @@ private fun FocusCommandDeck(
         HomeFocusKind.START_FRESH -> "开始计时"
     }
     val eyebrow = when (suggestion.kind) {
-        HomeFocusKind.RUNNING -> "进行中"
-        HomeFocusKind.RESUME -> "继续"
-        HomeFocusKind.START_FRESH -> "新开始"
+        HomeFocusKind.RUNNING -> if (slot.isOnMicroBreak()) "微休息" else "进行中"
+        HomeFocusKind.RESUME -> if (elapsed > 0L) "已暂停" else "待开始"
+        HomeFocusKind.START_FRESH -> "待开始"
     }
     val guidance = if (!showHint) "" else when (suggestion.kind) {
         HomeFocusKind.RUNNING -> NativeOptimizerBridge.homeFocusGuidance(
@@ -36832,7 +36840,7 @@ private fun FocusCommandDeck(
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "$slotIdLabel  ·  $eyebrow",
+                        text = "$slotIdLabel  ·  ${localizedUiText(eyebrow)}",
                         style = MaterialTheme.typography.labelLarge.copy(
                             color = accent, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"
                         )
@@ -42651,10 +42659,18 @@ private fun FinanceDefinitionRow(
 }
 
 @Composable
-private fun HistoryDurationReading(label: String, millis: Long, accent: Color, modifier: Modifier) {
+private fun HistoryDurationReading(label: String, millis: Long?, accent: Color, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
-        Text(remember(millis) { formatCompactDuration(millis) }, style = MaterialTheme.typography.titleLarge.copy(
+        val english = isEnglishTimerUi()
+        val duration = remember(millis, english) {
+            when {
+                millis == null -> "—"
+                english -> englishTimerDuration(millis)
+                else -> formatCompactDuration(millis)
+            }
+        }
+        Text(duration, style = MaterialTheme.typography.titleLarge.copy(
             fontFeatureSettings = "tnum"), color = accent, fontWeight = FontWeight.Bold)
     }
 }
@@ -42725,8 +42741,8 @@ private fun HistorySheet(
         )
     }
     val filteredSessions = filteredSessionHistory.sessions
-    val todayTotal = filteredSessionHistory.todayTotalMillis
-    val weekTotal = filteredSessionHistory.weekTotalMillis
+    val todayTotal = if (historyLoading) null else filteredSessionHistory.todayTotalMillis
+    val weekTotal = if (historyLoading) null else filteredSessionHistory.weekTotalMillis
 
     InAppBottomSheetOverlay(onDismiss = onDismiss) {
         LazyColumn(
@@ -49583,11 +49599,11 @@ internal fun SmartisanRichTextEditor(
     onCommandHandled: () -> Unit,
     onSnapshotChange: (RichTextEditorSnapshot) -> Unit,
     onCommitSnapshot: (Long, RichTextEditorSnapshot) -> Unit,
+    modifier: Modifier = Modifier,
     onCaretRectChange: (Rect) -> Unit = {},
     onInteraction: () -> Unit = {},
     onFocusChange: (Boolean) -> Unit = {},
-    readOnly: Boolean = false,
-    modifier: Modifier = Modifier
+    readOnly: Boolean = false
 ) {
     val workspaceKey = LocalNoteMediaWorkspaceKey.current
     val controller = remember { RichTextWebViewController() }

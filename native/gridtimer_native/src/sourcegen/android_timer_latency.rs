@@ -392,13 +392,15 @@ const HISTORY_SEARCH: &str = r####"    val historyWorkspaceScope = remember(work
     }
     val archivedFilterRequest = remember(TimerReferenceKey(archivedSearchIndex), filterCategoryId, filterSlotId, trimmedSearchQuery) { Any() }
     val sessionFilterRequest = remember(TimerReferenceKey(sessionSearchIndex), filterCategoryId, filterSlotId, trimmedSearchQuery, summaryNow) { Any() }
-    val filteredArchivedTasks = rememberTimerComputation(
+    val filteredArchivedTasks = if (archivedSearchIndex === EmptyArchivedSearchIndex) EmptyFilteredArchives
+    else rememberTimerComputation(
         archivedFilterRequest, EmptyFilteredArchives, if (trimmedSearchQuery.isEmpty()) 0L else 120L,
         retentionScope = historyFilterScope
     ) {
         filterArchivedHistory(archivedSearchIndex, trimmedSearchQuery, filterCategoryId, filterSlotId)
     }
-    val filteredSessionHistory = rememberTimerComputation(
+    val filteredSessionHistory = if (sessionSearchIndex === EmptySessionSearchIndex) EmptyFilteredSessionHistory
+    else rememberTimerComputation(
         sessionFilterRequest, EmptyFilteredSessionHistory, if (trimmedSearchQuery.isEmpty()) 0L else 120L,
         retentionScope = historyFilterScope
     ) {

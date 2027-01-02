@@ -1,3 +1,4 @@
+//! 3.0.3.153 - 拖动知识段落时仅在拖动层读取位置，松手仍只提交一次。
 //! v2.23.4.18.1 - Keep LazyColumn key topology fixed during grip drag; commit only on drop.
 //! Android document block grip drag reordering.
 //! All UI mutations are emitted by this Rust module; no checked-in Kotlin output is edited.
@@ -75,12 +76,12 @@ pub fn render(path: &str, input: &str) -> Result<String, String> {
     replace_once(
         &mut canvas,
         "    onOpenActions: () -> Unit,\n    onInsertAfter: () -> Unit,\n    onTextChanged: (TextFieldValue) -> Unit,",
-        "    onOpenActions: () -> Unit,\n    onInsertAfter: () -> Unit,\n    onDragStart: (Float) -> Boolean,\n    onDragBy: (Float) -> Unit,\n    onDragEnd: () -> Unit,\n    onDragCancel: () -> Unit,\n    dragging: Boolean,\n    dragOffsetY: Float,\n    onTextChanged: (TextFieldValue) -> Unit,",
+        "    onOpenActions: () -> Unit,\n    onInsertAfter: () -> Unit,\n    onDragStart: (Float) -> Boolean,\n    onDragBy: (Float) -> Unit,\n    onDragEnd: () -> Unit,\n    onDragCancel: () -> Unit,\n    dragging: Boolean,\n    dragOffsetY: () -> Float,\n    onTextChanged: (TextFieldValue) -> Unit,",
     )?;
     replace_once(
         &mut canvas,
         "    Surface(\n        modifier = Modifier.fillMaxWidth(),\n        shape = RoundedCornerShape(12.dp),\n        color = containerColor,\n        shadowElevation = 0.dp",
-        "    Surface(\n        modifier = Modifier.fillMaxWidth().graphicsLayer {\n            translationY = if (dragging) dragOffsetY else 0f\n            scaleX = if (dragging) 1.012f else 1f\n            scaleY = if (dragging) 1.012f else 1f\n        },\n        shape = RoundedCornerShape(12.dp),\n        color = if (dragging) MaterialTheme.colorScheme.surface else containerColor,\n        shadowElevation = if (dragging) 9.dp else 0.dp",
+        "    Surface(\n        modifier = Modifier.fillMaxWidth().graphicsLayer {\n            translationY = if (dragging) dragOffsetY() else 0f\n            scaleX = if (dragging) 1.012f else 1f\n            scaleY = if (dragging) 1.012f else 1f\n        },\n        shape = RoundedCornerShape(12.dp),\n        color = if (dragging) MaterialTheme.colorScheme.surface else containerColor,\n        shadowElevation = if (dragging) 9.dp else 0.dp",
     )?;
     replace_once(
         &mut canvas,
@@ -222,10 +223,11 @@ const DRAG_LIST_START: &str = r####"        } else items(displayedBlocks, key = 
             if (dropBeforeId == block.id) {
                 Spacer(Modifier.fillMaxWidth().height(2.dp).background(editorAccent))
             }
-            val dragRow = if (draggedBlockId == block.id)
-                editorListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == block.id } else null
-            val offsetY = if (dragRow != null)
-                dragFingerY - dragRow.offset - gripTopPx - dragTouchLocalY else 0f
+            // Read changing pointer and viewport coordinates only in the dragged layer.
+            val offsetY = {
+                val row = editorListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == block.id }
+                if (row != null) dragFingerY - row.offset - gripTopPx - dragTouchLocalY else 0f
+            }
             DocumentCanvasBlock("####;
 
 const DRAG_CALLBACKS: &str = r####"                onOpenActions = { selectedBlockMenuId = block.id },

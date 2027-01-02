@@ -325,6 +325,7 @@ const EN_UI_GAP_TRANSLATIONS: &[(&str, &str)] = &[
     ("今日", "Today"),
     ("进行中", "Running"),
     ("已暂停", "Paused"),
+    ("微休息", "Short break"),
 ];
 
 const CORE_ADDITIONS: &str = include_str!("ui_locales/core_navigation.tsv");

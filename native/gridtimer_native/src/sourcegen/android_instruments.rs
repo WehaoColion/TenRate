@@ -193,9 +193,9 @@ private class DeskObjectArtwork(mark: DeskMark) {
 private val deskObjects = DeskMark.values().map { mark -> lazy { DeskObjectArtwork(mark) } }
 
 @Composable
-internal fun DeskObject(mark: DeskMark, modifier: Modifier = Modifier.size(30.dp)) {
+internal fun DeskObject(mark: DeskMark, modifier: Modifier = Modifier) {
     val illustration = remember(mark) { deskObjects[mark.ordinal].value }
-    Spacer(modifier.drawWithCache {
+    Spacer(modifier.size(30.dp).drawWithCache {
         onDrawBehind { illustration.draw(drawContext.canvas.nativeCanvas, size.width, size.height) }
     })
 }

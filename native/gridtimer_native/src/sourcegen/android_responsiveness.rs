@@ -308,7 +308,7 @@ private fun TimerDial(
     // Both drawings filled the exact same Box. An empty Box has the same minimum-
     // constraint size as a Box with only matchParentSize children. Keep the two
     // draw caches (face then hands) but do not measure or place those children.
-    Box(modifier = TimerDialFace(accent, isRunning, modifier).drawWithCache {
+    Box(modifier = modifier.timerDialFace(accent, isRunning).drawWithCache {
         val radius = min(size.width, size.height) / 2f
         val arcRadius = radius * 0.73f
         val dialCenter = Offset(size.width / 2f, size.height / 2f)
@@ -363,7 +363,7 @@ private fun TimerDial(
 }
 
 @Composable
-private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier): Modifier {
+private fun Modifier.timerDialFace(accent: Color, isRunning: Boolean): Modifier {
     val colors = MaterialTheme.colorScheme
     val outer = if (isRunning) accent.copy(alpha = 0.24f) else colors.outline.copy(alpha = 0.18f)
     val tickColor = colors.onSurface.copy(alpha = if (isRunning) 0.36f else 0.24f)
@@ -373,7 +373,7 @@ private fun TimerDialFace(accent: Color, isRunning: Boolean, modifier: Modifier)
     val highlight = colors.topHighlight
     val chrome = colors.chrome
     val shadow = colors.depthShadow.copy(alpha = if (isRunning) 0.16f else 0.10f)
-    return modifier.drawWithCache {
+    return this.drawWithCache {
         val radius = size.minDimension / 2f
         val center = Offset(size.width / 2f, size.height / 2f)
         val bezel = Brush.radialGradient(
@@ -448,14 +448,14 @@ mod tests {
             .split("private fun TimerDial(")
             .nth(1)
             .unwrap()
-            .split("@Composable\nprivate fun TimerDialFace(")
+            .split("@Composable\nprivate fun Modifier.timerDialFace(")
             .next()
             .unwrap();
         assert!(!dial.contains(".graphicsLayer { }"));
         assert!(screen.contains("visualAlpha != 1f || tileLift != 0f || tileScale != 1f"));
         assert!(screen.contains("neutralSurfaceModifier.graphicsLayer"));
         let face = screen
-            .split("private fun TimerDialFace(")
+            .split("private fun Modifier.timerDialFace(")
             .nth(1)
             .unwrap()
             .split("@Composable")
@@ -521,17 +521,17 @@ mod tests {
     #[test]
     fn dial_draws_both_cached_passes_on_one_empty_box_in_painter_order() {
         let (_, component) = TIMER_DIAL.split_once("private fun TimerDial(\n").unwrap();
-        let (hands, face) = component.split_once("private fun TimerDialFace(").unwrap();
+        let (hands, face) = component.split_once("private fun Modifier.timerDialFace(").unwrap();
         // Empty Box and the old Box containing only matchParentSize children both
         // occupy the incoming minimum width and height. Caller layout modifiers
         // are outermost; the face must draw its content (the hands) afterwards.
         assert_eq!(hands.matches("Box(modifier = ").count(), 1);
-        assert!(hands.contains("Box(modifier = TimerDialFace(accent, isRunning, modifier).drawWithCache {"));
+        assert!(hands.contains("Box(modifier = modifier.timerDialFace(accent, isRunning).drawWithCache {"));
         assert!(hands.trim_end().ends_with("@Composable"));
         assert!(hands.contains("\n    })\n}"));
         assert!(!hands.contains("Modifier.matchParentSize()") && !hands.contains("Spacer("));
-        assert!(face.contains("modifier: Modifier): Modifier {"));
-        assert!(face.contains("return modifier.drawWithCache {"));
+        assert!(face.contains("isRunning: Boolean): Modifier {"));
+        assert!(face.contains("return this.drawWithCache {"));
         for pass in [hands, face] {
             assert_eq!(pass.matches(".drawWithCache {").count(), 1);
             assert_eq!(pass.matches("onDrawBehind {").count(), 1);
@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn dial_redraw_reuses_exact_palette_and_local_hand_endpoints() {
         let (_, component) = TIMER_DIAL.split_once("private fun TimerDial(\n").unwrap();
-        let (hands, face) = component.split_once("private fun TimerDialFace(").unwrap();
+        let (hands, face) = component.split_once("private fun Modifier.timerDialFace(").unwrap();
         let (hand_cache, hand_draw) = hands.split_once("onDrawBehind {").unwrap();
         let (face_cache, face_draw) = face.split_once("onDrawBehind {").unwrap();
         for (cache, draw, bindings) in [
@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn timer_face_reuses_its_four_size_dependent_outline_strokes() {
-        let face = TIMER_DIAL.split_once("private fun TimerDialFace(").unwrap().1;
+        let face = TIMER_DIAL.split_once("private fun Modifier.timerDialFace(").unwrap().1;
         let (build, draw) = face.split_once("onDrawBehind {").unwrap();
         for (style, width) in [
             ("bezelRimStroke", "0.02f"),
@@ -646,7 +646,7 @@ mod tests {
     #[test]
     fn paused_dial_caches_orbit_without_subscribing_live_cache_to_clock() {
         let dial = TIMER_DIAL.split_once("private fun TimerDial(\n").unwrap().1
-            .split_once("private fun TimerDialFace(").unwrap().0;
+            .split_once("private fun Modifier.timerDialFace(").unwrap().0;
         let (build, draw) = dial.split_once("onDrawBehind {").unwrap();
         assert_eq!(build.matches("elapsedMillis.value").count(), 1);
         assert!(build.contains("if (isRunning) 0f else timerDialSecondFraction(elapsedMillis.value)"));
